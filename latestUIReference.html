@@ -1,0 +1,592 @@
+<!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}html{scroll-padding-top:env(safe-area-inset-top,0px)}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style></head><body>
+<title>LOCARIS TUI Mockup</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&display=swap">
+<style>
+/* Layout: one terminal window (header, stats row, menu | content, key-hint footer) inside a quiet page.
+   Single dark look on purpose: it is a terminal. */
+:root {
+  --bg: #0e1317;
+  --panel: #121a20;
+  --line: #2b3a45;
+  --fg: #d3dde3;
+  --dim: #788b98;
+  --accent: #5cc8c0;
+  --accent-ink: #06201e;
+  --ok: #86d99a;
+  --warn: #f0c15a;
+  --crit: #ff7a7a;
+  --arc: #9db7ff;
+  --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body {
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--mono);
+  font-size: 13px;
+  line-height: 1.55;
+  padding-block: 24px 40px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+}
+.page { max-width: 1040px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+.top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 8px 24px; }
+.top h1 { font-size: 15px; font-weight: 700; margin: 0; letter-spacing: .02em; }
+.top p { margin: 0; color: var(--dim); max-width: 62ch; }
+.opt { color: var(--dim); display: inline-flex; gap: 8px; align-items: center; cursor: pointer; user-select: none; }
+.opt input { accent-color: var(--accent); }
+
+.scroller { overflow-x: auto; border: 1px solid var(--line); background: var(--bg); }
+.term { min-width: 800px; padding: 14px 16px 10px; display: flex; flex-direction: column; gap: 12px; }
+
+/* panels with a title sitting on the top border, as a TUI draws them */
+.panel { position: relative; border: 1px solid var(--line); padding: 10px 14px; min-width: 0; }
+.panel[data-title]::before {
+  content: attr(data-title);
+  position: absolute; top: -.8em; left: 1.5ch;
+  background: var(--bg); padding: 0 .6ch; color: var(--dim);
+  font-size: 11px; letter-spacing: .08em; text-transform: uppercase;
+}
+.panel.focus { border-color: var(--accent); }
+.panel.focus[data-title]::before { color: var(--accent); }
+
+header.hd { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; }
+.hd h2 { margin: 0; font-size: 20px; letter-spacing: .12em; font-weight: 700; color: var(--accent); }
+.hd .sub { color: var(--dim); font-size: 11px; letter-spacing: .06em; }
+.hd .node { text-align: right; color: var(--dim); font-size: 12px; }
+.hd .node b { color: var(--fg); font-weight: 600; }
+
+.stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+.stat { border: 1px solid var(--line); padding: 6px 12px; position: relative; }
+.stat .l { color: var(--dim); font-size: 10.5px; letter-spacing: .1em; }
+.stat .v { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.stat.warn .v { color: var(--warn); }
+.stat.crit .v { color: var(--crit); }
+
+.main { display: flex; flex-direction: column; gap: 12px; }
+.main .content { min-height: 380px; }
+.menu { padding: 4px 6px; }
+.menu ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 0; }
+.menu li { padding: 1px .9ch; cursor: pointer; display: flex; gap: .6ch; white-space: nowrap; }
+.menu li .k { color: var(--dim); }
+.menu li .n { color: var(--warn); font-variant-numeric: tabular-nums; }
+.menu li.sel { background: var(--accent); color: var(--accent-ink); font-weight: 600; }
+.menu li.sel .k, .menu li.sel .n { color: var(--accent-ink); }
+.menu.dim li.sel { background: var(--line); color: var(--fg); }
+.menu.dim li.sel .k, .menu.dim li.sel .n { color: var(--fg); }
+
+.content { padding: 14px 16px; min-width: 0; }
+#screen { overflow-x: auto; }
+.content h3 { margin: 0 0 10px; font-size: 13px; font-weight: 700; letter-spacing: .04em; }
+.content h3 span { color: var(--dim); font-weight: 400; margin-left: 1ch; }
+
+.field { display: grid; grid-template-columns: 16ch 1fr; gap: 12px; align-items: center; margin-bottom: 6px; }
+.field label { color: var(--dim); }
+.field input {
+  font: inherit; color: var(--fg); background: var(--panel);
+  border: 1px solid var(--line); padding: 2px 8px; width: 100%; max-width: 44ch; border-radius: 0;
+}
+.field input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.field input::placeholder { color: var(--dim); }
+.lookup { margin: 10px 0 14px 28px; color: var(--dim); min-height: 1.55em; }
+.lookup b { color: var(--fg); font-weight: 600; }
+.btn {
+  font: inherit; font-weight: 600; color: var(--accent-ink); background: var(--accent);
+  border: 0; padding: 3px 16px; cursor: pointer; border-radius: 0; margin-left: 28px;
+}
+.btn:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
+.btn.alt { background: var(--line); color: var(--fg); margin-left: 8px; }
+
+table.tbl { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+.tbl th { text-align: left; color: var(--dim); font-weight: 400; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; padding: 0 12px 4px 0; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.tbl td { padding: 1px 12px 1px 0; white-space: nowrap; }
+.tbl tr.row { cursor: pointer; }
+.tbl tr.row td:first-child { padding-left: 8px; }
+.tbl th:first-child { padding-left: 8px; }
+.tbl tr.sel td { background: var(--accent); color: var(--accent-ink); }
+.tbl tr.sel td * { color: inherit !important; }
+.dimsel .tbl tr.sel td { background: var(--line); color: var(--fg); }
+.ok { color: var(--ok); } .warn { color: var(--warn); } .crit { color: var(--crit); } .dim { color: var(--dim); }
+
+.detail { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 8px; display: grid; grid-template-columns: 16ch 1fr; gap: 0 12px; }
+.detail dt { color: var(--dim); } .detail dd { margin: 0; }
+.bar { letter-spacing: -.5px; }
+.empty { color: var(--dim); padding: 12px 8px; }
+
+.foot { display: flex; justify-content: space-between; gap: 16px; border-top: 1px solid var(--line); padding-top: 8px; color: var(--dim); font-size: 12px; }
+.foot .hints b { color: var(--fg); font-weight: 600; }
+.foot .msg { text-align: right; min-height: 1.55em; }
+.foot .msg.ok { color: var(--ok); } .foot .msg.err { color: var(--crit); } .foot .msg.info { color: var(--accent); }
+
+.arc { color: var(--arc); }
+.actions { position: absolute; right: 18px; top: 58px; width: 46ch; max-width: calc(100% - 36px); background: var(--bg); border: 1px solid var(--accent); padding: 10px 0 6px; z-index: 5; box-shadow: 0 0 0 6px var(--bg); }
+.actions::before { content: attr(data-title); position: absolute; top: -.8em; left: 1.5ch; background: var(--bg); color: var(--accent); padding: 0 .6ch; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; }
+.actions ul { list-style: none; margin: 0; padding: 0; }
+.actions li { display: flex; justify-content: space-between; gap: 12px; padding: 1px 14px; cursor: pointer; }
+.actions li .k { color: var(--dim); }
+.actions li.off { color: var(--dim); }
+.actions li.sel { background: var(--accent); color: var(--accent-ink); font-weight: 600; }
+.actions li.sel .k, .actions li.sel .dim { color: var(--accent-ink); }
+.actions .who { color: var(--dim); padding: 6px 14px 0; font-size: 11.5px; }
+.cfg { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 24px; margin-bottom: 6px; }
+.cfg .target { color: var(--accent); font-weight: 600; min-width: 11ch; }
+.cfg .field { grid-template-columns: 14ch 8ch; margin: 0; }
+.cfg .field input { max-width: 8ch; text-align: center; }
+.note { color: var(--dim); margin: 0 0 12px; font-size: 12px; }
+.note.err { color: var(--crit); }
+.legend { color: var(--dim); font-size: 12px; margin-top: 12px; }
+
+/* tui4j overlay: names the class behind each region */
+.tag { display: none; position: absolute; right: 8px; bottom: -.75em; background: var(--bg); color: var(--warn); font-size: 10.5px; padding: 0 .6ch; z-index: 2; }
+.show-tui .tag { display: block; }
+.stat .tag { bottom: -.9em; }
+.hd-wrap { position: relative; }
+
+.keys { display: flex; flex-wrap: wrap; gap: 6px 18px; color: var(--dim); font-size: 12px; }
+.keys b { color: var(--fg); background: var(--panel); border: 1px solid var(--line); padding: 0 6px; font-weight: 600; margin-right: 6px; }
+
+@media (max-width: 520px) { .top h1 { font-size: 14px; } }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+
+<div class="page">
+  <div class="top">
+    <div>
+      <h1>LOCARIS TUI mockup</h1>
+      <p>Click the terminal or press a key. Empty initial dataset; actions update live state in this session.</p>
+    </div>
+    <label class="opt" for="tuiToggle"><input type="checkbox" id="tuiToggle"> show tui4j parts</label>
+  </div>
+
+  <div class="scroller" id="scroller" tabindex="-1">
+    <div class="term" id="term">
+      <div class="hd-wrap panel" style="padding:10px 14px">
+        <header class="hd">
+          <div>
+            <h2>LOCARIS</h2>
+            <div class="sub">LOCATION AND ORGANIZATION OF CLINICAL ARCHIVES AND RECORDS INDEXING SYSTEM</div>
+          </div>
+          <div class="node">node <b>records-room-1</b><br>mode <b>single</b></div>
+        </header>
+        <span class="tag">Join.joinHorizontal(title, nodeId)</span>
+      </div>
+
+      <div class="stats" id="stats"></div>
+
+      <div class="main">
+        <nav class="panel menu" id="menu"><span class="tag">Join.joinHorizontal(menu items)</span><ul id="menuList"></ul></nav>
+        <section class="panel content" id="content" data-title=""><span class="tag" id="contentTag"></span><div id="screen"></div><div id="overlay"></div></section>
+      </div>
+
+      <div class="foot">
+        <div class="hints" id="hints"></div>
+        <div class="msg" id="msg" aria-live="polite"></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="keys">
+    <span><b>← →</b>menu</span>
+    <span><b>↑ ↓</b>rows</span>
+    <span><b>1-8</b>jump to menu item</span>
+    <span><b>Enter</b>open / next field / confirm</span>
+    <span><b>Tab</b>menu ⇄ content</span>
+    <span><b>Esc</b>back to menu</span>
+  </div>
+</div>
+
+<script>
+(function () {
+  var TODAY = '2026-12-08';
+  var DUE_DEFAULT = '2026-12-11';
+  var esc = function (s) { return String(s).replace(/[&<>"']/g, function (c) { return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]; }); };
+  var diff = function (a, b) { return Math.round((Date.parse(a) - Date.parse(b)) / 864e5); };
+  var $ = function (id) { return document.getElementById(id); };
+
+  var folders = [];
+  // [shelfCode, count, crampedThreshold, maxCapacity]
+  var shelves = [];
+  var logRows = [];
+
+  var S = {
+    screen: 0, zone: 'menu', q: '',
+    cur: [0, 0, 0, 0, 0, 0, 0, 0],
+    marked: {}, act: null, prefill: null,
+    stats: { patients: 0, shelves: 0, borrowed: 0, missing: 0 }
+  };
+
+  var items = ['Find folder', 'Check out', 'Return', 'Ward transfer', 'Overdue', 'Shelf capacity', 'Archive', 'Movement log'];
+  var tuiTag = ['TextInput + Table + List (actions)', 'TextInput x5 + Help', 'TextInput + Help', 'TextInput x4 + Help', 'Table', 'TextInput x2 + Table + Progress', 'Table', 'Table in Viewport'];
+  var hints = [
+    '<b>type</b> search  <b>↑↓</b> or hover select  <b>Enter</b> actions  <b>Esc</b> menu',
+    '<b>Enter</b> next field / confirm  <b>Esc</b> menu',
+    '<b>Enter</b> next field / confirm  <b>Esc</b> menu',
+    '<b>Enter</b> next field / confirm  <b>Esc</b> menu',
+    '<b>↑↓</b> select  <b>r</b> send reminder  <b>Esc</b> menu',
+    '<b>↑↓</b> select shelf or adjust value  <b>Enter</b> next  <b>Esc</b> menu',
+    '<b>↑↓</b> select  <b>Space</b> mark  <b>a</b> archive marked  <b>Esc</b> menu',
+    '<b>↑↓</b> scroll  <b>Esc</b> menu'
+  ];
+  var AVAIL0 = availCount();
+  var menuHint = '<b>←→</b> move  <b>1-8</b> jump  <b>Enter</b> or <b>↓</b> open  <b>q</b> quit';
+
+  function byId(id) { for (var i = 0; i < folders.length; i++) if (folders[i].id === id.trim().toUpperCase()) return folders[i]; return null; }
+  function stClass(s) { return s === 'On shelf' ? 'ok' : s === 'Borrowed' ? 'warn' : 'crit'; }
+  function overdueList() { return folders.filter(function (f) { return f.st === 'Borrowed' && diff(TODAY, f.due) > 0; }).sort(function (a, b) { return diff(TODAY, b.due) - diff(TODAY, a.due); }); }
+  function archiveList() { return folders.filter(function (f) { return !f.arch && f.st === 'On shelf' && diff(TODAY, f.last) / 365 >= 5; }); }
+  function shelfStatus(s) { var n = s[1], c = s[2], m = s[3]; return n < c ? ['Available', 'ok'] : n < m ? ['Cramped', 'warn'] : n === m ? ['Full', 'warn'] : ['Over capacity', 'crit']; }
+  function availCount() { return shelves.filter(function (s) { return shelfStatus(s)[0] === 'Available'; }).length; }
+  function fid(f) { return f.id + (f.arch ? ' <span class="arc">*</span>' : ''); }
+  function loc(f) { return f.arch ? '<span class="arc">' + f.arcBox + ' *</span>' : f.shelf; }
+  function stLabel(f) {
+    if (f.arch && f.st === 'On shelf') return '<span class="arc">Archived *</span>';
+    if (f.arch && f.st === 'Borrowed') return '<span class="warn">Borrowed</span> <span class="arc">(from archive *)</span>';
+    return '<span class="' + stClass(f.st) + '">' + f.st + '</span>';
+  }
+  function bumpShelf(f, d) { var code = f.shelf.split('/')[0]; shelves.forEach(function (s) { if (s[0] === code) s[1] = Math.max(0, s[1] + d); }); }
+  function archiveFolder(f) { f.arch = true; f.arcBox = 'ARC-01'; bumpShelf(f, -1); addLog('ARCHIVE', f.id, 'moved to long-term storage as ' + f.arcBox + ' *'); }
+  function restoreFolder(f) { f.arch = false; bumpShelf(f, 1); addLog('RESTORE', f.id, 'moved back to shelf ' + f.shelf); }
+  function plain(cols, rows) {
+    if (!rows.length) return '<div class="empty">Nothing here.</div>';
+    return '<table class="tbl"><thead><tr>' + cols.map(function (c) { return '<th>' + c + '</th>'; }).join('') + '</tr></thead><tbody>' + rows.map(function (r) { return '<tr>' + r.map(function (c) { return '<td>' + c + '</td>'; }).join('') + '</tr>'; }).join('') + '</tbody></table>';
+  }
+  function stamp() { var d = new Date(); var p = function (n) { return String(n).padStart(2, '0'); }; return TODAY + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()); }
+  function addLog(a, f, x) { logRows.unshift({ t: stamp(), a: a, f: f, x: x }); }
+
+  var toastTimer;
+  function toast(text, kind) {
+    var m = $('msg'); m.textContent = text; m.className = 'msg ' + (kind || 'info');
+    clearTimeout(toastTimer); toastTimer = setTimeout(function () { m.textContent = ''; m.className = 'msg'; }, 5000);
+  }
+
+  function tbl(cols, rows, cur, extraCls) {
+    if (!rows.length) return '<div class="empty">Nothing here.</div>';
+    var h = '<table class="tbl"><thead><tr>' + cols.map(function (c) { return '<th>' + c + '</th>'; }).join('') + '</tr></thead><tbody>';
+    rows.forEach(function (r, i) { h += '<tr class="row' + (i === cur ? ' sel' : '') + '" data-i="' + i + '">' + r.map(function (c) { return '<td>' + c + '</td>'; }).join('') + '</tr>'; });
+    return h + '</tbody></table>';
+  }
+  function field(i, label, val, ph) {
+    if (S.prefill && S.prefill.screen === S.screen && S.prefill.vals[i] != null) val = S.prefill.vals[i];
+    return '<div class="field"><label for="f' + i + '">' + label + '</label><input id="f' + i + '" class="fi" autocomplete="off" spellcheck="false" value="' + esc(val || '') + '" placeholder="' + esc(ph || '') + '"></div>'; }
+
+  /* ---------- screens ---------- */
+  var screens = [
+    function find() {
+      return '<h3>Find folder<span>search by folder no., patient, shelf, holder or runner</span></h3>' +
+        '<div class="field"><label for="q">Search</label><input id="q" class="fi" autocomplete="off" spellcheck="false" placeholder="folder no., patient, shelf, holder, runner" value="' + esc(S.q) + '"></div>' +
+        '<div id="res"></div><dl class="detail" id="detail"></dl>' +
+        '<div class="legend"><span class="arc">*</span> archived: in long-term storage, still searchable and can be checked out.</div>';
+    },
+    function checkout() {
+      return '<h3>Check out<span>record a folder leaving the shelf</span></h3>' +
+        field(0, 'Folder no.', '', 'e.g. F-00001') + field(1, 'Borrower', '', 'borrower name') + field(2, 'Ward / dept', '', 'ward or department') + field(3, 'Runner', '', 'nurse / orderly who picked up') + field(4, 'Due date', DUE_DEFAULT) +
+        '<div class="lookup" id="lookup"></div><button class="btn" data-act="submit" type="button">Confirm check out</button>';
+    },
+    function ret() {
+      return '<h3>Return<span>record a folder coming back</span></h3>' +
+        field(0, 'Folder no.', '', 'e.g. F-00001') + field(1, 'Returned by', '', 'person returning folder') +
+        '<div class="lookup" id="lookup"></div><button class="btn" data-act="submit" type="button">Confirm return</button>';
+    },
+    function transfer() {
+      return '<h3>Ward transfer<span>hand a borrowed folder to another ward</span></h3>' +
+        field(0, 'Folder no.', '', 'e.g. F-00001') + field(1, 'From ward', '', 'current ward') + field(2, 'To ward', '', 'destination ward') + field(3, 'Runner', '', 'runner name') +
+        '<div class="lookup" id="lookup"></div><button class="btn" data-act="submit" type="button">Confirm transfer</button>';
+    },
+    function overdue() {
+      var rows = overdueList().map(function (f) { var d = diff(TODAY, f.due); return [f.id, esc(f.name), esc(f.who), esc(f.runner || '-'), esc(f.dept), f.due, '<span class="crit">' + d + ' d</span>']; });
+      return '<h3>Overdue<span>' + rows.length + ' folders past due</span></h3>' + tbl(['Folder', 'Patient', 'Holder', 'Runner', 'Dept', 'Was due', 'Late'], rows, S.cur[4]);
+    },
+    function shelf() {
+      var sel = shelves[S.cur[5]];
+      if (!sel) {
+        return '<h3>Shelf capacity<span>0 shelves configured</span></h3><div class="empty">No shelves configured.</div>';
+      }
+      return '<h3>Shelf capacity<span>' + shelves.length + ' shelves · per-shelf limits</span></h3>' +
+        '<div class="cfg"><span class="target" id="shelfTarget">Shelf ' + esc(sel[0]) + '</span>' +
+        '<div class="field"><label for="f0">Cramped from</label><input id="f0" class="fi" autocomplete="off" spellcheck="false" inputmode="numeric" value="' + sel[2] + '"></div>' +
+        '<div class="field"><label for="f1">Full at</label><input id="f1" class="fi" autocomplete="off" spellcheck="false" inputmode="numeric" value="' + sel[3] + '"></div></div>' +
+        '<p class="note" id="thnote"></p><div id="shelfTbl"></div>';
+    },
+    function archive() {
+      var list = archiveList();
+      var rows = list.map(function (f) { return [S.marked[f.id] ? '[x]' : '[ ]', f.id, esc(f.name), f.shelf, f.last, '<span class="warn">' + Math.floor(diff(TODAY, f.last) / 365) + ' yrs</span>']; });
+      var arcd = folders.filter(function (f) { return f.arch; });
+      var below = arcd.length ? '<h3 style="margin-top:18px">In archive <b class="arc">*</b></h3>' +
+        plain(['Folder', 'Patient', 'Archive box', 'Last activity', 'Status'], arcd.map(function (f) { return [fid(f), esc(f.name), loc(f), f.last, stLabel(f)]; })) : '';
+      return '<h3>Archive</h3>' + tbl(['', 'Folder', 'Patient', 'Shelf', 'Last activity', 'Inactive'], rows, S.cur[6]) + below;
+    },
+    function log() {
+      var rows = logRows.map(function (r) { var c = r.a === 'MISSING' ? 'crit' : r.a === 'RETURN' ? 'ok' : r.a === 'CHECKOUT' ? 'warn' : ''; return [r.t, '<span class="' + c + '">' + r.a + '</span>', r.f, esc(r.x)]; });
+      return '<h3>Movement log<span>newest first · ' + logRows.length + ' entries</span></h3>' + tbl(['When', 'Action', 'Folder', 'Detail'], rows, S.cur[7]);
+    }
+  ];
+
+  /* ---------- painting ---------- */
+  function paintStats() {
+    var t = [['TOTAL PATIENTS', S.stats.patients.toLocaleString('en-US'), '', 'Style.border'], ['AVAILABLE SHELVES', Math.max(0, S.stats.shelves + availCount() - AVAIL0), '', 'Style.border'], ['BORROWED RECORDS', S.stats.borrowed, 'warn', 'Style.border'], ['MISSING RECORDS', S.stats.missing, 'crit', 'Style.border']];
+    $('stats').innerHTML = t.map(function (s) { return '<div class="stat ' + s[2] + '"><div class="l">' + s[0] + '</div><div class="v">' + s[1] + '</div><span class="tag">' + s[3] + '</span></div>'; }).join('');
+  }
+  function paintMenu() {
+    var od = overdueList().length;
+    $('menuList').innerHTML = items.map(function (n, i) {
+      var badge = i === 4 && od ? '<span class="n">' + od + '</span>' : '';
+      return '<li data-i="' + i + '" class="' + (i === S.screen ? 'sel' : '') + '"><span class="k">' + (i + 1) + '</span><span>' + n + '</span>' + badge + '</li>';
+    }).join('');
+    $('menu').className = 'panel menu' + (S.zone === 'menu' ? ' focus' : ' dim');
+  }
+  function paintContent() {
+    $('screen').innerHTML = screens[S.screen]();
+    var c = $('content');
+    c.className = 'panel content' + (S.zone === 'content' ? ' focus' : ' dimsel');
+    c.setAttribute('data-title', items[S.screen]);
+    $('contentTag').textContent = tuiTag[S.screen];
+    if (S.screen === 0) paintFind();
+    if (S.screen >= 1 && S.screen <= 3) paintLookup();
+    if (S.screen === 5) paintShelf(true);
+    paintOverlay(); paintHints();
+    var fi = (S.prefill && S.prefill.screen === S.screen && S.prefill.focus != null) ? S.prefill.focus : 0;
+    var first = $('q') || $('f' + fi) || $('f0');
+    if (S.zone === 'content' && first && !S.act) { first.focus(); var v = first.value; first.setSelectionRange(v.length, v.length); }
+    else if (document.activeElement && document.activeElement.blur && document.activeElement !== document.body && !S.act) document.activeElement.blur();
+    S.prefill = null;
+  }
+  function paintHints() {
+    $('hints').innerHTML = S.act ? '<b>↑↓</b> choose  <b>Enter</b> run  <b>c r t a</b> shortcuts  <b>Esc</b> close' : S.zone === 'menu' ? menuHint : hints[S.screen];
+  }
+  function paintShelf(syncInputs) {
+    var sel = shelves[S.cur[5]];
+    if (!sel) return;
+    if (syncInputs) {
+      $('shelfTarget').textContent = 'Shelf ' + sel[0];
+      $('f0').value = sel[2];
+      $('f1').value = sel[3];
+    }
+    var rows = shelves.map(function (s) {
+      var st = shelfStatus(s); var fill = Math.min(24, Math.round(s[1] / s[3] * 24));
+      var bar = '<span class="bar ' + st[1] + '">' + '█'.repeat(fill) + '</span><span class="bar dim">' + '░'.repeat(24 - fill) + '</span>';
+      return [s[0], '<span style="display:inline-block;width:3ch;text-align:right">' + s[1] + '</span> / ' + s[3], s[2] + '+', bar, '<span class="' + st[1] + '">' + st[0] + '</span>'];
+    });
+    $('shelfTbl').innerHTML = tbl(['Shelf', 'Folders', 'Cramped at', 'Fill', 'Status'], rows, S.cur[5]);
+    var n = $('thnote'); n.className = 'note';
+    n.textContent = sel[0] + ': Available 0-' + (sel[2] - 1) + ' · Cramped ' + sel[2] + '-' + (sel[3] - 1) + ' · Full ' + sel[3] + ' · Over capacity ' + (sel[3] + 1) + '+';
+  }
+  function applyTh() {
+    var sel = shelves[S.cur[5]];
+    if (!sel) return;
+    var c = parseInt($('f0').value, 10), m = parseInt($('f1').value, 10), n = $('thnote');
+    if (!(c >= 1 && m > c)) { n.className = 'note err'; n.textContent = sel[0] + ': Cramped must be at least 1 and lower than Full. Keeping ' + sel[2] + ' / ' + sel[3] + '.'; return; }
+    sel[2] = c; sel[3] = m; paintShelf(false); paintStats();
+  }
+  function bumpInput(el, d) { el.value = (parseInt(el.value, 10) || 0) + d; applyTh(); }
+
+  /* ---------- find: action list ---------- */
+  function actionsFor(f) {
+    var on = f.st === 'On shelf';
+    return [
+      { key: 'c', label: 'Check out', ok: on, why: f.st === 'Borrowed' ? 'already with ' + f.who : 'folder is missing' },
+      { key: 'r', label: 'Return', ok: f.st === 'Borrowed', why: 'not checked out' },
+      { key: 't', label: 'Ward transfer', ok: f.st === 'Borrowed', why: 'not checked out' },
+      f.arch ? { key: 'a', label: 'Restore to shelf', ok: on, why: 'currently borrowed' } : { key: 'a', label: 'Archive', ok: on, why: 'return it first' }
+    ];
+  }
+  function openAct() {
+    var f = findRows()[S.cur[0]]; if (!f) return;
+    var a = actionsFor(f), i = 0; for (var k = 0; k < a.length; k++) if (a[k].ok) { i = k; break; }
+    S.act = { id: f.id, i: i }; paintOverlay(); paintHints();
+  }
+  function closeAct() { S.act = null; paintOverlay(); paintHints(); var q = $('q'); if (q && S.zone === 'content') q.focus(); }
+  function paintOverlay() {
+    var o = $('overlay'); if (!S.act) { o.innerHTML = ''; return; }
+    var f = byId(S.act.id), a = actionsFor(f);
+    o.innerHTML = '<div class="actions" data-title="' + esc(f.id) + ' actions"><ul>' + a.map(function (x, i) {
+      return '<li data-a="' + i + '" class="' + (i === S.act.i ? 'sel ' : '') + (x.ok ? '' : 'off') + '"><span>' + x.label + (x.ok ? '' : ' <span class="dim">· ' + esc(x.why) + '</span>') + '</span><span class="k">' + x.key + '</span></li>';
+    }).join('') + '</ul><div class="who">' + esc(f.name) + '</div></div>';
+  }
+  function runAct(i) {
+    var f = byId(S.act.id), a = actionsFor(f)[i];
+    if (!a.ok) { toast(f.id + ': ' + a.why + '.', 'err'); return; }
+    S.act = null;
+    if (a.key === 'c') { S.prefill = { screen: 1, vals: { 0: f.id }, focus: 1 }; S.screen = 1; S.zone = 'content'; }
+    else if (a.key === 'r') { S.prefill = { screen: 2, vals: { 0: f.id, 1: f.runner || f.who }, focus: 1 }; S.screen = 2; S.zone = 'content'; }
+    else if (a.key === 't') { S.prefill = { screen: 3, vals: { 0: f.id, 1: f.dept }, focus: 2 }; S.screen = 3; S.zone = 'content'; }
+    else if (f.arch) { restoreFolder(f); toast(f.id + ' restored to shelf ' + f.shelf + '.', 'ok'); }
+    else { archiveFolder(f); toast(f.id + ' archived. It is marked * and can still be found and checked out.', 'ok'); }
+    paint();
+  }
+  function handleAct(e) {
+    var a = actionsFor(byId(S.act.id)), k = e.key;
+    e.preventDefault();
+    if (k === 'Escape') { closeAct(); return; }
+    if (k === 'ArrowDown' || k === 'ArrowUp') { S.act.i = (S.act.i + (k === 'ArrowDown' ? 1 : -1) + a.length) % a.length; paintOverlay(); return; }
+    if (k === 'Enter') { runAct(S.act.i); return; }
+    for (var i = 0; i < a.length; i++) if (a[i].key === k.toLowerCase()) { S.act.i = i; runAct(i); return; }
+  }
+  function paint() { paintStats(); paintMenu(); paintContent(); }
+
+  function findRows() {
+    var q = S.q.trim().toLowerCase();
+    return folders.filter(function (f) { return !q || [f.id, f.name, f.shelf, f.who || '', f.runner || '', f.dept || '', f.st].join(' ').toLowerCase().indexOf(q) >= 0; });
+  }
+  function paintFind() {
+    var rows = findRows();
+    if (S.cur[0] >= rows.length) S.cur[0] = Math.max(0, rows.length - 1);
+    $('res').innerHTML = rows.length ? tbl(['Folder', 'Patient', 'Shelf', 'Status', 'Holder', 'Runner'], rows.map(function (f) {
+      return [
+        fid(f),
+        esc(f.name),
+        loc(f),
+        stLabel(f),
+        esc(f.who ? f.who + (f.dept && f.st === 'Borrowed' ? ' (' + f.dept + ')' : '') : '-'),
+        esc(f.runner || '-')
+      ];
+    }), S.cur[0]) : '<div class="empty">No folders to display.</div>';
+    var f = rows[S.cur[0]];
+    if (!f) { $('detail').innerHTML = ''; return; }
+    var last = logRows.filter(function (r) { return r.f === f.id; })[0];
+    $('detail').innerHTML = '<dt>Folder</dt><dd>' + fid(f) + ' · ' + esc(f.name) + '</dd><dt>Location</dt><dd>' + (f.arch ? '<span class="arc">Archive ' + f.arcBox + ' *</span> <span class="dim">(original shelf ' + f.shelf + ')</span>' : 'Shelf ' + f.shelf) + '</dd><dt>Status</dt><dd>' + stLabel(f) + (f.st === 'Borrowed' ? ' by ' + esc(f.who) + (f.runner ? ' (runner ' + esc(f.runner) + ')' : '') + ', due ' + f.due : f.arch ? ' <span class="dim">· can still be checked out</span>' : '') + '</dd><dt>Last movement</dt><dd>' + (last ? last.t + ' ' + last.a + ' · ' + esc(last.x) : '<span class="dim">none recorded</span>') + '</dd>';
+  }
+  function val(i) { var e = $('f' + i); return e ? e.value.trim() : ''; }
+  function paintLookup() {
+    var f = byId(val(0)); var el = $('lookup'); if (!el) return;
+    if (!val(0)) { el.textContent = ''; return; }
+    if (!f) { el.innerHTML = '<span class="crit">No folder with that number.</span>'; return; }
+    var s = '→ <b>' + esc(f.name) + '</b> · ' + (f.arch ? 'archive ' + f.arcBox + ' *' : 'shelf ' + f.shelf) + ' · ' + stLabel(f);
+    if (f.st === 'Borrowed') { var d = diff(TODAY, f.due); s += ' · ' + esc(f.who) + ' (' + esc(f.dept) + ')' + (f.runner ? ' · runner ' + esc(f.runner) : '') + (d > 0 ? ' · <span class="crit">' + d + ' d overdue</span>' : ''); }
+    el.innerHTML = s;
+  }
+
+  /* ---------- actions ---------- */
+  function submit() {
+    var f = byId(val(0));
+    if (!f) { toast('No folder with number "' + val(0) + '".', 'err'); return; }
+    if (S.screen === 1) {
+      if (f.st !== 'On shelf') { toast(f.id + ' is ' + f.st.toLowerCase() + (f.who ? ' with ' + f.who : '') + '. Return it first.', 'err'); return; }
+      if (!val(1) || !val(2)) { toast('Borrower and ward are required.', 'err'); return; }
+      var runner = val(3);
+      f.st = 'Borrowed'; f.who = val(1); f.dept = val(2);
+      if (runner) f.runner = runner; else delete f.runner;
+      f.since = TODAY; f.due = val(4) || DUE_DEFAULT; f.last = TODAY;
+      S.stats.borrowed++;
+      addLog('CHECKOUT', f.id, f.who + ' (' + f.dept + ')' + (runner ? ', runner ' + runner : '') + ', due ' + f.due);
+      toast('Checked out ' + f.id + (f.arch ? ' from the archive *' : '') + ' to ' + f.who + (runner ? ' via ' + runner : '') + '. Due ' + f.due + '.', 'ok');
+    } else if (S.screen === 2) {
+      if (f.st !== 'Borrowed') { toast(f.id + ' is not checked out.', 'err'); return; }
+      var by = val(1) || f.runner || f.who; var shelf = f.arch ? 'archive ' + f.arcBox + ' *' : 'shelf ' + f.shelf;
+      addLog('RETURN', f.id, by + ' → ' + shelf);
+      f.st = 'On shelf'; delete f.who; delete f.runner; delete f.dept; delete f.due; f.last = TODAY; S.stats.borrowed = Math.max(0, S.stats.borrowed - 1);
+      toast('Returned ' + f.id + ' to ' + shelf + '.', 'ok');
+    } else if (S.screen === 3) {
+      if (f.st !== 'Borrowed') { toast(f.id + ' is not checked out, so there is nothing to transfer.', 'err'); return; }
+      if (!val(2)) { toast('Enter the ward it goes to.', 'err'); return; }
+      var trRunner = val(3);
+      addLog('TRANSFER', f.id, val(1) + ' → ' + val(2) + ', runner ' + (trRunner || 'none'));
+      f.dept = val(2);
+      if (trRunner) f.runner = trRunner;
+      f.last = TODAY;
+      toast('Transferred ' + f.id + ' to ' + val(2) + '.', 'ok');
+    }
+    paintStats(); paintMenu(); paintLookup();
+  }
+
+  function rowsFor(s) {
+    return s === 0 ? findRows() : s === 4 ? overdueList() : s === 5 ? shelves : s === 6 ? archiveList() : s === 7 ? logRows : [];
+  }
+  function moveRow(d) {
+    var n = rowsFor(S.screen).length; if (!n) return;
+    S.cur[S.screen] = Math.max(0, Math.min(n - 1, S.cur[S.screen] + d));
+    if (S.screen === 0) paintFind(); else if (S.screen === 5) paintShelf(true); else paintContent();
+    var sel = document.querySelector('#screen tr.sel'); if (sel && sel.scrollIntoView) sel.scrollIntoView({ block: 'nearest' });
+  }
+  function goto(i, enter) { S.act = null; S.screen = i; if (enter) S.zone = 'content'; paint(); }
+
+  function screenKey(e) {
+    var rows = rowsFor(S.screen), cur = rows[S.cur[S.screen]];
+    if (S.screen === 4 && e.key === 'r' && cur) { addLog('REMINDER', cur.id, 'sent to ' + cur.who); toast('Reminder sent to ' + cur.who + ' for ' + cur.id + '.', 'ok'); paint(); return true; }
+    if (S.screen === 6 && e.key === ' ' && cur) { if (S.marked[cur.id]) delete S.marked[cur.id]; else S.marked[cur.id] = 1; paintContent(); return true; }
+    if (S.screen === 6 && e.key === 'a') {
+      var ids = Object.keys(S.marked); if (!ids.length) { toast('Mark folders with Space first.', 'err'); return true; }
+      ids.forEach(function (id) { archiveFolder(byId(id)); }); S.marked = {};
+      S.cur[6] = 0; toast(ids.length + ' folder(s) archived. They are marked * and can still be found and checked out.', 'ok'); paint(); return true;
+    }
+    return false;
+  }
+
+  /* ---------- input ---------- */
+  document.addEventListener('keydown', function (e) {
+    var t = e.target, typing = t && t.tagName === 'INPUT';
+    if (e.ctrlKey && e.key.toLowerCase() === 'c') { e.preventDefault(); toast('Ctrl+C quits the real app. Disabled in this mockup.', 'info'); return; }
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (t && t.id === 'tuiToggle') return;
+    if (S.act) { handleAct(e); return; }
+    if (typing) {
+      if (e.key === 'Escape') { S.zone = 'menu'; paint(); return; }
+      if (S.screen === 0 && e.key === 'Enter') { e.preventDefault(); openAct(); return; }
+      if (S.screen === 0 && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { e.preventDefault(); moveRow(e.key === 'ArrowDown' ? 1 : -1); return; }
+      if (S.screen === 5) {
+        if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { e.preventDefault(); bumpInput(t, e.key === 'ArrowUp' ? 1 : -1); }
+        else if (e.key === 'Enter') { e.preventDefault(); if (t.id === 'f0') $('f1').focus(); else t.blur(); }
+        return;
+      }
+      if (e.key === 'Enter' && S.screen >= 1 && S.screen <= 3) {
+        e.preventDefault();
+        var n = document.querySelectorAll('#screen .fi'), idx = Array.prototype.indexOf.call(n, t);
+        if (idx < n.length - 1) n[idx + 1].focus(); else submit();
+      }
+      return;
+    }
+    if (t && t.tagName === 'BUTTON') { if (e.key === 'Escape') { S.zone = 'menu'; paint(); } return; }
+    var k = e.key;
+    if (S.zone === 'menu') {
+      if (k === 'ArrowRight' || k === 'l') { e.preventDefault(); goto(Math.min(items.length - 1, S.screen + 1), false); }
+      else if (k === 'ArrowLeft' || k === 'h') { e.preventDefault(); goto(Math.max(0, S.screen - 1), false); }
+      else if (/^[1-8]$/.test(k)) { goto(+k - 1, false); }
+      else if (k === 'Enter' || k === 'ArrowDown' || k === 'Tab') { e.preventDefault(); S.zone = 'content'; paint(); }
+      else if (k === 'q') toast('q quits the real app. Disabled in this mockup.', 'info');
+    } else {
+      if (k === 'Escape' || k === 'Tab') { e.preventDefault(); S.zone = 'menu'; paint(); }
+      else if (k === 'ArrowDown' || k === 'j') { e.preventDefault(); moveRow(1); }
+      else if (k === 'ArrowUp' || k === 'k') { e.preventDefault(); moveRow(-1); }
+      else if (S.screen === 0 && k === 'Enter') { e.preventDefault(); openAct(); }
+      else if (screenKey(e)) e.preventDefault();
+    }
+  });
+
+  document.addEventListener('input', function (e) {
+    if (e.target.id === 'q') { S.q = e.target.value; S.cur[0] = 0; paintFind(); }
+    else if (e.target.id === 'f0' || e.target.id === 'f1') {
+      if (S.screen === 5) applyTh();
+      else if (e.target.id === 'f0') paintLookup();
+    }
+  });
+
+  document.addEventListener('mouseover', function (e) {
+    if (S.screen !== 0 || S.act) return;
+    var tr = e.target.closest && e.target.closest('#screen tr.row'); if (!tr) return;
+    var i = +tr.getAttribute('data-i');
+    if (i !== S.cur[0]) { S.cur[0] = i; paintFind(); }
+  });
+  document.addEventListener('dblclick', function (e) {
+    if (S.screen === 0 && !S.act && e.target.closest && e.target.closest('#screen tr.row')) openAct();
+  });
+
+  document.addEventListener('click', function (e) {
+    var ai = e.target.closest && e.target.closest('#overlay li');
+    if (ai && S.act) { S.act.i = +ai.getAttribute('data-a'); runAct(S.act.i); return; }
+    var li = e.target.closest && e.target.closest('#menuList li');
+    if (li) { goto(+li.getAttribute('data-i'), true); return; }
+    var tr = e.target.closest && e.target.closest('#screen tr.row');
+    if (tr) { S.cur[S.screen] = +tr.getAttribute('data-i'); S.zone = 'content'; S.screen === 0 ? paintFind() : S.screen === 5 ? paintShelf(true) : paintContent(); return; }
+    var b = e.target.closest && e.target.closest('[data-act="submit"]');
+    if (b) { submit(); return; }
+    if (e.target.closest && e.target.closest('#content')) { if (S.zone !== 'content') { S.zone = 'content'; paint(); } }
+  });
+
+  $('tuiToggle').addEventListener('change', function (e) { $('term').classList.toggle('show-tui', e.target.checked); });
+
+  paint();
+})();
+</script>
+
+</body></html>
