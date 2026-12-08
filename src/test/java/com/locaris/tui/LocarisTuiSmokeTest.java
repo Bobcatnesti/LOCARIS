@@ -1,0 +1,145 @@
+package com.locaris.tui;
+
+import com.locaris.Config;
+import com.locaris.modules.Storage;
+import com.locaris.modules.auth.AuthenticationService;
+import com.locaris.services.ArchiveService;
+import com.locaris.services.CirculationService;
+import com.locaris.services.DashboardService;
+import com.locaris.services.PatientService;
+import com.locaris.services.ShelfService;
+import com.williamcallahan.tui4j.compat.bubbletea.WindowSizeMessage;
+import com.williamcallahan.tui4j.compat.bubbletea.KeyPressMessage;
+import com.williamcallahan.tui4j.compat.bubbletea.input.key.Key;
+import com.williamcallahan.tui4j.compat.bubbletea.input.key.KeyType;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.file.Path;
+
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class LocarisTuiSmokeTest {
+    @TempDir
+    Path dataDir;
+
+    @Test
+    void rendersReferenceInspiredAuthenticationShell() throws Exception {
+        Storage storage = new Storage(dataDir);
+        storage.initialize();
+        AuthenticationService auth = new AuthenticationService(storage);
+        PatientService patients = new PatientService(storage);
+        ShelfService shelves = new ShelfService(storage);
+        ArchiveService archive = new ArchiveService(storage, patients, shelves);
+        CirculationService circulation = new CirculationService(storage, archive);
+        DashboardService dashboard = new DashboardService(storage, shelves);
+        Config config = new Config();
+        LocarisTui tui = new LocarisTui(config, storage, auth, patients, shelves, archive, circulation, dashboard);
+
+        tui.update(new WindowSizeMessage(100, 30));
+        String rendered = tui.view();
+
+        assertTrue(rendered.contains("LOCARIS"));
+        assertTrue(rendered.contains("SIGN IN"));
+        assertTrue(rendered.contains("Ctrl+R"));
+        assertTrue(rendered.lines().count() == 30, "Sign-in should fill the terminal height.");
+        int signInWidth = rendered.lines().map(LocarisTuiSmokeTest::stripAnsi).mapToInt(String::length).max().orElse(0);
+        assertTrue(signInWidth == 100, "Sign-in frame width was " + signInWidth + ".");
+    }
+
+    @Test
+    void signsInAndOpensFindScreenThroughModelUpdates() throws Exception {
+        Storage storage = new Storage(dataDir);
+        storage.initialize();
+        AuthenticationService auth = new AuthenticationService(storage);
+        auth.register("admin", "Records Administrator", "Administrator", "admin123", "LOCARIS1");
+        PatientService patients = new PatientService(storage);
+        ShelfService shelves = new ShelfService(storage);
+        shelves.create("A-01", 50, 60);
+        shelves.create("A-02", 50, 60);
+        patients.create("P-DELETE", "Demo Delete", null, "", "");
+        ArchiveService archive = new ArchiveService(storage, patients, shelves);
+        CirculationService circulation = new CirculationService(storage, archive);
+        DashboardService dashboard = new DashboardService(storage, shelves);
+        LocarisTui tui = new LocarisTui(new Config(), storage, auth, patients, shelves, archive, circulation, dashboard);
+
+        tui.update(new WindowSizeMessage(100, 30));
+        type(tui, "admin");
+        tui.update(new KeyPressMessage(new Key(KeyType.keyHT)));
+        type(tui, "admin123");
+        tui.update(new KeyPressMessage(new Key(KeyType.keyCR)));
+
+        String rendered = tui.view();
+        assertTrue(rendered.contains("FIND FOLDER"));
+        String header = rendered.substring(0, rendered.indexOf("TOTAL PATIENTS"));
+        assertTrue(header.lines().anyMatch(line -> line.contains("LOCARIS") && line.contains("node unknown-node")));
+        assertTrue(header.lines().noneMatch(line -> line.strip().equals("node")));
+        assertTrue(rendered.contains("TOTAL PATIENTS"));
+        assertTrue(rendered.contains("MENU"));
+        assertTrue(rendered.lines().count() == 30, "The application view should fill the terminal height.");
+        int appWidth = rendered.lines().map(LocarisTuiSmokeTest::stripAnsi).mapToInt(String::length).max().orElse(0);
+        assertTrue(appWidth == 100, "Application frame width was " + appWidth + ".");
+        assertTrue(rendered.lines().anyMatch(line -> line.contains("1 Find folder") && line.contains("2 Check out")));
+        var oversized = rendered.lines().map(LocarisTuiSmokeTest::stripAnsi).filter(line -> line.length() > 100).toList();
+        assertTrue(oversized.isEmpty(), () -> "Oversized lines: " + oversized);
+
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyDown)));
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyUp)));
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyRight)));
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyDown)));
+        assertTrue(tui.view().contains("CHECK OUT"));
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyDown)));
+        type(tui, "Borrower A");
+        assertTrue(tui.view().contains("Borrower A"));
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyUp)));
+        type(tui, "F-00001");
+        assertTrue(tui.view().contains("F-00001"));
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyUp)));
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyLeft)));
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyDown)));
+        assertTrue(tui.view().contains("FIND FOLDER"));
+
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyUp)));
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'6'})));
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyDown)));
+        tui.update(new KeyPressMessage(new Key(KeyType.keyCR)));
+        assertTrue(tui.view().contains("A-02"), "Down should select the next shelf row before Enter opens it.");
+
+        tui.update(new KeyPressMessage(new Key(KeyType.keySO)));
+        assertTrue(tui.view().contains("ADD PATIENT AND FOLDER"), "The active patient form should have its own panel title.");
+
+        type(tui, "P-ROLLBACK");
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyDown)));
+        type(tui, "2020-01-01");
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyDown)));
+        type(tui, "Rollback Sample");
+        for (int i = 0; i < 3; i++) tui.update(new KeyPressMessage(new Key(KeyType.KeyDown)));
+        type(tui, "F-ROLLBACK");
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyDown)));
+        type(tui, "NO-SHELF");
+        tui.update(new KeyPressMessage(new Key(KeyType.keyCR)));
+        assertTrue(patients.findByNumber("P-ROLLBACK").isEmpty(),
+                "A failed folder creation should roll back the new patient.");
+
+        tui.update(new KeyPressMessage(new Key(KeyType.keyESC)));
+        assertTrue(tui.view().contains("PATIENTS"));
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'d'})));
+        assertTrue(tui.view().contains("Delete this patient?"), "Deletion should require confirmation.");
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'n'})));
+        assertTrue(patients.findByNumber("P-DELETE").isPresent(), "Cancel should preserve the patient.");
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'d'})));
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'y'})));
+        assertTrue(patients.findByNumber("P-DELETE").isEmpty(), "Confirmed deletion should remove the patient.");
+    }
+
+    private static void type(LocarisTui tui, String value) {
+        for (char character : value.toCharArray()) {
+            tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{character})));
+        }
+    }
+
+    private static String stripAnsi(String value) {
+        return value.replaceAll("\\u001B\\[[;?0-9]*[ -/]*[@-~]", "");
+    }
+}
+

@@ -1,0 +1,140 @@
+package com.locaris.services;
+
+import com.locaris.identity.UuidGenerator;
+import com.locaris.models.FolderRecord;
+import com.locaris.models.FolderStatus;
+import com.locaris.models.Transaction;
+import com.locaris.modules.Storage;
+import com.locaris.storage.RecordStore;
+import com.locaris.utils.Validation;
+
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.List;
+
+public final class CirculationService {
+    private final RecordStore storage;
+    private final ArchiveService archive;
+
+    public CirculationService(RecordStore storage, ArchiveService archive) {
+        this.storage = storage;
+        this.archive = archive;
+    }
+
+    public FolderRecord checkout(String folderNumber, String borrower, String department, String runner,
+                                 LocalDate dueDate, String actor) throws java.io.IOException {
+        FolderRecord folder = folder(folderNumber);
+        if (folder.status() != FolderStatus.ON_SHELF) {
+            throw new IllegalArgumentException(folder.folderNumber() + " is " + folder.status().name().toLowerCase()
+                    + ". Return it first.");
+        }
+        String who = Validation.required(borrower, "Borrower");
+        String dept = Validation.required(department, "Ward / department");
+        LocalDate due = dueDate == null ? LocalDate.now().plusDays(3) : dueDate;
+        FolderRecord updated = folder.withState(folder.archived(), folder.archiveBox(), FolderStatus.BORROWED,
+                who, dept, Validation.optional(runner), due, LocalDate.now());
+        archive.update(updated);
+        record("CHECKOUT", updated, actor, who, dept, runner,
+                location(folder), "borrowed", "Checked out until " + due);
+        return updated;
+    }
+
+    public FolderRecord returnFolder(String folderNumber, String returnedBy, String actor) throws java.io.IOException {
+        FolderRecord folder = folder(folderNumber);
+        if (folder.status() != FolderStatus.BORROWED) {
+            throw new IllegalArgumentException(folder.folderNumber() + " is not checked out.");
+        }
+        String by = Validation.optional(returnedBy);
+        FolderRecord updated = folder.withState(folder.archived(), folder.archiveBox(), FolderStatus.ON_SHELF,
+                "", "", "", null, LocalDate.now());
+        archive.update(updated);
+        record("RETURN", updated, actor, by, "", "", location(folder), location(updated),
+                "Returned by " + (by.isBlank() ? "unspecified" : by));
+        return updated;
+    }
+
+    public FolderRecord transfer(String folderNumber, String fromDepartment, String toDepartment,
+                                 String runner, String actor) throws java.io.IOException {
+        FolderRecord folder = folder(folderNumber);
+        if (folder.status() != FolderStatus.BORROWED) {
+            throw new IllegalArgumentException(folder.folderNumber() + " is not checked out.");
+        }
+        String destination = Validation.required(toDepartment, "Destination ward");
+        String from = Validation.optional(fromDepartment);
+        String nextRunner = Validation.optional(runner);
+        FolderRecord updated = folder.withState(folder.archived(), folder.archiveBox(), folder.status(),
+                folder.borrower(), destination, nextRunner.isBlank() ? folder.runner() : nextRunner,
+                folder.dueDate(), LocalDate.now());
+        archive.update(updated);
+        record("TRANSFER", updated, actor, folder.borrower(), destination, updated.runner(),
+                from.isBlank() ? folder.department() : from, destination, "Ward transfer");
+        return updated;
+    }
+
+    public FolderRecord markMissing(String folderNumber, String actor) throws java.io.IOException {
+        FolderRecord folder = folder(folderNumber);
+        if (folder.status() == FolderStatus.BORROWED) {
+            throw new IllegalArgumentException("A borrowed folder cannot be marked missing.");
+        }
+        FolderRecord updated = folder.withState(folder.archived(), folder.archiveBox(), FolderStatus.MISSING,
+                "", "", "", null, LocalDate.now());
+        archive.update(updated);
+        record("MISSING", updated, actor, "", "", "", location(folder), "missing", "Marked missing");
+        return updated;
+    }
+
+    public Transaction reminder(FolderRecord folder, String actor) throws java.io.IOException {
+        return record("REMINDER", folder, actor, folder.borrower(), folder.department(), folder.runner(),
+                location(folder), location(folder), "Overdue reminder sent");
+    }
+
+    public Transaction archiveEvent(FolderRecord folder, String actor) throws java.io.IOException {
+        return record("ARCHIVE", folder, actor, "", "", "", location(folder),
+                "archive " + folder.archiveBox() + " *", "Moved to long-term storage");
+    }
+
+    public Transaction archiveEvent(FolderRecord before, FolderRecord after, String actor) throws java.io.IOException {
+        return record("ARCHIVE", after, actor, "", "", "", location(before), location(after),
+                "Moved to long-term storage");
+    }
+
+    public Transaction restoreEvent(FolderRecord folder, String actor) throws java.io.IOException {
+        return record("RESTORE", folder, actor, "", "", "", "archive " + folder.archiveBox() + " *",
+                location(folder), "Restored to shelf");
+    }
+
+    public Transaction restoreEvent(FolderRecord before, FolderRecord after, String actor) throws java.io.IOException {
+        return record("RESTORE", after, actor, "", "", "", location(before), location(after),
+                "Restored to shelf");
+    }
+
+    private FolderRecord folder(String folderNumber) throws java.io.IOException {
+        return archive.findByNumber(Validation.required(folderNumber, "Folder number"))
+                .orElseThrow(() -> new IllegalArgumentException("No folder with number " + folderNumber + "."));
+    }
+
+    private Transaction record(String action, FolderRecord folder, String actor, String borrower,
+                               String department, String runner, String from, String to, String note)
+            throws java.io.IOException {
+        Transaction transaction = new Transaction(UuidGenerator.generateV7().toString(), action,
+                folder.folderNumber(), Validation.optional(actor), Validation.optional(borrower),
+                Validation.optional(department), Validation.optional(runner), from, to, Instant.now(), note);
+        List<Transaction> transactions = new ArrayList<>(storage.readList(Storage.TRANSACTIONS, Transaction.class));
+        transactions.add(transaction);
+        storage.writeList(Storage.TRANSACTIONS, transactions);
+        storage.appendEvent(java.util.Map.of(
+                "id", transaction.id(),
+                "action", transaction.action(),
+                "folderNumber", transaction.folderNumber(),
+                "actor", transaction.actor(),
+                "timestamp", transaction.timestamp().toString(),
+                "note", transaction.note()));
+        return transaction;
+    }
+
+    public static String location(FolderRecord folder) {
+        if (folder.archived()) return "archive " + folder.archiveBox() + " *";
+        return "shelf " + folder.shelfCode();
+    }
+}

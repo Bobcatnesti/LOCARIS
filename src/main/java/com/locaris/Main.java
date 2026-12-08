@@ -11,49 +11,58 @@ import com.locaris.nodes.Single;
 
 public class Main {
     public static void main(String [] args) {
-        Config config = new Config();
-
-        Path logPath = Path.of(config.nodeDir).resolve("logs/locaris.log");
-
+        int exitCode = 0;
         try {
+            Config config = new Config();
+            Path logPath = Path.of(config.nodeDir).resolve("logs/locaris.log");
             Logs.initialize(logPath);
             Logs.log("Node ID: " + config.nodeId);
             Logs.log("Operating mode: " + config.mode);
-            boolean portAvailable = PortChecker.isPortAvailable(config.nodeIp, config.nodePort);
-
-            if (config.debug) {
-                Logs.log("Port " + config.nodePort + " (" + config.nodeIp + "): " + (portAvailable ? "Available" : "Already occupied"));
-            }
-            
             switch (config.mode) {
-                case "single": 
-                    Single.start();
+                case "single":
+                    Single.start(config);
                     break;
-                case "centralized": 
+                case "centralized": {
+                    boolean portAvailable = checkPort(config);
                     if (!portAvailable) {
-                        Logs.log("ERROR: Unable to start LOCARIS. Port is unavailable.");
-                        return;
+                        throw new IllegalStateException("Port " + config.nodePort + " is unavailable.");
                     }
-                    Centralized.start(); 
+                    Centralized.start();
                     break;
-                case "decentralized":
+                }
+                case "decentralized": {
+                    boolean portAvailable = checkPort(config);
                     if (!portAvailable) {
-                        Logs.log("ERROR: Unable to start LOCARIS. Port is unavailable.");
-                        return;
+                        throw new IllegalStateException("Port " + config.nodePort + " is unavailable.");
                     }
                     Decentralized.start();
                     break;
+                }
                 default:
                     throw new IllegalArgumentException("Unknown LOCARIS mode: " + config.mode);
             }
         } catch (Exception e) {
-            e.printStackTrace();
+            Logs.error("LOCARIS failed to start", e);
+            System.err.println("LOCARIS could not start: "
+                    + (e.getMessage() == null || e.getMessage().isBlank() ? e.getClass().getSimpleName() : e.getMessage()));
+            exitCode = 1;
         } finally {
             try {
                 Logs.close();
             } catch (IOException e) {
-                e.printStackTrace();
+                System.err.println("LOCARIS could not close its log file: " + e.getMessage());
+                exitCode = 1;
             }
         }
+        if (exitCode != 0) System.exit(exitCode);
+    }
+
+    private static boolean checkPort(Config config) {
+        boolean available = PortChecker.isPortAvailable(config.nodeIp, config.nodePort);
+        if (config.debug) {
+            Logs.log("Port " + config.nodePort + " (" + config.nodeIp + "): "
+                    + (available ? "Available" : "Already occupied"));
+        }
+        return available;
     }
 }

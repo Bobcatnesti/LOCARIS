@@ -117,3 +117,89 @@ LOCARIS is designed to support three operating modes:
 3. **Decentralized Mode** — Multiple independent nodes communicate and synchronize their records without depending on one permanent central master.
 
 The operating modes share the same application logic and core functionality while using different networking and synchronization implementations.
+
+## VII. Implemented Single Mode
+
+The current implementation is a local, file-backed application. It does not require a database, SQL, a network connection, or JGit.
+
+### Run
+
+```text
+mvn test
+mvn package
+mvn exec:java -Dexec.mainClass=com.locaris.Main
+```
+
+The normal Maven workflow is the recommended way to compile and test the project. Runtime configuration is read from environment variables:
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `LOCARIS_MODE` | `single` | Operating mode; only `single` is active |
+| `LOCARIS_DATA_DIR` | `./data` | Local data directory |
+| `LOCARIS_NODE_ID` | `unknown-node` | Node label shown in the TUI |
+| `LOCARIS_NODE_IP` | `127.0.0.1` | Reserved for future network modes |
+| `LOCARIS_NODE_PORT` | `6403` | Reserved for future network modes |
+| `LOCARIS_DEBUG` | `false` | Enables startup diagnostics |
+
+On a new data directory the bootstrap account is `admin` / `admin123`, with recovery code `LOCARIS1`. Create a personal account immediately through `Ctrl+R` after signing in.
+
+To add clearly fictional records for trying the TUI, run this once from the project directory:
+
+```text
+mvn compile exec:java -Dexec.mainClass=com.locaris.core.DemoDataSeeder
+```
+
+This adds four `DEMO-` patients and folders plus two demo shelves to the configured data directory. It preserves existing records and can be rerun safely. The sample set includes on-shelf, overdue borrowed, missing, and archived folders.
+
+### TUI controls
+
+For a step-by-step setup, data-entry, and recovery walkthrough, see [the Single Mode User Guide](docs/USER_GUIDE.md).
+
+The TUI follows the dark terminal reference in `latestUIReference.html`: teal focus borders, muted labels, metric cards, a navigation panel, bordered content screens, selected table rows, forms, and bottom keyboard hints.
+
+| Context | Controls |
+|---|---|
+| Navigation | `↑` returns to MENU, `↓` opens the selected view, `←`/`→` changes menu item, `1`–`9` jumps directly, `q` quits |
+| Tables | `↑`/`↓` move through rows; `↑` from the first row returns to MENU |
+| Search | Type a query, `Enter` to move to the table |
+| Patients | MENU item 9; `n` add, `Enter` edit, `d` delete; `Ctrl+N` opens the new-patient form |
+| Shelves | `n` add, `Enter` edit thresholds, `d` delete |
+| Find folder | `c` check out, `r` return, `t` transfer, `a` archive/restore, `m` mark missing |
+| Archive | `a` archive, `r` restore |
+| Overdue | `r` send reminder |
+| Authentication | `Ctrl+R` register, `Ctrl+F` recover, `Ctrl+L` login, `Esc` back/quit |
+
+### Data layout
+
+Single Mode stores JSON records beneath the configured data directory:
+
+```text
+data/
+├── records/
+│   ├── employees.json
+│   ├── patients.json
+│   ├── folders.json
+│   ├── shelves.json
+│   └── transactions.json
+├── events/audit.jsonl
+├── backups/
+├── config/
+└── logs/
+```
+
+Writes use temporary files and atomic replacement where supported. A shutdown backup copies the record files into `backups/`; the audit stream is append-only JSONL. The storage class also accepts the original keyed-object record format so an existing scaffold data directory can be migrated by the next write.
+
+### Architecture and future modes
+
+`LocarisApplication` composes the Single Mode services and owns startup/shutdown. `RecordStore` is the persistence boundary, implemented locally by `Storage`. `PatientService`, `ShelfService`, `ArchiveService`, `CirculationService`, and `DashboardService` contain business operations, while `LocarisTui` only coordinates TUI4J inputs, tables, rendering, and keyboard events.
+
+Centralized and decentralized modes remain intentionally unimplemented. Their existing node/network package is left as an extension seam: a future implementation can provide a synchronized repository behind the same services without changing the models or TUI. JGit should be added only in that future synchronization boundary.
+
+### Verification
+
+The test suite covers JSON persistence after reopening storage, shelf occupancy, checkout/return and overdue calculations, audit events, password hashing, duplicate registration, and account recovery. `mvn test` and `mvn package` pass on Java 21.
+
+## Documentation
+
+- [Single Mode User Guide](docs/USER_GUIDE.md) — setup, keyboard controls, and records-room workflows.
+- [Developer Guide](docs/DEVELOPER_GUIDE.md) — architecture, source map, services, storage, TUI internals, testing, Ubuntu/code-server setup, troubleshooting, and future extension points.

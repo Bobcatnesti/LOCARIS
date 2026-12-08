@@ -1,10 +1,14 @@
-
 package com.locaris.modules;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import com.locaris.storage.RecordStore;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -14,260 +18,214 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
-public class Storage {
+/** Thread-safe JSON and JSONL persistence for Single Mode. */
+public class Storage implements RecordStore {
+    public static final String EMPLOYEES = "employees.json";
+    public static final String PATIENTS = "patients.json";
+    public static final String FOLDERS = "folders.json";
+    public static final String SHELVES = "shelves.json";
+    public static final String TRANSACTIONS = "transactions.json";
+    public static final String AUDIT = "audit.jsonl";
 
     private final Path dataDirectory;
     private final ObjectMapper mapper;
 
     public Storage(Path dataDirectory) {
-        this.dataDirectory = dataDirectory;
-
+        this.dataDirectory = dataDirectory.toAbsolutePath().normalize();
         this.mapper = new ObjectMapper()
-                .enable(SerializationFeature.INDENT_OUTPUT);
+                .registerModule(new JavaTimeModule())
+                .enable(SerializationFeature.INDENT_OUTPUT)
+                .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
     }
 
-    // Default storage location
     public Storage() {
         this(Path.of("data"));
     }
 
-    // Initialize storage structure
-    public void initialize() throws IOException {
+    public synchronized void initialize() throws IOException {
+        Files.createDirectories(dataDirectory.resolve("records"));
+        Files.createDirectories(dataDirectory.resolve("events"));
+        Files.createDirectories(dataDirectory.resolve("logs"));
+        Files.createDirectories(dataDirectory.resolve("backups"));
+        Files.createDirectories(dataDirectory.resolve("config"));
 
-        Path records = dataDirectory.resolve("records");
-        Path events = dataDirectory.resolve("events");
-        Path logs = dataDirectory.resolve("logs");
-        Path backups = dataDirectory.resolve("backups");
-        Path config = dataDirectory.resolve("config");
-
-        Files.createDirectories(records);
-        Files.createDirectories(events);
-        Files.createDirectories(logs);
-        Files.createDirectories(backups);
-        Files.createDirectories(config);
-
-        // Default JSON record files
-        String[] recordFiles = {
-                "employees.json",
-                "patients.json",
-                "folders.json",
-                "shelves.json",
-                "transactions.json",
-                "transfers.json",
-                "requests.json",
-                "reminders.json",
-                "investigations.json",
-                "archives.json"
-        };
-
-        for (String filename : recordFiles) {
-            ensureJsonObject(records.resolve(filename));
+        for (String file : List.of(EMPLOYEES, PATIENTS, FOLDERS, SHELVES, TRANSACTIONS)) {
+            ensureJsonArray(recordPath(file));
         }
-
-        // Default configuration files
-        ensureJsonObject(config.resolve("system.json"));
-        ensureJsonObject(config.resolve("policies.json"));
-
-        // Audit event file
-        Path audit = events.resolve("audit.jsonl");
-
-        if (Files.notExists(audit)) {
-            Files.createFile(audit);
+        ensureJsonObject(dataDirectory.resolve("config/system.json"));
+        ensureJsonObject(dataDirectory.resolve("config/policies.json"));
+        Files.createDirectories(dataDirectory.resolve("events"));
+        if (Files.notExists(eventPath(AUDIT))) {
+            Files.createFile(eventPath(AUDIT));
         }
     }
 
-    // Get a storage path
+    public Path getDataDirectory() {
+        return dataDirectory;
+    }
+
     public Path getPath(String directory, String filename) {
         return dataDirectory.resolve(directory).resolve(filename);
     }
 
-    // Check if a file exists
+    public Path recordPath(String filename) {
+        return getPath("records", filename);
+    }
+
+    public Path eventPath(String filename) {
+        return getPath("events", filename);
+    }
+
     public boolean exists(Path path) {
         return Files.exists(path);
     }
 
-    // Create directory
     public void createDirectory(Path path) throws IOException {
         Files.createDirectories(path);
     }
 
-    // Create an empty JSON object if the file does not exist
-    public void ensureJsonObject(Path path) throws IOException {
-
+    public synchronized void ensureJsonArray(Path path) throws IOException {
         Files.createDirectories(path.getParent());
+        if (Files.notExists(path)) {
+            write(path, mapper.createArrayNode());
+        }
+    }
 
+    public synchronized void ensureJsonObject(Path path) throws IOException {
+        Files.createDirectories(path.getParent());
         if (Files.notExists(path)) {
             write(path, mapper.createObjectNode());
         }
     }
 
-    // Read JSON
-    public JsonNode read(Path path) throws IOException {
-
+    public synchronized JsonNode read(Path path) throws IOException {
         if (Files.notExists(path)) {
-            throw new IOException("Storage file does not exist: " + path);
+            return mapper.createArrayNode();
         }
-
-        return mapper.readTree(path.toFile());
-    }
-
-    // Read JSON as an object
-    public ObjectNode readObject(Path path) throws IOException {
-
-        JsonNode node = read(path);
-
-        if (!node.isObject()) {
-            throw new IOException("Expected JSON object: " + path);
+        if (Files.size(path) == 0) {
+            throw new IOException("Empty JSON file: " + path);
         }
-
-        return (ObjectNode) node;
-    }
-
-    // Read JSON as an array
-    public JsonNode readArray(Path path) throws IOException {
-
-        JsonNode node = read(path);
-
-        if (!node.isArray()) {
-            throw new IOException("Expected JSON array: " + path);
+        JsonNode node = mapper.readTree(path.toFile());
+        if (node == null) {
+            throw new IOException("Empty JSON document: " + path);
         }
-
         return node;
     }
 
-    // Find a record using its root key
-    public JsonNode find(Path path, String key) throws IOException {
-        return readObject(path).get(key);
+    public synchronized ObjectNode readObject(Path path) throws IOException {
+        JsonNode node = read(path);
+        if (!node.isObject()) {
+            throw new IOException("Expected JSON object: " + path);
+        }
+        return (ObjectNode) node;
     }
 
-    // Search JSON records by text
-    public List<JsonNode> search(Path path, String query) throws IOException {
-
-        List<JsonNode> results = new ArrayList<>();
-
-        JsonNode root = read(path);
-
-        if (root.isObject()) {
-            root.fields().forEachRemaining(entry -> {
-                if (containsText(entry.getValue(), query)) {
-                    results.add(entry.getValue());
-                }
-            });
-        } else if (root.isArray()) {
-            root.forEach(record -> {
-                if (containsText(record, query)) {
-                    results.add(record);
-                }
-            });
+    public synchronized JsonNode readArray(Path path) throws IOException {
+        JsonNode node = read(path);
+        if (!node.isArray()) {
+            throw new IOException("Expected JSON array: " + path);
         }
-
-        return results;
+        return node;
     }
 
-    // Recursive text search
-    private boolean containsText(JsonNode node, String query) {
-
-        if (node.isValueNode()) {
-            return node.asText()
-                    .toLowerCase()
-                    .contains(query.toLowerCase());
-        }
-
-        if (node.isContainerNode()) {
-            for (JsonNode child : node) {
-                if (containsText(child, query)) {
-                    return true;
-                }
+    public synchronized <T> List<T> readList(String filename, Class<T> type) throws IOException {
+        JsonNode root = read(recordPath(filename));
+        if (root == null || root.isNull()) throw new IOException("Expected array or object in " + filename);
+        List<T> result = new ArrayList<>();
+        if (root.isArray()) {
+            for (JsonNode node : root) {
+                result.add(mapper.treeToValue(node, type));
             }
+        } else if (root.isObject()) {
+            // Backwards compatibility with the original keyed-object storage format.
+            try {
+                var fields = root.fields();
+                while (fields.hasNext()) {
+                    result.add(mapper.treeToValue(fields.next().getValue(), type));
+                }
+            } catch (JsonProcessingException e) {
+                throw new IOException("Invalid JSON record in " + filename, e);
+            }
+        } else {
+            throw new IOException("Expected array or object in " + filename);
         }
-
-        return false;
+        return result;
     }
 
-    // Write or replace JSON file
-    public void write(Path path, JsonNode data) throws IOException {
+    public synchronized <T> void writeList(String filename, List<T> records) throws IOException {
+        ArrayNode array = mapper.createArrayNode();
+        for (T record : records) {
+            array.addPOJO(record);
+        }
+        write(recordPath(filename), array);
+    }
 
+    public synchronized void write(Path path, JsonNode data) throws IOException {
         Files.createDirectories(path.getParent());
-
-        Path temporary = Files.createTempFile(
-                path.getParent(),
-                path.getFileName().toString(),
-                ".tmp"
-        );
-
+        Path temporary = Files.createTempFile(path.getParent(), path.getFileName().toString(), ".tmp");
         try {
             mapper.writeValue(temporary.toFile(), data);
-
             try {
-                Files.move(
-                        temporary,
-                        path,
-                        StandardCopyOption.ATOMIC_MOVE,
-                        StandardCopyOption.REPLACE_EXISTING
-                );
+                Files.move(temporary, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             } catch (AtomicMoveNotSupportedException e) {
-                Files.move(
-                        temporary,
-                        path,
-                        StandardCopyOption.REPLACE_EXISTING
-                );
+                Files.move(temporary, path, StandardCopyOption.REPLACE_EXISTING);
             }
-
         } finally {
             Files.deleteIfExists(temporary);
         }
     }
 
-    // Add or update a record using its key
-    public void upsert(
-            Path path,
-            String key,
-            JsonNode record
-    ) throws IOException {
-
-        ObjectNode root = readObject(path);
-
-        root.set(key, record);
-
-        write(path, root);
+    @Override
+    public synchronized void appendEvent(java.util.Map<String, String> event) throws IOException {
+        ObjectNode object = mapper.createObjectNode();
+        event.forEach(object::put);
+        appendEvent(object);
     }
 
-    // Delete a record using its key
-    public boolean delete(Path path, String key) throws IOException {
+    public synchronized void appendEvent(JsonNode event) throws IOException {
+        Files.createDirectories(eventPath(AUDIT).getParent());
+        ObjectMapper eventMapper = mapper.copy().disable(SerializationFeature.INDENT_OUTPUT);
+        Files.writeString(eventPath(AUDIT), eventMapper.writeValueAsString(event) + System.lineSeparator(),
+                StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+    }
 
-        ObjectNode root = readObject(path);
-
-        if (!root.has(key)) {
-            return false;
+    public synchronized List<JsonNode> readEvents() throws IOException {
+        if (Files.notExists(eventPath(AUDIT))) {
+            return Collections.emptyList();
         }
-
-        root.remove(key);
-        write(path, root);
-
-        return true;
+        List<JsonNode> events = new ArrayList<>();
+        for (String line : Files.readAllLines(eventPath(AUDIT), StandardCharsets.UTF_8)) {
+            if (!line.isBlank()) {
+                events.add(mapper.readTree(line));
+            }
+        }
+        return events;
     }
 
-    // Append an event to a JSONL file
-    public void appendEvent(Path path, JsonNode event) throws IOException {
-
-        Files.createDirectories(path.getParent());
-
-        String json = mapper.writeValueAsString(event)
-                + System.lineSeparator();
-
-        Files.writeString(
-                path,
-                json,
-                StandardCharsets.UTF_8,
-                StandardOpenOption.CREATE,
-                StandardOpenOption.APPEND
-        );
+    public synchronized void backup() throws IOException {
+        Path backupDir = dataDirectory.resolve("backups");
+        Files.createDirectories(backupDir);
+        String stamp = java.time.LocalDateTime.now().toString().replace(':', '-');
+        List<Path> sources = new ArrayList<>();
+        for (String file : List.of(EMPLOYEES, PATIENTS, FOLDERS, SHELVES, TRANSACTIONS)) {
+            sources.add(recordPath(file));
+        }
+        sources.add(eventPath(AUDIT));
+        sources.add(dataDirectory.resolve("config/system.json"));
+        sources.add(dataDirectory.resolve("config/policies.json"));
+        for (Path source : sources) {
+            if (Files.exists(source)) {
+                Files.copy(source, backupDir.resolve(stamp + "-" + source.getFileName()),
+                        StandardCopyOption.REPLACE_EXISTING);
+            }
+        }
     }
 
-    // Access ObjectMapper when needed
     public ObjectMapper getMapper() {
         return mapper;
     }
+
 }

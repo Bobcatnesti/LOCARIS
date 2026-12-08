@@ -1,0 +1,438 @@
+# LOCARIS Code and Architecture Guide
+
+This document is a source-oriented map for developers who need to understand, run, debug, or extend LOCARIS. It describes the implementation currently in this repository. The application that is implemented end to end is **Single Mode**. Centralized and Decentralized are placeholders and must not be treated as working modes.
+
+For operator instructions and keyboard workflows, see [USER_GUIDE.md](USER_GUIDE.md). The project overview and original scope are in [README.md](../README.md). The visual target for the terminal interface is [latestUIReference.html](../latestUIReference.html).
+
+## Handoff: read this first
+
+If you are taking over development, this is the shortest safe path to understanding the current state:
+
+1. Run `git status --short` and inspect the existing diff before editing. The working tree may contain uncommitted implementation work; do not run a reset, clean, or broad checkout to “start fresh.”
+2. Read this guide's [project map](#3-repository-map), [storage notes](#7-storage-and-file-formats), [TUI method map](#16-tui-source-level-method-map), and [known consistency boundaries](#18-persistence-boundaries-and-failure-semantics).
+3. Use a disposable data directory and run `mvn clean verify` before changing code. For the interactive launch, use a real PTY terminal with Java 21+ and Maven.
+4. Confirm behavior in the UI for changes involving key routing or layout. Automated model tests do not fully emulate terminal emulators or container workspace lifecycle.
+5. Keep the release scope to Single Mode unless the project owner explicitly changes it. Centralized and Decentralized are stubs, not usable modes.
+
+### Current implementation boundary
+
+Implemented: local sign-in/registration/recovery, JSON-backed patients/folders/shelves, search/listing, shelf capacity, checkout/return/ward transfer, archive/restore, overdue calculation and local reminder history, movement log, dashboard metrics, backups on normal shutdown, and the TUI interaction loop.
+
+Not implemented: actual email/SMS reminders, medical record storage, authorization by employee role, encryption at rest, multiple-process locking, transactional multi-file writes, network synchronization, leader election, or Centralized/Decentralized operation. Treat these distinctions as delivery boundaries when estimating work or describing the product.
+
+### Fast environment check
+
+```bash
+java --version
+mvn --version
+test -t 0 && test -t 1 && echo 'PTY available'
+git status --short
+mvn clean verify
+```
+
+Before launching, point `LOCARIS_DATA_DIR` at a writable, disposable directory for development. Keep production-like data outside the source tree and on storage that persists beyond a code-server container restart.
+
+## 1. Project at a glance
+
+LOCARIS is a Java 21+ terminal application for indexing physical patient folders and tracking their physical location, checkout, return, ward transfer, archive, and missing status. It stores local JSON files; it is not an electronic medical record and does not store clinical histories.
+
+The normal runtime path is:
+
+```text
+Main
+  └─ Config
+  └─ Logs
+  └─ Single.start
+       └─ LocarisApplication.initialize
+            ├─ Storage.initialize
+            ├─ AuthenticationService + EmployeeInitializer
+            ├─ PatientService / ShelfService / ArchiveService
+            ├─ CirculationService / DashboardService
+            └─ LocarisTui → TUI4J Program → terminal event loop
+```
+
+The TUI translates keyboard events into service calls. Services validate rules and use a storage boundary. `Storage` is the current local JSON implementation. This keeps screen rendering separate from business rules and filesystem details.
+
+## 2. Build and run
+
+### Requirements
+
+- JDK 21 or newer. `pom.xml` sets `maven.compiler.release` to 21.
+- Maven 3.x.
+- An interactive terminal that provides a PTY, supports ANSI escape sequences, and uses UTF-8. In code-server/Coder, use its integrated terminal, not an output pane.
+- For the first build, access to Maven repositories so Maven can download project dependencies. Once dependencies are cached, the application’s Single Mode operation itself does not contact a server.
+
+### Linux, Ubuntu minimal, and code-server
+
+Check the environment:
+
+```bash
+java --version
+mvn --version
+printf 'TERM=%s\n' "$TERM"
+locale charmap
+test -t 0 && test -t 1 && echo 'Interactive terminal available'
+```
+
+Run checks and launch:
+
+```bash
+mvn clean verify
+mvn exec:java -Dexec.mainClass=com.locaris.Main
+```
+
+If the minimal image does not include a JDK or Maven, install/provision those in the container image or workspace configuration. A terminal without a PTY cannot correctly support raw keyboard input, resizing, and the alternate screen used by the TUI. Keep the chosen data directory on writable persistent storage if records must survive workspace/container replacement.
+
+To use a persistent location:
+
+```bash
+export LOCARIS_DATA_DIR="$HOME/locaris-data"
+mvn exec:java -Dexec.mainClass=com.locaris.Main
+```
+
+`TERM` should identify an ANSI-capable terminal (code-server commonly sets `xterm-256color`). A UTF-8 locale is recommended so names and box-drawing characters render correctly. Avoid redirecting stdin/stdout when launching the interactive app.
+
+### Windows PowerShell
+
+```powershell
+java -version
+mvn -version
+mvn clean verify
+mvn exec:java "-Dexec.mainClass=com.locaris.Main"
+```
+
+### Demo dataset
+
+The optional seeder adds clearly fictional `DEMO-` data and demo shelves. It is repeatable: existing demo IDs are left in place. It uses the same configured data directory as the application.
+
+```bash
+mvn compile exec:java -Dexec.mainClass=com.locaris.core.DemoDataSeeder
+```
+
+Do not use demo information to represent real patients.
+
+## 3. Repository map
+
+```text
+src/main/java/com/locaris/
+├── Main.java                     process entry, mode dispatch, top-level failure reporting
+├── Config.java                   environment configuration and path/port parsing
+├── core/
+│   ├── LocarisApplication.java   dependency composition, TUI launch, shutdown backup
+│   └── DemoDataSeeder.java       optional fictional data setup
+├── nodes/
+│   ├── Single.java               implemented local mode launcher
+│   ├── Centralized.java          currently empty placeholder
+│   └── Decentralized.java        currently empty placeholder
+├── models/                       immutable domain records and status enum
+├── storage/RecordStore.java      persistence interface / service-facing boundary
+├── modules/
+│   ├── Storage.java              local JSON, JSONL, atomic writes, backups
+│   ├── Logs.java                 append-only application log helper
+│   ├── auth/                     login, registration, recovery, password hashing
+│   └── network/                  PortChecker only; remaining classes are placeholders
+├── services/                     business operations and validation at domain boundary
+├── tui/                           TUI4J model, keyboard event routing, rendering, styles
+├── identity/UuidGenerator.java   UUID generation
+└── utils/Validation.java          shared input normalization and validation
+src/test/java/com/locaris/         persistence/service and TUI behavior tests
+docs/                              operator and developer guides
+```
+
+`target/` is generated by Maven. `data/` is runtime content, not source. Do not commit real patient data, local credentials, or logs.
+
+## 4. Startup and application lifecycle
+
+### `Main`
+
+`com.locaris.Main` is the executable entry point. It builds `Config`, initializes file logging, records the node label/mode, and dispatches to the selected mode. It catches startup exceptions, prints a concise message to stderr, records the failure, closes logging, and exits nonzero on failure.
+
+Only `single` is implemented. `centralized` and `decentralized` currently invoke empty `start()` methods after a port check; those are not functional deployments. Unknown mode names fail explicitly.
+
+### `Config`
+
+Configuration comes from environment variables; the Java code does not automatically load `.env` files.
+
+| Variable | Default | Current meaning |
+|---|---|---|
+| `LOCARIS_MODE` | `single` | Mode dispatch; only Single is complete |
+| `LOCARIS_DATA_DIR` | `./data` | Root directory for local data, resolved to an absolute normalized path |
+| `LOCARIS_NODE_ID` | `unknown-node` | Display/log label |
+| `LOCARIS_NODE_IP` | `127.0.0.1` | Reserved for future networking |
+| `LOCARIS_NODE_PORT` | `6403` | Validated only for non-Single mode; Single opens no listener |
+| `LOCARIS_DEBUG` | `false` | Enables additional startup diagnostics such as port status |
+
+### `LocarisApplication` and `Single`
+
+`Single.start(config)` owns the app in try-with-resources. `LocarisApplication.initialize(config)` rejects unsupported modes, initializes storage, creates the default account if there are no employees, constructs services, and returns a composed application. `run()` creates `LocarisTui` and starts TUI4J with its alternate screen. `close()` asks storage for a shutdown backup. This composition root is the right place to wire a new service into the TUI.
+
+## 5. Domain model
+
+Models are Java records, which make the persisted shapes explicit and discourage UI code from mutating domain state in place.
+
+| Model | Purpose and key relationships |
+|---|---|
+| `Patient` | Stable ID, human patient number, name, optional date of birth/phone/notes, creation time |
+| `FolderRecord` | Stable ID, patient ID, folder number, shelf or archive location, status, borrower/department/runner/due date, activity and creation dates |
+| `Shelf` | Stable ID, shelf code, cramped/full capacity thresholds, creation time |
+| `Transaction` | Movement/audit history entry: action, folder, actor, borrower, department, runner, from/to, timestamp, note |
+| `Employee` | Username/display name/role, password and recovery hashes, creation time, active flag |
+| `DashboardStats` | Calculated counts for patients, folders, available shelves, borrowed, overdue, missing, archived |
+| `FolderStatus` | `ON_SHELF`, `BORROWED`, or `MISSING`; archive is represented separately by `FolderRecord.archived` |
+
+Records link by stable IDs (`FolderRecord.patientId`), not display names. Human-readable patient, folder, and shelf numbers are separately checked for duplicates by service methods. UUIDs are generated through `UuidGenerator.generateV7()`.
+
+## 6. Services and business rules
+
+Services accept `RecordStore` (currently the `Storage` implementation) rather than opening files themselves. Exceptions for invalid user operations are generally `IllegalArgumentException`; filesystem failures use `IOException`. The TUI catches these at the interaction boundary and displays a notice while logging the failure.
+
+### `PatientService`
+
+- Lists patients sorted case-insensitively by name and looks up by ID or patient number.
+- Creates and updates patient records, normalizes identifiers, checks required fields and duplicate patient numbers.
+- Refuses deletion while any folder references that patient. The folder must be removed first.
+
+### `ShelfService`
+
+- Lists shelves, looks up codes, creates/updates capacity thresholds, and protects referenced shelves from deletion.
+- `views()` calculates occupancy from folders that are both not archived and `ON_SHELF`; borrowed/missing/archived folders do not occupy shelf capacity.
+- Capacity is `AVAILABLE` below cramped threshold, `CRAMPED` from cramped up to but excluding full, `FULL` exactly at full, and `OVER_CAPACITY` above full.
+- Threshold rule: cramped is at least 1 and full is greater than cramped.
+
+### `ArchiveService`
+
+- Owns folder creation, lookup, update, deletion, archive, and restore.
+- A new folder must reference an existing patient and shelf; folder numbers are unique.
+- Borrowed folders cannot be deleted or archived. Archive moves a folder to `ARC-01`; restore returns it to its recorded shelf and fails if that shelf no longer exists.
+- It does not itself create transaction entries. Callers that perform an archive/restore movement also call the corresponding `CirculationService` history method.
+
+### `CirculationService`
+
+- Checkout only accepts `ON_SHELF` folders. Borrower and ward are required; runner is optional; absent due date defaults to three days from today at the service layer.
+- Return only accepts `BORROWED` folders, clears holder/ward/runner/due date, and returns status to `ON_SHELF`.
+- Ward transfer only accepts borrowed folders and updates destination ward and optionally runner.
+- Mark missing rejects borrowed folders and changes status to `MISSING`.
+- Reminder records a local transaction; there is no email, SMS, or remote notification integration.
+- Each movement adds a `Transaction` and appends a compact event to `events/audit.jsonl`.
+
+### `DashboardService`
+
+Calculates counts from current stored records. Overdue means a borrowed folder has a due date strictly before `LocalDate.now()`; due today is not overdue. Available shelf count is based on the `AVAILABLE` capacity classification.
+
+## 7. Storage and file formats
+
+`RecordStore` is the persistence seam. `Storage` implements it with Jackson JSON and Java time support. All current services share the `Storage` instance created at startup.
+
+```text
+<LOCARIS_DATA_DIR>/
+├── records/
+│   ├── employees.json
+│   ├── patients.json
+│   ├── folders.json
+│   ├── shelves.json
+│   └── transactions.json
+├── events/audit.jsonl
+├── config/system.json
+├── config/policies.json
+├── backups/
+└── logs/locaris.log
+```
+
+Record files are JSON arrays of model objects. The reader also accepts the older keyed-object JSON format for compatibility; the next write stores that list as an array. Audit history is JSON Lines: one compact JSON object per line. The log is human-readable text.
+
+`Storage.initialize()` creates directories and empty files. A missing file reads as an empty array, while a zero-byte or malformed/wrong-shape file fails instead of silently appearing empty. Writes use a temporary sibling file followed by atomic replacement when supported, with a regular replacement fallback. `synchronized` methods serialize access within this single application process; this is not cross-process locking or multi-node consistency.
+
+On normal shutdown, `backup()` copies record files, audit history, and system/policy configuration into `backups/` with a shared timestamp prefix. Backups are copies, not an automated restore mechanism. Back up the entire data directory to durable storage regularly and test restore procedures before relying on them. JSON files and backups are **not encrypted at rest**; filesystem access controls are important.
+
+Do not hand-edit JSON while LOCARIS is running. If data looks damaged, stop the app, make a copy of the whole data directory, inspect the relevant file, and restore a known-good backup or repair the copied file before replacing anything.
+
+## 8. Authentication
+
+`AuthenticationService` reads employees through the store, matches active usernames case-insensitively, and checks a password hash. Registration rejects duplicate usernames and stores only hashes. Recovery verifies the recovery code and replaces the password hash.
+
+`PasswordService` uses PBKDF2-HMAC-SHA256 with a random 16-byte salt and 120,000 iterations for new hashes. The encoded hash stores the algorithm tag, iteration count, salt, and derived key. Verification bounds accepted iteration counts and compares derived bytes using `MessageDigest.isEqual`.
+
+`EmployeeInitializer` creates a starter account only when the employee list is empty: username `admin`, password `admin123`, recovery code `LOCARIS1`. Treat these as bootstrap credentials. Sign in and register a private account, then change/recover the starter password and protect local data. The application does not currently provide role-based authorization or encryption of patient data files; an account login is not an OS-level data access boundary.
+
+## 9. TUI implementation and navigation
+
+### Libraries and model loop
+
+`LocarisTui` implements TUI4J's Bubble Tea-compatible `Model`. The normal cycle is `init()` → key/window `Message` → `update(message)` → `view()`. `update` changes the UI state and may return a `Command`; `view` renders the current state as text. TUI4J provides the program loop and reusable text input, cursor, table, styling, and layout primitives. `TuiStyles` centralizes the palette and panel border styles.
+
+The TUI receives service instances in its constructor. This makes the presentation layer independent of filesystem paths and lets smoke tests drive the model with synthetic key messages. It is still a large screen/controller class: when extending it, prefer extracting a focused component only when it reduces state coupling and can be exercised independently.
+
+### State concepts
+
+- `user == null` means the authentication screens are active.
+- `AuthView` selects login, registration, or recovery.
+- `screen` is the selected horizontal menu index; `MENU` defines order and labels.
+- `contentZone` chooses whether arrow navigation is in the menu or page content.
+- `queryFocused` and `tableFocused` distinguish Find Folder search from result-row navigation.
+- `formKind`, `fields`, `fieldLabels`, and `fieldFocus` describe the active form and its inputs.
+- `pendingAction` holds a delete confirmation state.
+- `width` and `height` are updated from terminal resize messages; rendering uses these dimensions.
+- `notice` and `noticeStyle` render success/error feedback.
+
+### Menu and primary keys
+
+The menu indices are Find folder (1), Check out (2), Return (3), Ward transfer (4), Overdue (5), Shelf capacity (6), Archive (7), Movement log (8), Patients (9). From the menu, left/right changes selection, number keys jump directly, and down enters content. Up returns to the menu; up/down also navigate between form inputs and table rows depending on the current state. Forms accept Enter to advance/submit and Tab remains available. `Ctrl+N` opens a new patient/folder form, `Ctrl+S` opens a shelf form, and `q` quits after authentication.
+
+The exact behavior is implemented in `LocarisTui.updateApplication`, `updateForm`, `handleScreenKey`, and the state/render helper methods. When changing navigation, update the state transitions and corresponding help text together, then update `LocarisTuiSmokeTest` so regression coverage describes the intended interaction.
+
+### Adding a screen action
+
+1. Add/adjust the view-specific behavior in `handleScreenKey` or a focused handler.
+2. Call a service for domain changes; do not edit files in the TUI.
+3. Show a useful success/error notice and log unexpected failures.
+4. Ensure the view refreshes its rows and selected cursor after changes.
+5. Update bottom keyboard hints and the user guide.
+6. Add/update a TUI model test for the key path and a service test for the business rule.
+
+### Layout and width behavior
+
+The model records terminal width and height from `WindowSizeMessage`; the view composes header, metric cards, horizontal menu, page panel, and bottom help. Table column widths are calculated based on terminal space and content needs in the TUI helper code; narrow terminals may require truncation. Always verify rendered lines at small, typical, and wide sizes after layout changes. ANSI styling means visual cell width can differ from Java string length for non-ASCII text; avoid assuming every Unicode glyph occupies one terminal column.
+
+## 10. Validation, errors, and logs
+
+`Validation` is the shared helper for required/optional text, ISO date parsing (`YYYY-MM-DD`), and positive integers. Domain services add uniqueness and reference checks. TUI form submission catches failures, places the message in the visible notice area, and writes diagnostic context through `Logs`.
+
+`Logs.initialize` opens `<data-dir>/logs/locaris.log` in append mode. The log helper deliberately does not write to the terminal while the full-screen TUI is running. `Logs.error` records the message and exception message; it currently does not print a full stack trace. If a problem needs deeper diagnosis, reproduce it, inspect the log, and consider adding structured contextual logging without leaking passwords, recovery codes, or sensitive patient notes.
+
+## 11. Tests and what they cover
+
+Run:
+
+```bash
+mvn test
+# or compile, test, package, and run verification lifecycle checks:
+mvn clean verify
+```
+
+`SingleModePersistenceTest` uses a temporary directory and currently exercises:
+
+- Local record creation and persistence after reopening storage.
+- Shelf occupancy calculation.
+- Checkout, overdue calculation, invalid repeated checkout, return, and audit event creation.
+- Password hashing, authentication, duplicate account rejection, and recovery.
+- Clear failures for empty or invalid JSON storage.
+- Shutdown backup file set.
+
+`LocarisTuiSmokeTest` drives the TUI model with synthetic window and key events. It checks the login frame dimensions, sign-in/menu rendering, navigation, forms, failed patient/folder creation rollback, and delete confirmation. These are model tests; they do not replace trying the app in a real terminal emulator or validating Coder/Ubuntu packaging.
+
+When adding behavior, put rules in a service test; use a temporary directory (`@TempDir`) so tests cannot modify the developer's real data. Add a TUI test for keyboard interaction/rendering separately. Avoid tests that rely on the current working directory or real patient data.
+
+## 12. Safe extension points
+
+### New domain feature
+
+Define or extend a model only for persisted/domain state. Put rules and persistence calls in a focused service that accepts `RecordStore`. Wire it once in `LocarisApplication.initialize`, pass it to `LocarisTui`, add a screen/form interaction, then cover it with service and TUI tests. Keep input parsing at the UI edge and invariant checks in the service so other future clients cannot bypass the rules.
+
+### New storage implementation
+
+Implement `RecordStore` for the needed persistence operations and inject it into services. `Storage` is currently more capable than the minimal interface because it also handles initialization, event reads, paths, and backups; avoid depending on concrete-only methods in new business logic. If the interface grows, keep local storage behavior stable and cover each implementation with shared contract tests.
+
+### Future Centralized/Decentralized modes
+
+`nodes/Centralized.java`, `nodes/Decentralized.java`, and several `modules/network` classes are only stubs. `PortChecker` merely tests whether a socket can bind; it does not implement transport, discovery, synchronization, authentication over a network, leader election, conflict handling, or replication. Do not enable those modes for real work.
+
+For future work, define explicit repository/transport/synchronization interfaces and consistency/error semantics before implementing networking. Keep local mode usable without network dependencies. JGit is not in `pom.xml` and should remain isolated in a future sync adapter if versioned replication is selected; do not add it to local storage.
+
+## 13. Troubleshooting checklist
+
+| Symptom | Check |
+|---|---|
+| Maven cannot resolve dependencies | First build requires Maven repository access; check proxy/network and Maven settings. |
+| `UnsupportedClassVersionError` | Runtime Java is older than the class target; use JDK/JRE 21 or later. |
+| TUI input is broken or exits immediately | Launch in a real PTY terminal, not a pipeline/output pane; check `test -t 0` and `test -t 1`. |
+| Box characters or names render incorrectly | Use a UTF-8 locale and a Unicode-capable terminal font. |
+| Cannot create files | Check `LOCARIS_DATA_DIR`, directory ownership, and write permission. |
+| Records disappear after container rebuild | Store `LOCARIS_DATA_DIR` on a persistent mounted workspace volume and back it up. |
+| JSON parse or empty-file error | Stop the application, copy the entire data directory, then inspect/restore the affected file from backup. |
+| Folder creation reports unknown shelf | Create the shelf first and use its exact code (case-insensitive lookup). |
+| Shelf or patient deletion is refused | Move/delete dependent folders first; a shelf cannot be deleted while referenced. |
+| Overdue count seems unexpected | Only borrowed folders with due date before today count as overdue. |
+| Centralized/Decentralized appears to start without features | Those modes are placeholders; run with `LOCARIS_MODE=single`. |
+
+## 14. Dependency notes
+
+`pom.xml` targets Java 21. Runtime dependencies are Jackson Databind and Jackson JSR-310 for JSON/Java time, plus TUI4J 0.3.5 for Bubble Tea-compatible model/update/view, Bubbles-style widgets, and Lipgloss-style rendering. JUnit Jupiter is test scope. Maven Compiler, Surefire, and Exec plugins support compile/test/run workflows. There is no SQL/database dependency and no JGit dependency.
+
+Keep dependency changes purposeful. Check that new libraries work on Java 21 and Linux containers, and prefer an existing TUI4J facility before adding a new UI dependency.
+
+## 15. Privacy and operational boundary
+
+This application indexes physical folders; it does not encrypt local files or provide a hardened multi-user security boundary. It stores names, contact data, notes, account hashes, and movement history as local files. Use fictitious data for development. Before any real deployment, the organization must decide access controls, data retention, backup encryption, recovery testing, audit policy, and applicable privacy requirements. Never commit runtime data or credentials.
+
+## 16. TUI source-level method map
+
+Use this map when you need to find a behavior quickly. Method names refer to `src/main/java/com/locaris/tui/LocarisTui.java`.
+
+| Concern | Entry points/helpers | What to inspect when changing it |
+|---|---|---|
+| TUI startup/resize | `init`, `update` | Window size handling, cursor blink command, key message extraction |
+| Login/register/recovery keys | `updateAuth`, `submitAuth`, `setupAuth`, `focusAuth` | Auth input count/order, masked fields, enter/tab behavior, error feedback |
+| Signed-in keyboard routing | `updateApplication`, `handleScreenKey` | Menu/content zone transitions, global shortcuts, per-screen commands |
+| Forms | `updateForm`, `startPatientForm`, `startShelfForm`, `startFolderForm`, `createFields`, `focusField` | Field order, defaults, cursor/focus, validation on submit |
+| Form submission | `submitForm`, `submitPatient`, `submitShelf`, `submitCheckout`, `submitReturn`, `submitTransfer` | Service calls, multi-step operations, success messages, error handling |
+| Table data | `currentRows`, `refreshTable`, `findFolders`, `transactions` | Which service supplies rows, filtering and sorting, cursor reset |
+| Table appearance | `makeTable`, `fitColumns`, `resizeTable`, `folderRow`, `shelfRow`, `archiveRow`, `overdueRow` | Column sizing, clipping, row content and statuses |
+| Page rendering | `screenBody`, `findBody`, `patientsBody`, `shelvesBody`, `archiveBody`, `overdueBody`, `movementBody`, `formBody` | Page-specific content and empty/loading/error behavior |
+| Shared layout | `view`, `header`, `statsCards`, `statCard`, `menuBar`, `footer`, `panel` | Terminal-wide geometry, card layout, highlighted menu, keyboard hints |
+| Folder actions | `toggleArchiveSelected`, `archiveSelected`, `restoreSelected`, `markMissingSelected`, `remindSelected` | State transition plus matching movement event |
+| Deletion | `requestDelete*`, `deleteSelected*`, `pendingAction` handling | Confirmation before destructive action and service safeguards |
+| Formatting | `visibleWidth`, `renderFullWidth`, `fitRight`, `statusLabel`, `date` | ANSI-aware/terminal width, clipping, status labels, date display |
+
+The `MENU` list is the source of truth for horizontal menu order and number shortcuts. `currentRows()` maps only data-table screens to row lists. Check the selected index semantics before changing that list: code uses zero-based `screen` values while users see one-based key numbers. `setScreen()` has special form setup for Check out, Return, and Ward transfer, so moving those menu items or adding new form screens requires reviewing that switch too.
+
+The view is recomputed from current model state, and several rendering helpers read service data. Keep `view()` and body helpers side-effect free: do not write data, generate identifiers, or perform a domain transition while rendering. Mutations belong in update/action/submission paths.
+
+## 17. UI forms and their service mapping
+
+Field order is significant because `submitPatient` and other submit methods consume a `String[]` by numeric index. When changing fields, update the initializer, submit mapping, help/error text, and tests together.
+
+| Form | Current field order | Submit route |
+|---|---|---|
+| Login | username, password | `AuthenticationService.authenticate` |
+| Register | username, display name, role/department, password, recovery code | `AuthenticationService.register` |
+| Recover | username, recovery code, new password | `AuthenticationService.recover` |
+| Patient + folder | patient number, DOB, full name, phone, notes, folder number, shelf code | `PatientService` then `ArchiveService` |
+| Shelf | shelf code, cramped threshold, full threshold | `ShelfService.create` or `update` |
+| Check out | folder number, borrower, ward/department, runner, due date | `CirculationService.checkout` |
+| Return | folder number, returned by | `CirculationService.returnFolder` |
+| Ward transfer | folder number, from ward, to ward, runner | `CirculationService.transfer` |
+
+Patient creation is a two-record operation: first the patient is persisted, then its folder. If folder creation fails, the TUI attempts to delete the new patient as compensation and attaches rollback failure to the original exception. Patient editing updates the patient and then its linked folder (if one exists); this sequence is not a general transaction mechanism.
+
+## 18. Persistence boundaries and failure semantics
+
+Each individual JSON file replacement is designed to avoid a partially-written target: serialize to a temporary sibling and move it into place. That guarantee applies per file, not across several files. There is no write-ahead log or transactional coordinator.
+
+For circulation, the service first updates the folder JSON, then appends a transaction to `transactions.json`, then appends an event line to `audit.jsonl`. A process or disk failure between these operations can leave the folder state changed while one or both history records are absent. Similarly, failure appending the audit line occurs after the transaction file has been replaced. The current implementation surfaces such I/O errors but does not roll back all prior writes. This is a known consistency boundary to consider before using the app where movements require stronger audit guarantees.
+
+The `synchronized` keyword protects storage methods only inside one JVM instance. It does not protect against two LOCARIS processes sharing the same directory. Do not launch two instances against the same data directory. File replacement fallback behavior also depends on filesystem support; network-mounted or container overlay filesystems may have different durability properties. Atomic rename is not a substitute for backups or fsync-based durability guarantees.
+
+If stronger consistency is needed, do not patch a one-off rollback into the TUI. Introduce a well-defined operation boundary in the service/storage layer, decide recovery semantics, and test injected failures at each write step. Keep those changes isolated so the simple local store remains understandable.
+
+## 19. Change workflow for a developer under time pressure
+
+1. **Confirm the screen/feature and rule.** Use this guide and search the named class/method before editing. Determine whether the behavior is presentation, domain logic, or persistence.
+2. **Put the invariant at the service layer.** The TUI is not the only possible future caller; validate uniqueness, status transitions, and references inside the service.
+3. **Keep persistence centralized.** Services use `RecordStore`; avoid direct `Files.*` or `Path` access outside the storage implementation and application setup.
+4. **Use a temp data directory.** Unit tests should use `@TempDir`. Manual runs should set `LOCARIS_DATA_DIR` to disposable data instead of the real/default records.
+5. **Cover the rule first or alongside the code.** Add service tests for business outcomes, invalid transitions, and persistence reload. Add TUI model tests for key routing and rendered output.
+6. **Run verification.** `mvn clean verify`; then try the interactive flow in the target terminal if the change affects terminal handling/layout.
+7. **Update the right docs.** Operator-visible key/field changes go in `USER_GUIDE.md`; architecture, extension points, and behavior caveats go here; project entry points go in `README.md`.
+8. **Inspect the diff and data boundary.** Check for accidental runtime data, credentials, generated files, line-width regressions, and unrelated edits. Do not reset or overwrite pre-existing workspace changes.
+
+For bug reports, record: menu/page, exact keys or inputs, expected behavior, observed behavior, terminal size, OS/JDK, `TERM`, and relevant error text from the visible TUI or `logs/locaris.log`. Reproduce with a clean temporary data directory when possible; this separates code defects from state left in an existing JSON dataset.
+
+## 20. Compatibility notes and source assumptions
+
+- Java records and APIs are compiled for Java 21. Do not raise the language/runtime requirement casually; check the deployment image and CI runner first.
+- Dates are `LocalDate` for business dates and `Instant` for creation/history timestamps. JSON serialization registers Jackson's Java Time module and writes dates as ISO text rather than numeric arrays.
+- Identifiers use a local UUIDv7-like generator in `UuidGenerator`. Do not treat IDs as secret tokens or authorization credentials.
+- Search and duplicate matching are generally case-insensitive for human-entered patient/folder/shelf identifiers; preserve that behavior when adding indexing or alternate storage.
+- `Storage.readList` tolerates array records and the legacy object keyed by ID, but it does not silently ignore invalid entries. Migration tools should preserve IDs and validate relationships before replacing source data.
+- The app has no SQL, database server, JGit, or required LOCARIS network service in Single Mode. Do not introduce one merely to simplify local persistence.
+- TUI layout and input depend on the terminal emulator. Model smoke tests validate key state transitions and frame dimensions, but cannot prove every terminal's color palette, Unicode width, or resize behavior.

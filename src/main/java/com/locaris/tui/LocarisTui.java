@@ -1,0 +1,1269 @@
+package com.locaris.tui;
+
+import com.locaris.Config;
+import com.locaris.models.DashboardStats;
+import com.locaris.models.Employee;
+import com.locaris.models.FolderRecord;
+import com.locaris.models.FolderStatus;
+import com.locaris.models.Patient;
+import com.locaris.models.Shelf;
+import com.locaris.models.Transaction;
+import com.locaris.modules.Logs;
+import com.locaris.modules.Storage;
+import com.locaris.storage.RecordStore;
+import com.locaris.modules.auth.AuthenticationService;
+import com.locaris.services.ArchiveService;
+import com.locaris.services.CirculationService;
+import com.locaris.services.DashboardService;
+import com.locaris.services.PatientService;
+import com.locaris.services.ShelfService;
+import com.locaris.utils.Validation;
+import com.williamcallahan.tui4j.compat.bubbletea.Command;
+import com.williamcallahan.tui4j.compat.bubbletea.KeyPressMessage;
+import com.williamcallahan.tui4j.compat.bubbletea.Message;
+import com.williamcallahan.tui4j.compat.bubbletea.Model;
+import com.williamcallahan.tui4j.compat.bubbletea.QuitMessage;
+import com.williamcallahan.tui4j.compat.bubbletea.UpdateResult;
+import com.williamcallahan.tui4j.compat.bubbletea.WindowSizeMessage;
+import com.williamcallahan.tui4j.compat.bubbles.cursor.Cursor;
+import com.williamcallahan.tui4j.compat.bubbles.table.Column;
+import com.williamcallahan.tui4j.compat.bubbles.table.Row;
+import com.williamcallahan.tui4j.compat.bubbles.table.Styles;
+import com.williamcallahan.tui4j.compat.bubbles.table.Table;
+import com.williamcallahan.tui4j.compat.bubbles.textinput.EchoMode;
+import com.williamcallahan.tui4j.compat.bubbles.textinput.TextInput;
+import com.williamcallahan.tui4j.compat.lipgloss.Join;
+import com.williamcallahan.tui4j.compat.lipgloss.Position;
+import com.williamcallahan.tui4j.compat.lipgloss.Style;
+
+import java.io.IOException;
+import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+
+/**
+ * Single Mode TUI. It follows TUI4J's Bubble Tea model/update/view loop and
+ * keeps business operations in services so the UI remains replaceable.
+ */
+public final class LocarisTui implements Model {
+    private static final DateTimeFormatter DATE = DateTimeFormatter.ISO_LOCAL_DATE;
+    private static final List<String> MENU = List.of(
+            "Find folder", "Check out", "Return", "Ward transfer", "Overdue",
+            "Shelf capacity", "Archive", "Movement log", "Patients");
+
+    private enum AuthView { LOGIN, REGISTER, RECOVER }
+    private enum FormKind { NONE, PATIENT, SHELF, CHECKOUT, RETURN, TRANSFER }
+    private enum PendingAction { NONE, DELETE_PATIENT, DELETE_SHELF, DELETE_FOLDER }
+
+    private final Config config;
+    private final RecordStore storage;
+    private final AuthenticationService authentication;
+    private final PatientService patients;
+    private final ShelfService shelves;
+    private final ArchiveService archive;
+    private final CirculationService circulation;
+    private final DashboardService dashboard;
+
+    private AuthView authView = AuthView.LOGIN;
+    private TextInput[] authInputs = new TextInput[0];
+    private int authFocus;
+    private Employee user;
+
+    private int width = 120;
+    private int height = 34;
+    private int screen;
+    private boolean contentZone;
+    private boolean queryFocused;
+    private boolean tableFocused;
+    private TextInput queryInput;
+    private List<TextInput> fields = new ArrayList<>();
+    private List<String> fieldLabels = new ArrayList<>();
+    private int fieldFocus;
+    private FormKind formKind = FormKind.NONE;
+    private PendingAction pendingAction = PendingAction.NONE;
+    private String editingId = "";
+    private int tableCursor;
+    private Table table;
+    private String notice = "";
+    private Style noticeStyle = TuiStyles.HELP;
+
+    public LocarisTui(Config config, RecordStore storage, AuthenticationService authentication, PatientService patients,
+                      ShelfService shelves, ArchiveService archive, CirculationService circulation,
+                      DashboardService dashboard) {
+        this.config = config;
+        this.storage = storage;
+        this.authentication = authentication;
+        this.patients = patients;
+        this.shelves = shelves;
+        this.archive = archive;
+        this.circulation = circulation;
+        this.dashboard = dashboard;
+        setupAuth(AuthView.LOGIN);
+        setupQueryInput();
+    }
+
+    @Override
+    public Command init() {
+        return Command.batch(Command.setWindowTitle("LOCARIS — Single Mode"), Cursor::blink);
+    }
+
+    @Override
+    public UpdateResult<? extends Model> update(Message message) {
+        if (message instanceof WindowSizeMessage size) {
+            width = Math.max(1, size.width());
+            height = Math.max(1, size.height());
+            resizeTable();
+            return UpdateResult.from(this);
+        }
+        if (!(message instanceof KeyPressMessage keyMessage)) {
+            return UpdateResult.from(this);
+        }
+        String key = keyMessage.key();
+        if ("ctrl+c".equals(key)) {
+            return UpdateResult.from(this, QuitMessage::new);
+        }
+        if (user == null) {
+            return updateAuth(keyMessage, key);
+        }
+        return updateApplication(keyMessage, key);
+    }
+
+    private UpdateResult<? extends Model> updateAuth(KeyPressMessage message, String key) {
+        if ("esc".equals(key)) {
+            if (authView != AuthView.LOGIN) {
+                setupAuth(AuthView.LOGIN);
+                return UpdateResult.from(this);
+            }
+            return UpdateResult.from(this, QuitMessage::new);
+        }
+        if ("ctrl+r".equals(key)) {
+            setupAuth(AuthView.REGISTER);
+            return UpdateResult.from(this);
+        }
+        if ("ctrl+f".equals(key)) {
+            setupAuth(AuthView.RECOVER);
+            return UpdateResult.from(this);
+        }
+        if ("ctrl+l".equals(key)) {
+            setupAuth(AuthView.LOGIN);
+            return UpdateResult.from(this);
+        }
+        if ("tab".equals(key) || "shift+tab".equals(key)) {
+            focusAuth(authFocus + ("shift+tab".equals(key) ? -1 : 1));
+            return UpdateResult.from(this);
+        }
+        if ("enter".equals(key)) {
+            if (authFocus < authInputs.length - 1) {
+                focusAuth(authFocus + 1);
+                return UpdateResult.from(this);
+            }
+            submitAuth();
+            return UpdateResult.from(this);
+        }
+        return UpdateResult.from(this, authInputs[authFocus].update(message).command());
+    }
+
+    private UpdateResult<? extends Model> updateApplication(KeyPressMessage message, String key) {
+        if (pendingAction != PendingAction.NONE) {
+            if ("y".equalsIgnoreCase(key) || "enter".equals(key)) {
+                PendingAction action = pendingAction;
+                pendingAction = PendingAction.NONE;
+                try {
+                    if (action == PendingAction.DELETE_PATIENT) deleteSelectedPatient();
+                    else if (action == PendingAction.DELETE_SHELF) deleteSelectedShelf();
+                    else deleteSelectedFolder();
+                } catch (Exception e) {
+                    showError(e.getMessage());
+                    Logs.error("Confirmed deletion failed", e);
+                }
+            } else if ("n".equalsIgnoreCase(key) || "esc".equals(key)) {
+                pendingAction = PendingAction.NONE;
+                showSuccess("Deletion canceled.");
+            }
+            return UpdateResult.from(this);
+        }
+        if ("ctrl+n".equals(key)) {
+            screen = 8;
+            contentZone = true;
+            try { startPatientForm(null); } catch (IOException e) { showError(e.getMessage()); }
+            return UpdateResult.from(this);
+        }
+        if ("ctrl+s".equals(key)) {
+            screen = 5;
+            contentZone = true;
+            startShelfForm(null);
+            return UpdateResult.from(this);
+        }
+        if ("up".equals(key) && contentZone && formKind != FormKind.NONE && fieldFocus > 0) {
+            focusField(fieldFocus - 1);
+            return UpdateResult.from(this);
+        }
+        if ("down".equals(key) && contentZone && formKind != FormKind.NONE
+                && fieldFocus < fields.size() - 1) {
+            focusField(fieldFocus + 1);
+            return UpdateResult.from(this);
+        }
+        if ("up".equals(key) && contentZone && formKind == FormKind.NONE && tableFocused) {
+            if (tableCursor > 0) {
+                moveTable(-1);
+                return UpdateResult.from(this);
+            }
+            tableFocused = false;
+        }
+        if ("up".equals(key)) {
+            contentZone = false;
+            blurContentInputs();
+            return UpdateResult.from(this);
+        }
+        if ("down".equals(key) && contentZone && formKind == FormKind.NONE) {
+            if (screen == 0 && queryFocused) {
+                queryFocused = false;
+                queryInput.blur();
+                tableFocused = true;
+                tableCursor = 0;
+                if (table != null) table.setCursor(0);
+                return UpdateResult.from(this);
+            }
+            tableFocused = true;
+            moveTable(1);
+            return UpdateResult.from(this);
+        }
+        if ("down".equals(key) && !contentZone) {
+            contentZone = true;
+            focusContentInput();
+            return UpdateResult.from(this);
+        }
+        if (!contentZone && ("left".equals(key) || "h".equals(key))) {
+            setScreen(Math.max(0, screen - 1), false);
+            return UpdateResult.from(this);
+        }
+        if (!contentZone && ("right".equals(key) || "l".equals(key))) {
+            setScreen(Math.min(MENU.size() - 1, screen + 1), false);
+            return UpdateResult.from(this);
+        }
+        if (contentZone && formKind != FormKind.NONE) {
+            return updateForm(message, key);
+        }
+        if (contentZone && screen == 0 && queryFocused) {
+            if ("enter".equals(key)) { queryFocused = false; tableFocused = true; queryInput.blur(); return UpdateResult.from(this); }
+            Command command = queryInput.update(message).command();
+            tableCursor = 0;
+            return UpdateResult.from(this, command);
+        }
+        if ("q".equals(key)) return UpdateResult.from(this, QuitMessage::new);
+        Integer directScreen = menuIndex(key);
+        if (directScreen != null) { setScreen(directScreen, true); return UpdateResult.from(this); }
+        if ("esc".equals(key)) { contentZone = false; tableFocused = false; blurContentInputs(); return UpdateResult.from(this); }
+        if ("k".equals(key)) {
+            moveTable(-1);
+            return UpdateResult.from(this);
+        }
+        if ("j".equals(key)) {
+            moveTable(1);
+            return UpdateResult.from(this);
+        }
+        handleScreenKey(key);
+        return UpdateResult.from(this);
+    }
+
+    private UpdateResult<? extends Model> updateForm(KeyPressMessage message, String key) {
+        if ("esc".equals(key)) {
+            if (formKind == FormKind.CHECKOUT || formKind == FormKind.RETURN || formKind == FormKind.TRANSFER) {
+                exitFolderForm();
+            } else {
+                clearForm();
+            }
+            return UpdateResult.from(this);
+        }
+        if ("tab".equals(key) || "shift+tab".equals(key)) {
+            focusField(fieldFocus + ("shift+tab".equals(key) ? -1 : 1));
+            return UpdateResult.from(this);
+        }
+        if ("enter".equals(key)) {
+            if (fieldFocus < fields.size() - 1) {
+                focusField(fieldFocus + 1);
+            } else {
+                submitForm();
+            }
+            return UpdateResult.from(this);
+        }
+        return UpdateResult.from(this, fields.get(fieldFocus).update(message).command());
+    }
+
+    private void handleScreenKey(String key) {
+        try {
+            switch (screen) {
+                case 0 -> {
+                    if ("enter".equals(key)) {
+                        queryFocused = true;
+                        tableFocused = false;
+                        queryInput.focus();
+                    } else if ("c".equals(key)) {
+                        startFromSelected(FormKind.CHECKOUT);
+                    } else if ("r".equals(key)) {
+                        startFromSelected(FormKind.RETURN);
+                    } else if ("t".equals(key)) {
+                        startFromSelected(FormKind.TRANSFER);
+                    } else if ("a".equals(key)) {
+                        toggleArchiveSelected();
+                    } else if ("m".equals(key)) {
+                        markMissingSelected();
+                    } else if ("d".equals(key)) {
+                        requestDeleteFolder();
+                    }
+                }
+                case 5 -> {
+                    if ("a".equals(key) || "n".equals(key)) startShelfForm(null);
+                    else if ("e".equals(key) || "enter".equals(key)) startShelfForm(selectedShelf());
+                    else if ("d".equals(key)) requestDeleteShelf();
+                }
+                case 6 -> {
+                    if ("r".equals(key)) restoreSelected();
+                }
+                case 4 -> {
+                    if ("r".equals(key)) remindSelected();
+                }
+                case 7 -> {
+                    if ("l".equals(key)) {
+                        user = null;
+                        setupAuth(AuthView.LOGIN);
+                        screen = 0;
+                        contentZone = false;
+                    }
+                }
+                case 8 -> {
+                    if ("n".equals(key)) startPatientForm(null);
+                    else if ("enter".equals(key) || "e".equals(key)) startPatientForm(selectedPatient());
+                    else if ("d".equals(key)) requestDeletePatient();
+                }
+                default -> {
+                }
+            }
+        } catch (Exception e) {
+            showError(e.getMessage());
+            Logs.error("TUI action failed", e);
+        }
+    }
+
+    private void submitAuth() {
+        try {
+            String[] values = values(authInputs);
+            if (authView == AuthView.LOGIN) {
+                Optional<Employee> result = authentication.authenticate(values[0], values[1]);
+                if (result.isEmpty()) throw new IllegalArgumentException("Invalid username or password.");
+                user = result.get();
+                screen = 0;
+                contentZone = false;
+                queryFocused = false;
+                tableFocused = false;
+                queryInput.blur();
+                clearNotice();
+            } else if (authView == AuthView.REGISTER) {
+                authentication.register(values[0], values[1], values[2], values[3], values[4]);
+                setupAuth(AuthView.LOGIN);
+                showSuccess("Account created. Sign in with the new credentials.");
+            } else {
+                authentication.recover(values[0], values[1], values[2]);
+                setupAuth(AuthView.LOGIN);
+                showSuccess("Password updated. Sign in again.");
+            }
+        } catch (Exception e) {
+            showError(e.getMessage());
+            Logs.error("Authentication action failed", e);
+        }
+    }
+
+    private void submitForm() {
+        try {
+            String[] values = values(fields);
+            switch (formKind) {
+                case PATIENT -> submitPatient(values);
+                case SHELF -> submitShelf(values);
+                case CHECKOUT -> submitCheckout(values);
+                case RETURN -> submitReturn(values);
+                case TRANSFER -> submitTransfer(values);
+                default -> {
+                }
+            }
+        } catch (Exception e) {
+            showError(e.getMessage());
+            Logs.error("Form submission failed", e);
+        }
+    }
+
+    private void submitPatient(String[] values) throws IOException {
+        Patient patient;
+        LocalDate dob = Validation.date(values[1], "Date of birth", false);
+        if (editingId.isBlank()) {
+            patient = patients.create(values[0], values[2], dob, values[3], values[4]);
+            try {
+                archive.create(patient.id(), values[5], values[6]);
+            } catch (IOException | RuntimeException failure) {
+                try {
+                    patients.delete(patient.id());
+                } catch (IOException | RuntimeException rollbackFailure) {
+                    failure.addSuppressed(rollbackFailure);
+                }
+                throw failure;
+            }
+            showSuccess("Patient and folder " + values[5].toUpperCase(Locale.ROOT) + " added.");
+        } else {
+            Patient existing = patients.findById(editingId).orElseThrow();
+            patient = patients.update(new Patient(existing.id(), values[0], values[2], dob, values[3], values[4], existing.createdAt()));
+            Optional<FolderRecord> folder = archive.list().stream().filter(f -> f.patientId().equals(patient.id())).findFirst();
+            if (folder.isPresent()) {
+                archive.update(new FolderRecord(folder.get().id(), patient.id(), values[5], values[6], folder.get().archived(),
+                        folder.get().archiveBox(), folder.get().status(), folder.get().borrower(), folder.get().department(),
+                        folder.get().runner(), folder.get().dueDate(), LocalDate.now(), folder.get().createdAt()));
+            } else if (!values[5].isBlank() || !values[6].isBlank()) {
+                Validation.required(values[5], "Folder number");
+                Validation.required(values[6], "Shelf code");
+                archive.create(patient.id(), values[5], values[6]);
+            }
+            showSuccess("Patient record updated.");
+        }
+        clearForm();
+    }
+
+    private void submitShelf(String[] values) throws IOException {
+        int cramped = Validation.positiveInt(values[1], "Cramped from");
+        int full = Validation.positiveInt(values[2], "Full at");
+        if (editingId.isBlank()) {
+            shelves.create(values[0], cramped, full);
+            showSuccess("Shelf " + values[0].toUpperCase(Locale.ROOT) + " added.");
+        } else {
+            Shelf existing = shelves.list().stream().filter(s -> s.id().equals(editingId)).findFirst().orElseThrow();
+            shelves.update(existing.withThresholds(cramped, full));
+            showSuccess("Shelf thresholds updated.");
+        }
+        clearForm();
+    }
+
+    private void submitCheckout(String[] values) throws IOException {
+        LocalDate due = Validation.date(values[4], "Due date", true);
+        FolderRecord folder = circulation.checkout(values[0], values[1], values[2], values[3], due, user.username());
+        showSuccess("Checked out " + folder.folderNumber() + " to " + folder.borrower() + ".");
+        exitFolderForm();
+    }
+
+    private void submitReturn(String[] values) throws IOException {
+        FolderRecord folder = circulation.returnFolder(values[0], values[1], user.username());
+        showSuccess("Returned " + folder.folderNumber() + ".");
+        exitFolderForm();
+    }
+
+    private void submitTransfer(String[] values) throws IOException {
+        FolderRecord folder = circulation.transfer(values[0], values[1], values[2], values[3], user.username());
+        showSuccess("Transferred " + folder.folderNumber() + " to " + folder.department() + ".");
+        exitFolderForm();
+    }
+
+    private void startFromSelected(FormKind kind) throws IOException {
+        FolderRecord folder = selectedFolderForFind();
+        if (folder == null) {
+            showError("Select a folder first.");
+            return;
+        }
+        screen = switch (kind) {
+            case CHECKOUT -> 1;
+            case RETURN -> 2;
+            case TRANSFER -> 3;
+            default -> screen;
+        };
+        startFolderForm(kind, folder);
+        contentZone = true;
+    }
+
+    private void startFolderForm(FormKind kind, FolderRecord folder) {
+        formKind = kind;
+        editingId = "";
+        List<String> labels;
+        List<String> placeholders;
+        List<String> values = new ArrayList<>();
+        if (kind == FormKind.CHECKOUT) {
+            labels = List.of("Folder no.", "Borrower", "Ward / dept", "Runner", "Due date");
+            placeholders = List.of("e.g. F-00001", "borrower name", "ward or department", "nurse / orderly", "YYYY-MM-DD");
+            values.add(folder == null ? "" : folder.folderNumber());
+            values.add(""); values.add(""); values.add(""); values.add(LocalDate.now().plusDays(3).format(DATE));
+        } else if (kind == FormKind.RETURN) {
+            labels = List.of("Folder no.", "Returned by");
+            placeholders = List.of("e.g. F-00001", "person returning folder");
+            values.add(folder == null ? "" : folder.folderNumber());
+            values.add(folder == null ? "" : (folder.runner().isBlank() ? folder.borrower() : folder.runner()));
+        } else {
+            labels = List.of("Folder no.", "From ward", "To ward", "Runner");
+            placeholders = List.of("e.g. F-00001", "current ward", "destination ward", "runner name");
+            values.add(folder == null ? "" : folder.folderNumber());
+            values.add(folder == null ? "" : folder.department()); values.add(""); values.add("");
+        }
+        createFields(labels, placeholders, values);
+    }
+
+    private void startPatientForm(Patient patient) throws IOException {
+        formKind = FormKind.PATIENT;
+        editingId = patient == null ? "" : patient.id();
+        List<String> labels = List.of("Patient no.", "Date of birth", "Full name", "Phone", "Notes", "Folder no.", "Shelf code");
+        List<String> placeholders = List.of("e.g. P-00001", "YYYY-MM-DD", "patient full name", "optional", "optional", "e.g. F-00001", "e.g. A-01");
+        List<String> values = new ArrayList<>(List.of("", "", "", "", "", "", ""));
+        if (patient != null) {
+            values.set(0, patient.patientNumber());
+            values.set(1, patient.dateOfBirth() == null ? "" : patient.dateOfBirth().format(DATE));
+            values.set(2, patient.fullName()); values.set(3, patient.phone()); values.set(4, patient.notes());
+            Optional<FolderRecord> folder = archive.list().stream().filter(f -> f.patientId().equals(patient.id())).findFirst();
+            folder.ifPresent(f -> { values.set(5, f.folderNumber()); values.set(6, f.shelfCode()); });
+        }
+        createFields(labels, placeholders, values);
+    }
+
+    private void startShelfForm(Shelf shelf) {
+        formKind = FormKind.SHELF;
+        editingId = shelf == null ? "" : shelf.id();
+        List<String> labels = List.of("Shelf code", "Cramped from", "Full at");
+        List<String> placeholders = List.of("e.g. A-01", "50", "60");
+        List<String> values = shelf == null ? List.of("", "50", "60") : List.of(shelf.code(), String.valueOf(shelf.crampedAt()), String.valueOf(shelf.fullAt()));
+        createFields(labels, placeholders, values);
+    }
+
+    private void createFields(List<String> labels, List<String> placeholders, List<String> values) {
+        queryFocused = false;
+        queryInput.blur();
+        tableFocused = false;
+        fields = new ArrayList<>();
+        fieldLabels = new ArrayList<>(labels);
+        for (int i = 0; i < labels.size(); i++) {
+            TextInput input = makeInput(placeholders.get(i));
+            input.setValue(values.get(i));
+            if ((formKind == FormKind.CHECKOUT && i == 4) || (formKind == FormKind.PATIENT && i == 1)) {
+                input.setCharLimit(10);
+            }
+            fields.add(input);
+        }
+        fieldFocus = 0;
+        focusField(0);
+    }
+
+    private void clearForm() {
+        formKind = FormKind.NONE;
+        editingId = "";
+        fields.clear();
+        fieldLabels.clear();
+        tableCursor = 0;
+        queryFocused = screen == 0;
+        tableFocused = contentZone && screen != 0;
+        if (queryFocused) queryInput.focus(); else queryInput.blur();
+    }
+
+    private void exitFolderForm() {
+        clearForm();
+        screen = 0;
+        contentZone = true;
+        queryFocused = true;
+        tableFocused = false;
+        queryInput.focus();
+    }
+
+    private void setupAuth(AuthView next) {
+        authView = next;
+        List<String> placeholders = switch (next) {
+            case LOGIN -> List.of("username", "password");
+            case REGISTER -> List.of("username", "display name", "role / department", "password (8+ chars)", "recovery code (8+ chars)");
+            case RECOVER -> List.of("username", "recovery code", "new password (8+ chars)");
+        };
+        authInputs = new TextInput[placeholders.size()];
+        for (int i = 0; i < placeholders.size(); i++) {
+            authInputs[i] = makeInput(placeholders.get(i));
+            if ((next == AuthView.LOGIN && i == 1) || (next == AuthView.REGISTER && i == 3)
+                    || (next == AuthView.RECOVER && i == 2)) {
+                authInputs[i].setEchoMode(EchoMode.EchoPassword);
+                authInputs[i].setEchoCharacter('•');
+            }
+        }
+        authFocus = 0;
+        focusAuth(0);
+        notice = "";
+    }
+
+    private TextInput makeInput(String placeholder) {
+        TextInput input = new TextInput();
+        input.setPrompt("› ");
+        input.setPlaceholder(placeholder);
+        input.setWidth(Math.min(44, Math.max(24, width / 3)));
+        input.setCharLimit(120);
+        input.setPromptStyle(Style.newStyle().foreground(TuiStyles.ACCENT));
+        input.setTextStyle(TuiStyles.NORMAL.copy());
+        input.cursor().setStyle(TuiStyles.TITLE.copy());
+        return input;
+    }
+
+    private void setupQueryInput() {
+        queryInput = makeInput("folder no., patient, shelf, holder, runner");
+        queryInput.setPrompt("Search › ");
+        queryInput.setCharLimit(120);
+        queryInput.blur();
+    }
+
+    private void blurContentInputs() {
+        queryFocused = false;
+        tableFocused = false;
+        if (queryInput != null) queryInput.blur();
+        if (!fields.isEmpty()) fields.get(fieldFocus).blur();
+    }
+
+    private void focusContentInput() {
+        if (formKind != FormKind.NONE && !fields.isEmpty()) {
+            focusField(fieldFocus);
+        } else if (screen == 0) {
+            queryFocused = true;
+            tableFocused = false;
+            queryInput.focus();
+        } else if (formKind == FormKind.NONE) {
+            tableFocused = true;
+        }
+    }
+
+    private void focusAuth(int index) {
+        if (authInputs.length == 0) return;
+        authFocus = wrap(index, authInputs.length);
+        for (int i = 0; i < authInputs.length; i++) {
+            if (i == authFocus) {
+                authInputs[i].focus();
+                authInputs[i].setPromptStyle(Style.newStyle().foreground(TuiStyles.ACCENT));
+                authInputs[i].setTextStyle(TuiStyles.NORMAL.copy());
+            } else {
+                authInputs[i].blur();
+                authInputs[i].setPromptStyle(Style.newStyle().foreground(TuiStyles.DIM));
+                authInputs[i].setTextStyle(Style.newStyle().foreground(TuiStyles.DIM));
+            }
+        }
+    }
+
+    private void focusField(int index) {
+        if (fields.isEmpty()) return;
+        fieldFocus = wrap(index, fields.size());
+        for (int i = 0; i < fields.size(); i++) {
+            if (i == fieldFocus) {
+                fields.get(i).focus();
+                fields.get(i).setPromptStyle(Style.newStyle().foreground(TuiStyles.ACCENT));
+                fields.get(i).setTextStyle(TuiStyles.SELECTED.copy());
+            } else {
+                fields.get(i).blur();
+                fields.get(i).setPromptStyle(Style.newStyle().foreground(TuiStyles.DIM));
+                fields.get(i).setTextStyle(Style.newStyle().foreground(TuiStyles.DIM));
+            }
+        }
+    }
+
+    private void setScreen(int next, boolean enterContent) {
+        screen = Math.max(0, Math.min(MENU.size() - 1, next));
+        contentZone = enterContent;
+        tableCursor = 0;
+        clearForm();
+        if (screen == 1) startFolderForm(FormKind.CHECKOUT, null);
+        if (screen == 2) startFolderForm(FormKind.RETURN, null);
+        if (screen == 3) startFolderForm(FormKind.TRANSFER, null);
+        queryFocused = screen == 0 && contentZone;
+        tableFocused = contentZone && screen != 0 && formKind == FormKind.NONE;
+        if (queryFocused) queryInput.focus(); else queryInput.blur();
+        if (!contentZone) blurContentInputs();
+    }
+
+    private void moveTable(int delta) {
+        try {
+            int size = currentRows().size();
+            if (size == 0) return;
+            tableCursor = Math.max(0, Math.min(size - 1, tableCursor + delta));
+            if (table != null) table.setCursor(tableCursor);
+        } catch (IOException e) {
+            showError(e.getMessage());
+        }
+    }
+
+    private Integer menuIndex(String key) {
+        if (key.length() == 1 && Character.isDigit(key.charAt(0))) {
+            int digit = Integer.parseInt(key);
+            if (digit == 0) return null;
+            if (digit >= 1 && digit <= MENU.size()) return digit - 1;
+        }
+        return null;
+    }
+
+    private List<?> currentRows() throws IOException {
+        return switch (screen) {
+            case 0 -> findFolders();
+            case 5 -> shelves.views();
+            case 6 -> archive.list().stream().filter(FolderRecord::archived).toList();
+            case 4 -> archive.list().stream().filter(this::isOverdue).toList();
+            case 7 -> transactions();
+            case 8 -> patients.list();
+            default -> List.of();
+        };
+    }
+
+    private void refreshTable() throws IOException {
+        if (screen == 0) {
+            List<FolderRecord> rows = findFolders();
+            List<Row> tableRows = rows.stream().map(this::folderRow).toList();
+            table = makeTable(fitColumns(List.of("FOLDER", " PATIENT", " LOCATION", " STATUS", " HOLDER", " RUNNER"),
+                    tableRows, new int[]{10, 13, 11, 9, 9, 9}), tableRows);
+        } else if (screen == 5) {
+            List<ShelfService.ShelfView> rows = shelves.views();
+            table = makeTable(List.of(new Column("SHELF", 10), new Column("FOLDERS", 13), new Column("FILL", 26), new Column("STATUS", 16)),
+                    rows.stream().map(this::shelfRow).toList());
+        } else if (screen == 6) {
+            List<FolderRecord> rows = archive.list().stream().filter(FolderRecord::archived).toList();
+            List<Row> tableRows = rows.stream().map(this::archiveRow).toList();
+            table = makeTable(fitColumns(List.of("FOLDER", " PATIENT", " BOX", " STATUS"),
+                    tableRows, new int[]{10, 13, 9, 9}), tableRows);
+        } else if (screen == 8) {
+            List<Patient> rows = patients.list();
+            List<FolderRecord> folders = archive.list();
+            Map<String, Long> folderCounts = new HashMap<>();
+            for (FolderRecord folder : folders) folderCounts.merge(folder.patientId(), 1L, Long::sum);
+            List<Row> tableRows = rows.stream().map(patient -> new Row(
+                    patient.patientNumber(), " " + patient.fullName(), " " + date(patient.dateOfBirth()),
+                    " " + (patient.phone() == null || patient.phone().isBlank() ? "-" : patient.phone()),
+                    " " + folderCounts.getOrDefault(patient.id(), 0L))).toList();
+            table = makeTable(fitColumns(List.of("PATIENT NO", " FULL NAME", " DOB", " PHONE", " FOLDERS"),
+                    tableRows, new int[]{12, 14, 8, 10, 9}), tableRows);
+        } else if (screen == 4) {
+            List<FolderRecord> rows = archive.list().stream().filter(this::isOverdue).toList();
+            table = makeTable(List.of(new Column("FOLDER", 12), new Column("PATIENT", 24), new Column("HOLDER", 20), new Column("DUE", 12), new Column("LATE", 8)),
+                    rows.stream().map(this::overdueRow).toList());
+        } else if (screen == 7) {
+            List<Transaction> rows = transactions();
+            table = makeTable(List.of(new Column("WHEN", 20), new Column("ACTION", 12), new Column("FOLDER", 12), new Column("DETAIL", 48)),
+                    rows.stream().map(t -> new Row(t.timestamp().toString().replace('T', ' '), t.action(), t.folderNumber(), t.note())).toList());
+        }
+        if (table != null) table.setCursor(Math.min(tableCursor, Math.max(0, table.getRows().size() - 1)));
+    }
+
+    private Table makeTable(List<Column> columns, List<Row> rows) {
+        Styles styles = Styles.defaultStyles()
+                .header(TuiStyles.LABEL.copy().bold(false))
+                // Avoid a foreground ANSI reset inside each cell; it otherwise
+                // masks the selected background between columns.
+                .cell(Style.newStyle())
+                .selected(TuiStyles.SELECTED.copy());
+        return Table.create().columns(columns).rows(rows)
+                .height(tableHeight()).width(Math.max(1, width - TuiStyles.panel(false).getHorizontalFrameSize()))
+                .focused(contentZone && formKind == FormKind.NONE).styles(styles);
+    }
+
+    private List<Column> fitColumns(List<String> headers, List<Row> rows, int[] minimums) {
+        int[] widths = new int[headers.size()];
+        int total = 0;
+        for (int i = 0; i < headers.size(); i++) {
+            widths[i] = Math.max(headers.get(i).length(), minimums[i]);
+            for (Row row : rows) widths[i] = Math.max(widths[i], row.at(i).length());
+            total += widths[i];
+        }
+
+        // Keep content-sized columns on wide terminals. Only shrink when the
+        // terminal cannot fit the natural widths, preserving a one-character
+        // gap at the start of each column after the first.
+        int available = Math.max(1, width - TuiStyles.panel(false).getHorizontalFrameSize());
+        List<Integer> shrinkOrder = new ArrayList<>();
+        for (int i = 0; i < headers.size(); i++) shrinkOrder.add(i);
+        shrinkOrder.sort(Comparator.comparingInt((Integer i) -> widths[i] - minimums[i]).reversed());
+        for (int index : shrinkOrder) {
+            int reduction = Math.min(Math.max(0, total - available), widths[index] - minimums[index]);
+            widths[index] -= reduction;
+            total -= reduction;
+        }
+
+        // Add at most two spare cells to each column when space is available,
+        // so adjacent values get breathing room without spreading across wide screens.
+        int spare = Math.max(0, available - total);
+        for (int pass = 0; pass < 2 && spare > 0; pass++) {
+            for (int i = 0; i < widths.length - 1 && spare > 0; i++) {
+                widths[i]++;
+                spare--;
+            }
+        }
+
+        List<Column> columns = new ArrayList<>(headers.size());
+        for (int i = 0; i < headers.size(); i++) columns.add(new Column(headers.get(i), widths[i]));
+        return columns;
+    }
+
+    private void resizeTable() {
+        if (table != null) {
+            table.setWidth(Math.max(1, width - TuiStyles.panel(false).getHorizontalFrameSize()));
+            table.setHeight(tableHeight());
+        }
+        for (TextInput input : fields) input.setWidth(Math.min(44, Math.max(24, width / 3)));
+        for (TextInput input : authInputs) input.setWidth(Math.min(44, Math.max(24, width / 3)));
+        if (queryInput != null) queryInput.setWidth(Math.min(44, Math.max(24, width / 3)));
+    }
+
+    private List<FolderRecord> findFolders() throws IOException {
+        String q = queryInput == null ? "" : queryInput.value().trim().toLowerCase(Locale.ROOT);
+        Map<String, String> names = patientNames();
+        return archive.list().stream().filter(folder -> q.isBlank()
+                || (folder.folderNumber() + " " + names.getOrDefault(folder.patientId(), "") + " "
+                + CirculationService.location(folder) + " " + folder.borrower() + " " + folder.runner() + " "
+                + folder.department() + " " + folder.status()).toLowerCase(Locale.ROOT).contains(q)).toList();
+    }
+
+    private Map<String, String> patientNames() throws IOException {
+        Map<String, String> names = new HashMap<>();
+        for (Patient patient : patients.list()) names.put(patient.id(), patient.fullName());
+        return names;
+    }
+
+    private List<Transaction> transactions() throws IOException {
+        return new ArrayList<>(storage.readList(Storage.TRANSACTIONS, Transaction.class)).stream()
+                .sorted(Comparator.comparing(Transaction::timestamp).reversed()).toList();
+    }
+
+    private Row folderRow(FolderRecord folder) {
+        return new Row(folder.folderNumber() + (folder.archived() ? " *" : ""), " " + patientName(folder),
+                " " + CirculationService.location(folder), " " + plainStatusLabel(folder),
+                " " + (folder.borrower().isBlank() ? "-" : folder.borrower()),
+                " " + (folder.runner().isBlank() ? "-" : folder.runner()));
+    }
+
+    private Row shelfRow(ShelfService.ShelfView view) {
+        Shelf shelf = view.shelf();
+        int width = 20;
+        int fill = shelf.fullAt() == 0 ? 0 : Math.min(width, (int) Math.round((double) view.occupied() / shelf.fullAt() * width));
+        String bar = "█".repeat(fill) + "░".repeat(Math.max(0, width - fill));
+        return new Row(shelf.code(), view.occupied() + " / " + shelf.fullAt(), bar, view.status().name().replace('_', ' '));
+    }
+
+    private Row archiveRow(FolderRecord folder) {
+        return new Row(folder.folderNumber() + " *", " " + patientName(folder), " " + folder.archiveBox(),
+                " " + plainStatusLabel(folder));
+    }
+
+    private String plainStatusLabel(FolderRecord folder) {
+        if (folder.archived() && folder.status() == FolderStatus.ON_SHELF) return "Archived *";
+        return switch (folder.status()) {
+            case ON_SHELF -> "On shelf";
+            case BORROWED -> "Borrowed";
+            case MISSING -> "Missing";
+        };
+    }
+
+    private Row overdueRow(FolderRecord folder) {
+        long days = java.time.temporal.ChronoUnit.DAYS.between(folder.dueDate(), LocalDate.now());
+        return new Row(folder.folderNumber(), patientName(folder), folder.borrower(), date(folder.dueDate()), days + " d");
+    }
+
+    private String screenBody() throws IOException {
+        String body;
+        if (formKind != FormKind.NONE) {
+            body = formBody();
+        } else {
+            body = switch (screen) {
+            case 0 -> findBody();
+            case 1 -> formBody();
+            case 2 -> formBody();
+            case 3 -> formBody();
+            case 5 -> shelvesBody();
+            case 6 -> archiveBody();
+            case 4 -> overdueBody();
+            case 7 -> movementBody();
+            case 8 -> patientsBody();
+            default -> "";
+            };
+        }
+        if (pendingAction != PendingAction.NONE) {
+            String subject = switch (pendingAction) {
+                case DELETE_PATIENT -> "patient";
+                case DELETE_SHELF -> "shelf";
+                case DELETE_FOLDER -> "folder";
+                default -> "record";
+            };
+            String prompt = "Delete this " + subject + "? This cannot be undone.  y confirm  n cancel";
+            body += "\n\n" + TuiStyles.WARN_STYLE.bold(true).render(prompt);
+        }
+        return body;
+    }
+
+    private String findBody() throws IOException {
+        refreshTable();
+        StringBuilder body = new StringBuilder();
+        body.append(queryInput.view()).append("\n");
+        List<FolderRecord> rows = findFolders();
+        body.append(rows.isEmpty() ? TuiStyles.HELP.render("No folders to display.") : table.view()).append("\n\n");
+        FolderRecord selected = selectedFolderForFind();
+        if (selected != null) {
+            body.append(TuiStyles.LABEL.render("Selected")).append("  ").append(folderDetails(selected));
+        }
+        body.append("\n\n").append(TuiStyles.HELP.render("type search  ↑↓ select  Enter search/table  c check out  r return  t transfer  a archive  d delete  Esc menu"));
+        return body.toString();
+    }
+
+    private String patientsBody() throws IOException {
+        refreshTable();
+        List<Patient> rows = patients.list();
+        return (rows.isEmpty() ? TuiStyles.HELP.render("No patients yet. Press n to add a patient and folder.") : table.view())
+                + "\n\n" + TuiStyles.HELP.render("↑↓ select  n new  Enter edit  d delete  Esc menu");
+    }
+
+    private String shelvesBody() throws IOException {
+        refreshTable();
+        List<ShelfService.ShelfView> rows = shelves.views();
+        return (rows.isEmpty() ? TuiStyles.HELP.render("No shelves configured. Press n to add one.") : table.view())
+                + "\n\n" + TuiStyles.HELP.render("↑↓ select  n new  Enter edit thresholds  d delete  Esc menu");
+    }
+
+    private String archiveBody() throws IOException {
+        refreshTable();
+        List<FolderRecord> rows = archive.list().stream().filter(FolderRecord::archived).toList();
+        return (rows.isEmpty() ? TuiStyles.HELP.render("No folders in long-term archive.") : table.view())
+                + "\n\n" + TuiStyles.HELP.render("↑↓ select  r restore to original shelf  Esc menu")
+                + "\n" + TuiStyles.ARCHIVE_STYLE.render("* archived: searchable and can still be checked out");
+    }
+
+    private String overdueBody() throws IOException {
+        refreshTable();
+        List<FolderRecord> rows = archive.list().stream().filter(this::isOverdue).toList();
+        return (rows.isEmpty() ? TuiStyles.OK_STYLE.render("Nothing here. No overdue folders.") : table.view())
+                + "\n\n" + TuiStyles.HELP.render("↑↓ select  r send reminder  Esc menu");
+    }
+
+    private String movementBody() throws IOException {
+        refreshTable();
+        List<Transaction> rows = transactions();
+        return (rows.isEmpty() ? TuiStyles.HELP.render("No movements recorded yet.") : table.view())
+                + "\n\n" + TuiStyles.HELP.render("↑↓ scroll  l logout  Esc menu");
+    }
+
+    private String formBody() {
+        String title = formTitle();
+        StringBuilder body = new StringBuilder(TuiStyles.NORMAL.render(title)).append("\n\n");
+        for (int i = 0; i < fields.size(); i++) {
+            body.append(TuiStyles.LABEL.render(String.format("%-18s", fieldLabels.get(i)))).append(fields.get(i).view()).append("\n");
+        }
+        body.append("\n").append(TuiStyles.HELP.render("↑↓ move between fields  Enter confirm  Esc cancel"));
+        return body.toString();
+    }
+
+    private String formTitle() {
+        return switch (formKind) {
+            case PATIENT -> editingId.isBlank() ? "Add patient and folder" : "Edit patient and folder";
+            case SHELF -> editingId.isBlank() ? "Add shelf" : "Edit shelf thresholds";
+            case CHECKOUT -> "Check out";
+            case RETURN -> "Return";
+            case TRANSFER -> "Ward transfer";
+            default -> "Form";
+        };
+    }
+
+    private String folderDetails(FolderRecord folder) throws IOException {
+        String detail = folder.folderNumber() + " · " + patientName(folder) + " · " + CirculationService.location(folder)
+                + " · " + statusLabel(folder);
+        if (folder.status() == FolderStatus.BORROWED) {
+            detail += " · " + folder.borrower() + " / " + folder.department() + " · due " + date(folder.dueDate());
+        }
+        return detail;
+    }
+
+    private String panel(String title, String body, boolean focused, int panelWidth) {
+        Style style = TuiStyles.panel(focused);
+        return renderFullWidth(style, TuiStyles.LABEL.render(title.toUpperCase(Locale.ROOT)) + "\n" + body, panelWidth);
+    }
+
+    private int tableHeight() {
+        // Leave room for the persistent header, four metric cards, navigation and footer.
+        return Math.max(1, height - 29);
+    }
+
+    private String header() {
+        Style style = TuiStyles.panel(false);
+        int innerWidth = Math.max(1, width - style.getHorizontalFrameSize());
+        String node = "node " + config.nodeId;
+        String subtitle = "LOCATION AND ORGANIZATION OF CLINICAL ARCHIVES AND RECORDS INDEXING SYSTEM";
+        // Keep spare columns for Lipgloss padding/border accounting so a long node name
+        // cannot wrap the final word onto another line.
+        int rightReserve = style.getHorizontalFrameSize();
+        String line1 = TuiStyles.TITLE.render("LOCARIS")
+                + " ".repeat(Math.max(1, innerWidth - visibleWidth("LOCARIS") - visibleWidth(node) - rightReserve))
+                + TuiStyles.LABEL.render("node ") + TuiStyles.NORMAL.render(config.nodeId);
+        String line2 = TuiStyles.SUBTITLE.render(fitRight(subtitle, innerWidth));
+        return renderFullWidth(style, line1 + "\n" + line2, width);
+    }
+
+    private String statsCards() throws IOException {
+        DashboardStats s = dashboard.stats();
+        int cardSpace = Math.max(1, width - 6);
+        int cardWidth = cardSpace / 4;
+        int remainder = cardSpace % 4;
+        return Join.joinHorizontal(Position.Top,
+                statCard("TOTAL PATIENTS", s.patients(), TuiStyles.NORMAL, cardWidth + (remainder > 0 ? 1 : 0)),
+                "  ",
+                statCard("AVAILABLE SHELVES", s.availableShelves(), TuiStyles.NORMAL, cardWidth + (remainder > 1 ? 1 : 0)),
+                "  ",
+                statCard("BORROWED RECORDS", s.borrowed(), TuiStyles.WARN_STYLE, cardWidth + (remainder > 2 ? 1 : 0)),
+                "  ",
+                statCard("MISSING RECORDS", s.missing(), TuiStyles.CRIT_STYLE, cardWidth));
+    }
+
+    private String statCard(String label, int value, Style valueStyle, int cardWidth) {
+        Style style = TuiStyles.panel(false).borderForeground(TuiStyles.LINE);
+        return renderFullWidth(style, TuiStyles.LABEL.render(label) + "\n"
+                + valueStyle.bold(true).render(String.valueOf(value)), cardWidth);
+    }
+
+    private String menuBar() {
+        Style menuStyle = TuiStyles.panel(false);
+        int innerWidth = Math.max(1, width - menuStyle.getHorizontalFrameSize());
+        StringBuilder body = new StringBuilder();
+        int currentWidth = 0;
+        for (int i = 0; i < MENU.size(); i++) {
+            String key = i == 9 ? "0" : String.valueOf(i + 1);
+            String token = String.format(" %s %s ", key, MENU.get(i));
+            int tokenWidth = token.length();
+            int separatorWidth = currentWidth == 0 ? 0 : 2;
+            if (currentWidth > 0 && currentWidth + separatorWidth + tokenWidth > innerWidth) {
+                body.append('\n');
+                currentWidth = 0;
+                separatorWidth = 0;
+            }
+            if (separatorWidth > 0) body.append("  ");
+            body.append(i == screen ? (contentZone ? TuiStyles.TITLE : TuiStyles.SELECTED).render(token) : TuiStyles.NORMAL.render(token));
+            currentWidth += separatorWidth + tokenWidth;
+        }
+        return renderFullWidth(menuStyle, TuiStyles.LABEL.render("MENU") + "\n" + body, width);
+    }
+
+    private String footer() {
+        String help = "↑ MENU  ↓ open / rows  ←→ MENU items  1-9 jump  Ctrl+N patient  Ctrl+S shelf  q quit";
+        Style style = TuiStyles.panel(false);
+        return renderFullWidth(style, TuiStyles.HELP.render(help) + "    "
+                + noticeStyle.render(notice == null ? "" : notice), width);
+    }
+
+    @Override
+    public String view() {
+        if (user == null) return authView();
+        try {
+            String title = formKind == FormKind.NONE ? MENU.get(screen) : formTitle();
+            String content = panel(title, screenBody(), contentZone, width);
+            String top = header() + "\n\n" + statsCards() + "\n\n" + menuBar() + "\n\n" + content;
+            String footer = footer();
+            int topLines = top.split("\\R", -1).length;
+            int footerLines = footer.split("\\R", -1).length;
+            int fillerRows = Math.max(0, height - topLines - footerLines - 1);
+            String filler = (" ".repeat(width) + "\n").repeat(fillerRows);
+            return top + "\n\n" + filler + footer;
+        } catch (Exception e) {
+            Logs.error("Unable to render TUI", e);
+            return header() + "\n\n" + TuiStyles.CRIT_STYLE.render("Unable to render the current screen: " + e.getMessage())
+                    + "\n\n" + footer();
+        }
+    }
+
+    private String authView() {
+        String title = switch (authView) {
+            case LOGIN -> "Sign in";
+            case REGISTER -> "Create account";
+            case RECOVER -> "Recover account";
+        };
+        StringBuilder body = new StringBuilder();
+        body.append(TuiStyles.TITLE.render("LOCARIS")).append("\n")
+                .append(TuiStyles.SUBTITLE.render("Single Mode · local records room workstation")).append("\n\n")
+                .append(TuiStyles.LABEL.render(title.toUpperCase(Locale.ROOT))).append("\n\n");
+        for (TextInput input : authInputs) body.append(input.view()).append("\n");
+        body.append("\n").append(TuiStyles.HELP.render("Enter next / confirm  Tab cycle  Ctrl+R register  Ctrl+F recover  Esc back/quit"));
+        if (!notice.isBlank()) body.append("\n\n").append(noticeStyle.render(notice));
+        Style style = Style.newStyle().border(com.williamcallahan.tui4j.compat.lipgloss.border.StandardBorder.NormalBorder,
+                        true, true, true, true).borderForeground(TuiStyles.ACCENT).padding(1, 2);
+        int innerWidth = Math.max(1, width - style.getHorizontalFrameSize());
+        int innerHeight = Math.max(1, height - style.getVerticalFrameSize());
+        int bodyLines = body.toString().split("\\R", -1).length;
+        for (int i = bodyLines; i < innerHeight; i++) body.append("\n").append(" ".repeat(innerWidth));
+        return renderFullWidth(style, body.toString(), width);
+    }
+
+    private FolderRecord selectedFolderForFind() throws IOException {
+        List<FolderRecord> rows = findFolders();
+        return rows.isEmpty() ? null : rows.get(Math.min(tableCursor, rows.size() - 1));
+    }
+
+    private Patient selectedPatient() throws IOException {
+        List<Patient> rows = patients.list();
+        return rows.isEmpty() ? null : rows.get(Math.min(tableCursor, rows.size() - 1));
+    }
+
+    private Shelf selectedShelf() throws IOException {
+        List<ShelfService.ShelfView> rows = shelves.views();
+        return rows.isEmpty() ? null : rows.get(Math.min(tableCursor, rows.size() - 1)).shelf();
+    }
+
+    private FolderRecord selectedArchive() throws IOException {
+        List<FolderRecord> rows = archive.list().stream().filter(FolderRecord::archived).toList();
+        return rows.isEmpty() ? null : rows.get(Math.min(tableCursor, rows.size() - 1));
+    }
+
+    private FolderRecord selectedOverdue() throws IOException {
+        List<FolderRecord> rows = archive.list().stream().filter(this::isOverdue).toList();
+        return rows.isEmpty() ? null : rows.get(Math.min(tableCursor, rows.size() - 1));
+    }
+
+    private void toggleArchiveSelected() throws IOException {
+        FolderRecord folder = selectedFolderForFind();
+        if (folder == null) return;
+        if (folder.archived()) restoreSelected(folder); else archiveSelected(folder);
+    }
+
+    private void archiveSelected(FolderRecord folder) throws IOException {
+        if (folder == null) { showError("Select a folder first."); return; }
+        FolderRecord result = archive.archive(folder);
+        circulation.archiveEvent(folder, result, user.username());
+        showSuccess(result.folderNumber() + " archived. It remains searchable and is marked *.");
+    }
+
+    private void restoreSelected() throws IOException { restoreSelected(selectedArchive()); }
+
+    private void restoreSelected(FolderRecord folder) throws IOException {
+        if (folder == null) { showError("Select an archived folder first."); return; }
+        FolderRecord result = archive.restore(folder);
+        circulation.restoreEvent(folder, result, user.username());
+        showSuccess(folder.folderNumber() + " restored to shelf " + folder.shelfCode() + ".");
+    }
+
+    private void markMissingSelected() throws IOException {
+        FolderRecord folder = selectedFolderForFind();
+        if (folder == null) return;
+        circulation.markMissing(folder.folderNumber(), user.username());
+        showSuccess(folder.folderNumber() + " marked missing.");
+    }
+
+    private void remindSelected() throws IOException {
+        FolderRecord folder = selectedOverdue();
+        if (folder == null) { showError("No overdue folder selected."); return; }
+        circulation.reminder(folder, user.username());
+        showSuccess("Reminder sent to " + folder.borrower() + " for " + folder.folderNumber() + ".");
+    }
+
+    private void deleteSelectedPatient() throws IOException {
+        Patient patient = selectedPatient();
+        if (patient == null) return;
+        patients.delete(patient.id());
+        tableCursor = 0;
+        showSuccess("Patient " + patient.patientNumber() + " deleted.");
+    }
+
+    private void deleteSelectedFolder() throws IOException {
+        FolderRecord folder = selectedFolderForFind();
+        if (folder == null) return;
+        archive.delete(folder.id());
+        tableCursor = 0;
+        showSuccess("Folder " + folder.folderNumber() + " deleted.");
+    }
+
+    private void requestDeleteFolder() throws IOException {
+        if (selectedFolderForFind() == null) { showError("Select a folder first."); return; }
+        pendingAction = PendingAction.DELETE_FOLDER;
+        notice = "Press y to delete the selected folder or n to cancel.";
+        noticeStyle = TuiStyles.WARN_STYLE;
+    }
+
+    private void requestDeletePatient() throws IOException {
+        if (selectedPatient() == null) { showError("Select a patient first."); return; }
+        pendingAction = PendingAction.DELETE_PATIENT;
+        notice = "Press y to delete the selected patient or n to cancel.";
+        noticeStyle = TuiStyles.WARN_STYLE;
+    }
+
+    private void deleteSelectedShelf() throws IOException {
+        Shelf shelf = selectedShelf();
+        if (shelf == null) return;
+        shelves.delete(shelf.id());
+        tableCursor = 0;
+        showSuccess("Shelf " + shelf.code() + " deleted.");
+    }
+
+    private void requestDeleteShelf() throws IOException {
+        if (selectedShelf() == null) { showError("Select a shelf first."); return; }
+        pendingAction = PendingAction.DELETE_SHELF;
+        notice = "Press y to delete the selected shelf or n to cancel.";
+        noticeStyle = TuiStyles.WARN_STYLE;
+    }
+
+    private boolean isOverdue(FolderRecord folder) {
+        return dashboard.isOverdue(folder);
+    }
+
+    private String patientName(FolderRecord folder) {
+        try {
+            return patients.findById(folder.patientId()).map(Patient::fullName).orElse("Unknown patient");
+        } catch (IOException e) {
+            return "Unknown patient";
+        }
+    }
+
+    private String statusLabel(FolderRecord folder) {
+        if (folder.archived() && folder.status() == FolderStatus.ON_SHELF) return TuiStyles.ARCHIVE_STYLE.render("Archived *");
+        if (folder.status() == FolderStatus.BORROWED) return TuiStyles.WARN_STYLE.render("Borrowed");
+        if (folder.status() == FolderStatus.MISSING) return TuiStyles.CRIT_STYLE.render("Missing");
+        return TuiStyles.OK_STYLE.render("On shelf");
+    }
+
+    private static String date(LocalDate date) {
+        return date == null ? "-" : date.format(DATE);
+    }
+
+    private static int visibleWidth(String text) {
+        return text == null ? 0 : text.length();
+    }
+
+    private static String renderFullWidth(Style style, String content, int targetWidth) {
+        int requestedWidth = Math.max(1, targetWidth - style.getHorizontalFrameSize());
+        String rendered = style.width(requestedWidth).render(content);
+        int renderedWidth = rendered.lines().mapToInt(line -> line
+                .replaceAll("\\u001B\\[[;?0-9]*[ -/]*[@-~]", "").length()).max().orElse(0);
+        if (renderedWidth < targetWidth) {
+            requestedWidth += targetWidth - renderedWidth;
+            rendered = style.width(requestedWidth).render(content);
+        }
+        return rendered;
+    }
+
+    private static String fitRight(String text, int width) {
+        String value = text == null ? "" : text;
+        if (width <= 0) return "";
+        if (value.length() >= width) return value.substring(0, width);
+        return value + " ".repeat(width - value.length());
+    }
+
+    private static String[] values(TextInput[] inputs) {
+        String[] result = new String[inputs.length];
+        for (int i = 0; i < inputs.length; i++) result[i] = inputs[i].value().trim();
+        return result;
+    }
+
+    private static String[] values(List<TextInput> inputs) {
+        String[] result = new String[inputs.size()];
+        for (int i = 0; i < inputs.size(); i++) result[i] = inputs.get(i).value().trim();
+        return result;
+    }
+
+    private static int wrap(int value, int size) {
+        return (value % size + size) % size;
+    }
+
+    private void showSuccess(String message) {
+        notice = message == null ? "" : message;
+        noticeStyle = TuiStyles.OK_STYLE;
+    }
+
+    private void showError(String message) {
+        notice = message == null || message.isBlank() ? "Operation failed." : message;
+        noticeStyle = TuiStyles.CRIT_STYLE;
+    }
+
+    private void clearNotice() {
+        notice = "";
+        noticeStyle = TuiStyles.HELP;
+    }
+}
