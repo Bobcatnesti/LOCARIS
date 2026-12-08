@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>LOCARIS</title>
+    <style>
+        header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 16px;
+        }
+
+        /* 1. Stats bar: left to right */
+        .stats {
+            display: flex;
+            justify-content: space-between;
+            gap: 24px;
+            padding: 12px 0;
+        }
+
+        /* 2. Main layout: menu on the left, content on the right */
+        .main-layout {
+            display: flex;
+            gap: 24px;
+            align-items: flex-start;
+        }
+
+        .menu {
+            display: flex;
+            flex-direction: column; /* keeps menu links stacked up-to-down */
+            gap: 10px;
+            min-width: 180px;
+        }
+
+        .content {
+            flex: 1; /* takes up the remaining space on the right */
+        }
+    </style>
+</head>
+<body>
+    <header>
+        <div>
+            <h1>LOCARIS</h1>
+            <p>LOCATION AND ORGANIZATION OF CLINICAL ARCHIVES AND RECORDS INDEXING SYSTEM</p>
+        </div>
+        <p>LOCARIS_NODE_ID</p>
+    </header>
+
+    <hr>
+    <div class="stats">
+        <div>
+            <p>TOTAL PATIENTS</p>
+            <strong>1,250</strong>
+        </div>
+        <div>
+            <p>AVAILABLE SHELVES</p>
+            <strong>42</strong>
+        </div>
+        <div>
+            <p>BORROWED RECORDS</p>
+            <strong>18</strong>
+        </div>
+        <div>
+            <p>MISSING RECORDS</p>
+            <strong>3</strong>
+        </div>
+    </div>
+    <hr>
+
+    <div class="main-layout">
+        <!-- Left side -->
+        <div class="menu"> 
+            <a href="">Find folder</a>
+            <a href="">check out</a>
+            <a href="">return</a>
+            <a href="">ward transfer</a>
+            <a href="">Request queue</a>
+            <a href="">overdue</a>
+            <a href="">shelf capacity</a>
+            <a href="">archive</a>
+            <a href="">movement log</a>
+        </div>
+
+        <!-- Right side -->
+        <div class="content">
+            <!-- Your main workspace content goes here -->
+             <!-- row -->
+        </div>
+    </div>
+</body>
+</html>

@@ -3,6 +3,10 @@
 
 A Java-based system for indexing, locating, borrowing, tracking, and archiving physical patient folders.
 
+---
+> do to time-constrain, i will only be doing Single.
+---
+
 ## I. Introduction
 
 In hospitals and multi-department clinics, paper patient folders remain important for legal and medical records even alongside digital tools, making proper storage and borrowing management vital for smooth patient care.

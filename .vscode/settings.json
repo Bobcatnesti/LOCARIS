@@ -1,5 +1,10 @@
 {
     "cSpell.words": [
-        "LOCARIS"
-    ]
+        "bcprov",
+        "bouncycastle",
+        "ctxt",
+        "LOCARIS",
+        "williamcallahan"
+    ],
+    "java.configuration.updateBuildConfiguration": "interactive"
 }
