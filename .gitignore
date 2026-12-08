@@ -1,28 +1,55 @@
-# ---> Java
-# Compiled class file
+# Java and Maven build output
 *.class
-
-# Log file
-*.log
-
-# BlueJ files
 *.ctxt
-
-# Mobile Tools for Java (J2ME)
 .mtj.tmp/
+/target/
 
-# Package Files #
+# Packaged Java artifacts created by builds
 *.jar
 *.war
 *.nar
 *.ear
-*.zip
-*.tar.gz
-*.rar
+*.hprof
 
-# virtual machine crash logs, see http://www.java.com/en/download/help/error_hotspot.xml
+# JVM crash dumps
 hs_err_pid*
 replay_pid*
+core
+core.*
 
-data/
-target/
+# LOCARIS local runtime data: patient indexes, account hashes, audit history,
+# configuration, logs, and backups must stay outside version control.
+/data/
+/locaris-data/
+/logs/
+/backups/
+
+# Local secrets/configuration. Keep only a redacted template in Git.
+.env
+.env.*
+!.env.example
+
+# Logs, temporary/editor swap files, and test/coverage output
+*.log
+*.log.*
+*.tmp
+*.swp
+*.swo
+*~
+/coverage/
+/jacoco.exec
+
+# Per-user IDE metadata. Shared project configuration may be committed
+# deliberately (for example .vscode/extensions.json or launch.json).
+.idea/
+*.iml
+.classpath
+.project
+.settings/
+.vscode/settings.json
+
+# Operating system metadata
+.DS_Store
+._*
+Thumbs.db
+Desktop.ini
