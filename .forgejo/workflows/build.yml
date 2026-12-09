@@ -1,0 +1,12 @@
+on: [push]
+jobs:
+  build:
+    runs-on: docker
+    steps:
+      - uses: actions/checkout@v4
+      - run: apt-get update && apt-get install -y openjdk-21-jdk-headless maven
+      - run: mvn -B package
+      - uses: forgejo/upload-artifact@v4
+        with:
+          name: jar
+          path: target/locaris-*.jar
