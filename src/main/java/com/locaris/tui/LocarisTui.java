@@ -745,7 +745,7 @@ public final class LocarisTui implements Model {
 
     private Table makeTable(List<Column> columns, List<Row> rows) {
         Styles styles = Styles.defaultStyles()
-                .header(TuiStyles.LABEL.copy().bold(false))
+                .header(TuiStyles.HEADING.copy())
                 // Avoid a foreground ANSI reset inside each cell; it otherwise
                 // masks the selected background between columns.
                 .cell(Style.newStyle())
@@ -882,68 +882,106 @@ public final class LocarisTui implements Model {
                 default -> "record";
             };
             String prompt = "Delete this " + subject + "? This cannot be undone.  y confirm  n cancel";
-            body += "\n\n" + TuiStyles.WARN_STYLE.bold(true).render(prompt);
+            body += "\n\n" + TuiStyles.WARN_STYLE.copy().bold(true).render(prompt);
         }
         return body;
+    }
+
+    /** Colors statuses after layout, so escape codes never affect column widths. */
+    private String tableView() {
+        String selected = TuiStyles.openingCode(TuiStyles.SELECTED);
+        String[] lines = table.view().split("\n", -1);
+        for (int i = 0; i < lines.length; i++) {
+            // The selected row keeps one solid highlight.
+            if (!selected.isEmpty() && lines[i].contains(selected)) continue;
+            lines[i] = switch (screen) {
+                case 0, 6 -> colorFolderStatus(lines[i]);
+                case 4 -> lines[i].replaceAll("\\b\\d+ d\\b", TuiStyles.CRIT_STYLE.render("$0"));
+                case 5 -> colorShelfStatus(lines[i]);
+                default -> lines[i];
+            };
+        }
+        return String.join("\n", lines);
+    }
+
+    private static String colorFolderStatus(String line) {
+        return line.replace(" On shelf", " " + TuiStyles.OK_STYLE.render("On shelf"))
+                .replace(" Borrowed", " " + TuiStyles.WARN_STYLE.render("Borrowed"))
+                .replace(" Missing", " " + TuiStyles.CRIT_STYLE.render("Missing"))
+                .replace(" Archived *", " " + TuiStyles.ARCHIVE_STYLE.render("Archived *"));
+    }
+
+    private static String colorShelfStatus(String line) {
+        for (ShelfService.CapacityStatus status : ShelfService.CapacityStatus.values()) {
+            String label = status.name().replace('_', ' ');
+            if (!line.contains(label)) continue;
+            Style style = switch (status) {
+                case AVAILABLE -> TuiStyles.OK_STYLE;
+                case CRAMPED -> TuiStyles.WARN_STYLE;
+                case FULL, OVER_CAPACITY -> TuiStyles.CRIT_STYLE;
+            };
+            return line.replaceAll("[█░]+", style.render("$0")).replace(label, style.render(label));
+        }
+        return line;
     }
 
     private String findBody() throws IOException {
         refreshTable();
         StringBuilder body = new StringBuilder();
-        body.append(queryInput.view()).append("\n");
+        body.append(TuiStyles.tintPlaceholder(queryInput.view())).append("\n");
         List<FolderRecord> rows = findFolders();
-        body.append(rows.isEmpty() ? TuiStyles.HELP.render("No folders to display.") : table.view()).append("\n\n");
+        body.append(rows.isEmpty() ? TuiStyles.HELP.render("No folders to display.") : tableView()).append("\n\n");
         FolderRecord selected = selectedFolderForFind();
         if (selected != null) {
             body.append(TuiStyles.LABEL.render("Selected")).append("  ").append(folderDetails(selected));
         }
-        body.append("\n\n").append(TuiStyles.HELP.render("type search  ↑↓ select  Enter search/table  c check out  r return  t transfer  a archive  d delete  Esc menu"));
+        body.append("\n\n").append(TuiStyles.keyHints("type search  ↑↓ select  Enter search/table  c check out  r return  t transfer  a archive  d delete  Esc menu"));
         return body.toString();
     }
 
     private String patientsBody() throws IOException {
         refreshTable();
         List<Patient> rows = patients.list();
-        return (rows.isEmpty() ? TuiStyles.HELP.render("No patients yet. Press n to add a patient and folder.") : table.view())
-                + "\n\n" + TuiStyles.HELP.render("↑↓ select  n new  Enter edit  d delete  Esc menu");
+        return (rows.isEmpty() ? TuiStyles.HELP.render("No patients yet. Press n to add a patient and folder.") : tableView())
+                + "\n\n" + TuiStyles.keyHints("↑↓ select  n new  Enter edit  d delete  Esc menu");
     }
 
     private String shelvesBody() throws IOException {
         refreshTable();
         List<ShelfService.ShelfView> rows = shelves.views();
-        return (rows.isEmpty() ? TuiStyles.HELP.render("No shelves configured. Press n to add one.") : table.view())
-                + "\n\n" + TuiStyles.HELP.render("↑↓ select  n new  Enter edit thresholds  d delete  Esc menu");
+        return (rows.isEmpty() ? TuiStyles.HELP.render("No shelves configured. Press n to add one.") : tableView())
+                + "\n\n" + TuiStyles.keyHints("↑↓ select  n new  Enter edit thresholds  d delete  Esc menu");
     }
 
     private String archiveBody() throws IOException {
         refreshTable();
         List<FolderRecord> rows = archive.list().stream().filter(FolderRecord::archived).toList();
-        return (rows.isEmpty() ? TuiStyles.HELP.render("No folders in long-term archive.") : table.view())
-                + "\n\n" + TuiStyles.HELP.render("↑↓ select  r restore to original shelf  Esc menu")
+        return (rows.isEmpty() ? TuiStyles.HELP.render("No folders in long-term archive.") : tableView())
+                + "\n\n" + TuiStyles.keyHints("↑↓ select  r restore to original shelf  Esc menu")
                 + "\n" + TuiStyles.ARCHIVE_STYLE.render("* archived: searchable and can still be checked out");
     }
 
     private String overdueBody() throws IOException {
         refreshTable();
         List<FolderRecord> rows = archive.list().stream().filter(this::isOverdue).toList();
-        return (rows.isEmpty() ? TuiStyles.OK_STYLE.render("Nothing here. No overdue folders.") : table.view())
-                + "\n\n" + TuiStyles.HELP.render("↑↓ select  r send reminder  Esc menu");
+        return (rows.isEmpty() ? TuiStyles.OK_STYLE.render("Nothing here. No overdue folders.") : tableView())
+                + "\n\n" + TuiStyles.keyHints("↑↓ select  r send reminder  Esc menu");
     }
 
     private String movementBody() throws IOException {
         refreshTable();
         List<Transaction> rows = transactions();
         return (rows.isEmpty() ? TuiStyles.HELP.render("No movements recorded yet.") : table.view())
-                + "\n\n" + TuiStyles.HELP.render("↑↓ scroll  l logout  Esc menu");
+                + "\n\n" + TuiStyles.keyHints("↑↓ scroll  l logout  Esc menu");
     }
 
     private String formBody() {
         String title = formTitle();
         StringBuilder body = new StringBuilder(TuiStyles.NORMAL.render(title)).append("\n\n");
         for (int i = 0; i < fields.size(); i++) {
-            body.append(TuiStyles.LABEL.render(String.format("%-18s", fieldLabels.get(i)))).append(fields.get(i).view()).append("\n");
+            body.append(TuiStyles.LABEL.render(String.format("%-18s", fieldLabels.get(i)))).append(TuiStyles.tintPlaceholder(fields.get(i).view())).append("\n");
         }
-        body.append("\n").append(TuiStyles.HELP.render("↑↓ move between fields  Enter confirm  Esc cancel"));
+        body.append("\n").append(TuiStyles.keyHints("↑↓ move between fields  Enter confirm  Esc cancel"));
         return body.toString();
     }
 
@@ -969,7 +1007,7 @@ public final class LocarisTui implements Model {
 
     private String panel(String title, String body, boolean focused, int panelWidth) {
         Style style = TuiStyles.panel(focused);
-        return renderFullWidth(style, TuiStyles.LABEL.render(title.toUpperCase(Locale.ROOT)) + "\n" + body, panelWidth);
+        return renderFullWidth(style, TuiStyles.HEADING.render(title.toUpperCase(Locale.ROOT)) + "\n" + body, panelWidth);
     }
 
     private int tableHeight() {
@@ -998,9 +1036,9 @@ public final class LocarisTui implements Model {
         int cardWidth = cardSpace / 4;
         int remainder = cardSpace % 4;
         return Join.joinHorizontal(Position.Top,
-                statCard("TOTAL PATIENTS", s.patients(), TuiStyles.NORMAL, cardWidth + (remainder > 0 ? 1 : 0)),
+                statCard("TOTAL PATIENTS", s.patients(), TuiStyles.TITLE, cardWidth + (remainder > 0 ? 1 : 0)),
                 "  ",
-                statCard("AVAILABLE SHELVES", s.availableShelves(), TuiStyles.NORMAL, cardWidth + (remainder > 1 ? 1 : 0)),
+                statCard("AVAILABLE SHELVES", s.availableShelves(), TuiStyles.OK_STYLE, cardWidth + (remainder > 1 ? 1 : 0)),
                 "  ",
                 statCard("BORROWED RECORDS", s.borrowed(), TuiStyles.WARN_STYLE, cardWidth + (remainder > 2 ? 1 : 0)),
                 "  ",
@@ -1010,7 +1048,7 @@ public final class LocarisTui implements Model {
     private String statCard(String label, int value, Style valueStyle, int cardWidth) {
         Style style = TuiStyles.panel(false).borderForeground(TuiStyles.LINE);
         return renderFullWidth(style, TuiStyles.LABEL.render(label) + "\n"
-                + valueStyle.bold(true).render(String.valueOf(value)), cardWidth);
+                + valueStyle.copy().bold(true).render(String.valueOf(value)), cardWidth);
     }
 
     private String menuBar() {
@@ -1032,13 +1070,13 @@ public final class LocarisTui implements Model {
             body.append(i == screen ? (contentZone ? TuiStyles.TITLE : TuiStyles.SELECTED).render(token) : TuiStyles.NORMAL.render(token));
             currentWidth += separatorWidth + tokenWidth;
         }
-        return renderFullWidth(menuStyle, TuiStyles.LABEL.render("MENU") + "\n" + body, width);
+        return renderFullWidth(menuStyle, TuiStyles.HEADING.render("MENU") + "\n" + body, width);
     }
 
     private String footer() {
         String help = "↑ MENU  ↓ open / rows  ←→ MENU items  1-9 jump  Ctrl+N patient  Ctrl+S shelf  q quit";
         Style style = TuiStyles.panel(false);
-        return renderFullWidth(style, TuiStyles.HELP.render(help) + "    "
+        return renderFullWidth(style, TuiStyles.keyHints(help) + "    "
                 + noticeStyle.render(notice == null ? "" : notice), width);
     }
 
@@ -1071,9 +1109,9 @@ public final class LocarisTui implements Model {
         StringBuilder body = new StringBuilder();
         body.append(TuiStyles.TITLE.render("LOCARIS")).append("\n")
                 .append(TuiStyles.SUBTITLE.render("Single Mode · local records room workstation")).append("\n\n")
-                .append(TuiStyles.LABEL.render(title.toUpperCase(Locale.ROOT))).append("\n\n");
-        for (TextInput input : authInputs) body.append(input.view()).append("\n");
-        body.append("\n").append(TuiStyles.HELP.render("Enter next / confirm  Tab cycle  Ctrl+R register  Ctrl+F recover  Esc back/quit"));
+                .append(TuiStyles.HEADING.render(title.toUpperCase(Locale.ROOT))).append("\n\n");
+        for (TextInput input : authInputs) body.append(TuiStyles.tintPlaceholder(input.view())).append("\n");
+        body.append("\n").append(TuiStyles.keyHints("Enter next / confirm  Tab cycle  Ctrl+R register  Ctrl+F recover  Esc back/quit"));
         if (!notice.isBlank()) body.append("\n\n").append(noticeStyle.render(notice));
         Style style = Style.newStyle().border(com.williamcallahan.tui4j.compat.lipgloss.border.StandardBorder.NormalBorder,
                         true, true, true, true).borderForeground(TuiStyles.ACCENT).padding(1, 2);
