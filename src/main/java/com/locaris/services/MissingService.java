@@ -1,0 +1,395 @@
+package com.locaris.services;
+
+import com.locaris.identity.Roles;
+import com.locaris.identity.UuidGenerator;
+import com.locaris.models.Employee;
+import com.locaris.models.FolderRecord;
+import com.locaris.models.FolderStatus;
+import com.locaris.models.Transaction;
+import com.locaris.modules.Storage;
+import com.locaris.storage.RecordStore;
+import com.locaris.utils.Validation;
+
+import java.io.IOException;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+/**
+ * Missing-folder lifecycle, claims, found recovery, and in-app reminders.
+ *
+ * <p>Stages are derived from the due date and policy values. A borrowed folder
+ * enters <em>awaiting confirmation</em> after three overdue days. At seven days
+ * with no valid claim it becomes <em>missing</em>. A valid claim keeps the
+ * folder out of the missing state for seven days and can be re-confirmed.
+ * Reception or Records can mark a missing folder found.</p>
+ */
+public final class MissingService {
+    public enum Stage { NOT_OVERDUE, OVERDUE, AWAITING_CONFIRMATION, CLAIMED, MISSING }
+
+    public record MissingView(
+            FolderRecord folder,
+            Stage stage,
+            long daysOverdue,
+            long daysMissing,
+            boolean claimValid,
+            String claimant
+    ) {
+    }
+
+    private final RecordStore storage;
+    private final ArchiveService archive;
+    private final NotificationService notifications;
+    private final PolicyService policies;
+    private final AuthorizationService authorization;
+    private final Clock clock;
+
+    public MissingService(RecordStore storage, ArchiveService archive, NotificationService notifications,
+                          PolicyService policies, Clock clock) {
+        this.storage = storage;
+        this.archive = archive;
+        this.notifications = notifications;
+        this.policies = policies;
+        this.authorization = new AuthorizationService(storage);
+        this.clock = clock == null ? Clock.systemDefaultZone() : clock;
+    }
+
+    /** Applies 3-day and 7-day transitions, then returns every relevant folder. */
+    public List<MissingView> refresh() throws IOException {
+        applyLifecycle();
+        return views();
+    }
+
+    public List<MissingView> views() throws IOException {
+        List<MissingView> views = new ArrayList<>();
+        for (FolderRecord folder : folders()) {
+            MissingView view = view(folder);
+            if (view.stage() != Stage.NOT_OVERDUE) views.add(view);
+        }
+        return views;
+    }
+
+    public List<MissingView> awaitingConfirmation() throws IOException {
+        return views().stream()
+                .filter(view -> view.folder().status() == FolderStatus.BORROWED)
+                .filter(view -> view.stage() == Stage.AWAITING_CONFIRMATION || view.stage() == Stage.CLAIMED)
+                .toList();
+    }
+
+    public List<MissingView> missing() throws IOException {
+        return views().stream()
+                .filter(view -> view.folder().status() == FolderStatus.MISSING)
+                .toList();
+    }
+
+    public int awaitingCount() throws IOException {
+        return awaitingConfirmation().size();
+    }
+
+    public int missingCount() throws IOException {
+        return missing().size();
+    }
+
+    public MissingView view(FolderRecord folder) throws IOException {
+        PolicyService.Policies policy = policies.loadOrDefaults();
+        LocalDate today = LocalDate.now(clock);
+        Instant now = clock.instant();
+        long overdue = overdueDays(folder, today);
+        long daysMissing = folder.missingSince() == null ? 0 : Math.max(0,
+                ChronoUnit.DAYS.between(folder.missingSince(), today));
+        boolean validClaim = folder.hasActiveClaim(now);
+
+        Stage stage;
+        if (folder.status() == FolderStatus.MISSING) {
+            stage = validClaim ? Stage.CLAIMED : Stage.MISSING;
+        } else if (folder.status() == FolderStatus.BORROWED) {
+            if (overdue >= policy.missingAfterDays() && !validClaim) {
+                stage = Stage.MISSING;
+            } else if (overdue >= policy.awaitingConfirmationDays() && validClaim) {
+                stage = Stage.CLAIMED;
+            } else if (overdue >= policy.awaitingConfirmationDays()) {
+                stage = Stage.AWAITING_CONFIRMATION;
+            } else if (overdue > 0) {
+                stage = Stage.OVERDUE;
+            } else {
+                stage = Stage.NOT_OVERDUE;
+            }
+        } else {
+            stage = Stage.NOT_OVERDUE;
+        }
+
+        String claimant = folder.claimByEmployeeId().isBlank() ? ""
+                : employeeById(folder.claimByEmployeeId()).map(Employee::displayName)
+                        .orElse(folder.claimByEmployeeId());
+        return new MissingView(folder, stage, overdue, daysMissing, validClaim, claimant);
+    }
+
+    /**
+     * Persists lifecycle changes and sends at most one notification per folder
+     * and type per day. Safe to call at startup, daily, or before rendering.
+     */
+    public int applyLifecycle() throws IOException {
+        PolicyService.Policies policy = policies.loadOrDefaults();
+        LocalDate today = LocalDate.now(clock);
+        Instant now = clock.instant();
+        List<FolderRecord> folders = folders();
+        int changed = 0;
+
+        for (int i = 0; i < folders.size(); i++) {
+            FolderRecord folder = folders.get(i);
+            if (folder.status() == FolderStatus.BORROWED && folder.dueDate() != null) {
+                long overdue = overdueDays(folder, today);
+                boolean validClaim = folder.hasActiveClaim(now);
+                if (overdue >= policy.missingAfterDays() && !validClaim) {
+                    FolderRecord missing = folder.withStatus(FolderStatus.MISSING, today)
+                            .withMissingSince(today)
+                            .clearClaim();
+                    folders.set(i, missing);
+                    changed++;
+                    record("MISSING", missing, "system", missing.borrower(), missing.department(),
+                            missing.runner(), CirculationService.location(folder), "missing",
+                            "Automatically marked missing after " + overdue + " overdue days");
+                    notifyStage(missing, NotificationService.MISSING,
+                            missing.folderNumber() + " is now marked missing after " + overdue
+                                    + " overdue days.");
+                    continue;
+                }
+                if (folder.claimAt() != null && !validClaim) {
+                    notifyStage(folder, NotificationService.CLAIM_EXPIRED,
+                            "The claim for " + folder.folderNumber()
+                                    + " expired. Please re-confirm whether you still have it.");
+                }
+                if (overdue >= policy.awaitingConfirmationDays()) {
+                    notifyStage(folder, NotificationService.AWAITING_CONFIRMATION,
+                            folder.folderNumber() + " is " + overdue
+                                    + " days overdue. Confirm whether the folder is still held.");
+                }
+            } else if (folder.status() == FolderStatus.MISSING) {
+                if (folder.missingSince() == null) {
+                    folders.set(i, folder.withMissingSince(today));
+                    changed++;
+                }
+                if (folder.claimAt() != null && !folder.hasActiveClaim(now)) {
+                    notifyStage(folder, NotificationService.CLAIM_EXPIRED,
+                            "The claim for missing folder " + folder.folderNumber()
+                                    + " expired. Please re-confirm whether you still have it.");
+                }
+            }
+        }
+        if (changed > 0) storage.writeList(Storage.FOLDERS, folders);
+        return changed;
+    }
+
+    /** Records or re-confirms a claim for a borrowed or missing folder. */
+    public MissingView claim(Employee actor, String folderNumber, String claimantEmployeeId)
+            throws IOException {
+        Employee staff = authorization.requireActive(actor == null ? null : actor.username());
+        FolderRecord folder = folder(folderNumber);
+        if (folder.status() != FolderStatus.BORROWED && folder.status() != FolderStatus.MISSING) {
+            throw new IllegalArgumentException("Only borrowed or missing folders can be claimed.");
+        }
+        Employee claimant = employeeById(claimantEmployeeId)
+                .orElseThrow(() -> new IllegalArgumentException("Claimant employee was not found."));
+        if (!claimant.active()) {
+            throw new IllegalArgumentException("The claimant account is inactive.");
+        }
+        boolean self = staff.id().equals(claimant.id());
+        if (!Roles.canHandleMissing(staff) && !self) {
+            throw new SecurityException("Only reception, Records, or the claimant may record this claim.");
+        }
+        if (self && !Roles.canHandleMissing(staff)
+                && !matchesName(folder.borrower(), staff) && !matchesName(folder.runner(), staff)) {
+            throw new SecurityException("This folder is not held by your account.");
+        }
+
+        PolicyService.Policies policy = policies.loadOrDefaults();
+        Instant now = clock.instant();
+        Instant expires = now.plus(policy.claimValidityDays(), ChronoUnit.DAYS);
+        FolderRecord claimed = folder.withClaim(claimant.id(), staff.username(), now, expires);
+        archive.save(claimed);
+        record("CLAIM", claimed, staff.username(), folder.borrower(), folder.department(), folder.runner(),
+                CirculationService.location(folder), CirculationService.location(claimed),
+                "Claim recorded for " + claimant.displayName() + " until " + expires);
+        notifications.send(claimant.id(), NotificationService.CLAIM_RECORDED, folder.folderNumber(),
+                "Claim recorded for " + folder.folderNumber() + ". It stays valid until " + expires + ".");
+        if (folder.status() == FolderStatus.MISSING) {
+            notifyStaff(claimed, NotificationService.CLAIM_RECORDED,
+                    "Missing folder " + claimed.folderNumber() + " was claimed by "
+                            + claimant.displayName() + ". Verify and mark it found.");
+        }
+        return view(claimed);
+    }
+
+    /** Re-confirms the existing claimant without requiring the employee to be chosen again. */
+    public MissingView reconfirmClaim(Employee actor, String folderNumber) throws IOException {
+        FolderRecord folder = folder(folderNumber);
+        if (folder.claimByEmployeeId().isBlank()) {
+            throw new IllegalArgumentException("This folder has no claim to re-confirm.");
+        }
+        return claim(actor, folderNumber, folder.claimByEmployeeId());
+    }
+
+    /** Reception, Records, or Admin returns a found folder to the shelf. */
+    public FolderRecord markFound(Employee actor, String folderNumber) throws IOException {
+        Employee staff = authorization.requireActive(actor == null ? null : actor.username());
+        if (!Roles.canMarkFound(staff)) {
+            throw new SecurityException("Only reception, Records, or an administrator may mark a folder found.");
+        }
+        FolderRecord folder = folder(folderNumber);
+        if (folder.status() != FolderStatus.MISSING) {
+            throw new IllegalArgumentException("Only a missing folder can be marked found.");
+        }
+        String previousClaimant = folder.claimByEmployeeId();
+        FolderRecord cleared = folder.clearMissingLifecycle();
+        FolderRecord found = cleared.withState(cleared.archived(), cleared.archiveBox(),
+                FolderStatus.ON_SHELF, "", "", "", null, LocalDate.now(clock));
+        archive.save(found);
+        record("FOUND", found, staff.username(), "", "", "", CirculationService.location(folder),
+                CirculationService.location(found), "Marked found and returned to shelf");
+        if (!previousClaimant.isBlank()) {
+            employeeById(previousClaimant).filter(Employee::active).ifPresent(employee -> sendQuietly(
+                    employee.id(), NotificationService.FOUND, folderNumber,
+                    "Missing folder " + folderNumber + " was marked found and returned to the shelf."));
+        }
+        notifyStaff(found, NotificationService.FOUND,
+                "Missing folder " + folderNumber + " was marked found by " + staff.displayName() + ".");
+        return found;
+    }
+
+    /** Sends one in-app reminder per folder per day to the chosen employee. */
+    public Transaction remind(Employee actor, String folderNumber, String recipientEmployeeId)
+            throws IOException {
+        Employee staff = authorization.requireActive(actor == null ? null : actor.username());
+        if (!Roles.canHandleMissing(staff)) {
+            throw new SecurityException("Only reception, Records, a clerk, or an administrator may send reminders.");
+        }
+        FolderRecord folder = folder(folderNumber);
+        if (folder.status() != FolderStatus.BORROWED && folder.status() != FolderStatus.MISSING) {
+            throw new IllegalArgumentException("Only borrowed or missing folders need reminders.");
+        }
+        Employee recipient = employeeById(recipientEmployeeId)
+                .orElseThrow(() -> new IllegalArgumentException("Reminder recipient was not found."));
+        if (!recipient.active()) {
+            throw new IllegalArgumentException("The reminder recipient is inactive.");
+        }
+        if (notifications.sentToday(folder.folderNumber(), NotificationService.REMINDER)) {
+            throw new IllegalArgumentException("A reminder for " + folder.folderNumber()
+                    + " was already sent today.");
+        }
+        notifications.send(recipient.id(), NotificationService.REMINDER, folder.folderNumber(),
+                "Reminder from " + staff.displayName() + ": " + folder.folderNumber()
+                        + " is overdue. Return it or confirm that you still have it.");
+        return record("REMINDER", folder, staff.username(), recipient.displayName(), folder.department(),
+                folder.runner(), CirculationService.location(folder), CirculationService.location(folder),
+                "In-app reminder sent to " + recipient.displayName());
+    }
+
+    /** Resolves the borrower or runner name to an active employee account. */
+    public Optional<Employee> recipientFor(FolderRecord folder, boolean runner) throws IOException {
+        return findEmployeeByName(runner ? folder.runner() : folder.borrower());
+    }
+
+    public Optional<Employee> findEmployeeByName(String name) throws IOException {
+        String normalized = name == null ? "" : name.trim();
+        if (normalized.isEmpty()) return Optional.empty();
+        return employees().stream()
+                .filter(Employee::active)
+                .filter(employee -> employee.username().equalsIgnoreCase(normalized)
+                        || employee.displayName().equalsIgnoreCase(normalized))
+                .findFirst();
+    }
+
+    private void notifyStage(FolderRecord folder, String type, String message) throws IOException {
+        if (notifications.sentToday(folder.folderNumber(), type)) return;
+        Map<String, Employee> recipients = new LinkedHashMap<>();
+        addRecipient(recipients, folder.borrower());
+        addRecipient(recipients, folder.runner());
+        for (Employee employee : employees()) {
+            if (!employee.active()) continue;
+            String role = Roles.normalize(employee.role());
+            if (Roles.RECEPTIONIST.equals(role) || Roles.RECORDS_OFFICER.equals(role)) {
+                recipients.putIfAbsent(employee.id(), employee);
+            }
+        }
+        for (Employee recipient : recipients.values()) {
+            notifications.send(recipient.id(), type, folder.folderNumber(), message);
+        }
+    }
+
+    private void notifyStaff(FolderRecord folder, String type, String message) throws IOException {
+        if (notifications.sentToday(folder.folderNumber(), type)) return;
+        for (Employee employee : employees()) {
+            if (employee.active() && (Roles.isRecordsOfficer(employee) || Roles.isAdmin(employee)
+                    || Roles.RECEPTIONIST.equals(Roles.normalize(employee.role())))) {
+                notifications.send(employee.id(), type, folder.folderNumber(), message);
+            }
+        }
+    }
+
+    private void addRecipient(Map<String, Employee> recipients, String name) throws IOException {
+        findEmployeeByName(name).ifPresent(employee -> recipients.putIfAbsent(employee.id(), employee));
+    }
+
+    private void sendQuietly(String recipientId, String type, String folderNumber, String message) {
+        try {
+            notifications.send(recipientId, type, folderNumber, message);
+        } catch (IOException ignored) {
+            // A failed notification must not undo the folder recovery.
+        }
+    }
+
+    private List<FolderRecord> folders() throws IOException {
+        return new ArrayList<>(storage.readList(Storage.FOLDERS, FolderRecord.class));
+    }
+
+    private List<Employee> employees() throws IOException {
+        return storage.readList(Storage.EMPLOYEES, Employee.class);
+    }
+
+    private Optional<Employee> employeeById(String employeeId) throws IOException {
+        String id = employeeId == null ? "" : employeeId.trim();
+        if (id.isEmpty()) return Optional.empty();
+        return employees().stream().filter(employee -> employee.id().equals(id)).findFirst();
+    }
+
+    private FolderRecord folder(String folderNumber) throws IOException {
+        return archive.findByNumber(Validation.required(folderNumber, "Folder number"))
+                .orElseThrow(() -> new IllegalArgumentException("No folder with number " + folderNumber + "."));
+    }
+
+    private static long overdueDays(FolderRecord folder, LocalDate today) {
+        if (folder.dueDate() == null) return 0;
+        return Math.max(0, ChronoUnit.DAYS.between(folder.dueDate(), today));
+    }
+
+    private static boolean matchesName(String name, Employee employee) {
+        String value = name == null ? "" : name.trim();
+        return !value.isEmpty() && (value.equalsIgnoreCase(employee.username())
+                || value.equalsIgnoreCase(employee.displayName()));
+    }
+
+    private Transaction record(String action, FolderRecord folder, String actor, String borrower,
+                               String department, String runner, String from, String to, String note)
+            throws IOException {
+        Transaction transaction = new Transaction(UuidGenerator.generateV7().toString(), action,
+                folder.folderNumber(), Validation.optional(actor), Validation.optional(borrower),
+                Validation.optional(department), Validation.optional(runner), from, to, clock.instant(), note);
+        List<Transaction> transactions = new ArrayList<>(storage.readList(Storage.TRANSACTIONS, Transaction.class));
+        transactions.add(transaction);
+        storage.writeList(Storage.TRANSACTIONS, transactions);
+        storage.appendEvent(Map.of(
+                "id", transaction.id(),
+                "action", transaction.action(),
+                "folderNumber", transaction.folderNumber(),
+                "actor", transaction.actor(),
+                "timestamp", transaction.timestamp().toString(),
+                "note", transaction.note()));
+        return transaction;
+    }
+}

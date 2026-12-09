@@ -1,0 +1,200 @@
+package com.locaris.services;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.locaris.identity.Roles;
+import com.locaris.models.Employee;
+import com.locaris.modules.Storage;
+
+import java.io.IOException;
+import java.nio.file.Path;
+import java.time.Clock;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+/**
+ * Operational policy values stored in {@code config/policies.json}.
+ *
+ * <p>The file is plain JSON so an administrator can inspect it, but all edits
+ * made through the application are validated, audited, and written atomically
+ * by {@link Storage}. A missing, empty, or corrupt file is repaired with the
+ * documented defaults instead of blocking startup.</p>
+ */
+public final class PolicyService {
+    public static final String FILE = "policies.json";
+
+    /** Policy values shared by the missing lifecycle, reservations, archive, and shelves. */
+    public record Policies(
+            int awaitingConfirmationDays,
+            int missingAfterDays,
+            int claimValidityDays,
+            int archiveInactiveMonths,
+            int reservationHoldHours,
+            int reminderCooldownHours,
+            int defaultCrampedAt,
+            int defaultFullAt
+    ) {
+    }
+
+    private static final Policies DEFAULTS = new Policies(3, 7, 7, 6, 24, 24, 50, 60);
+
+    private final Storage storage;
+    private final Clock clock;
+
+    public PolicyService(Storage storage) {
+        this(storage, Clock.systemDefaultZone());
+    }
+
+    public PolicyService(Storage storage, Clock clock) {
+        this.storage = storage;
+        this.clock = clock == null ? Clock.systemDefaultZone() : clock;
+    }
+
+    public Policies defaults() {
+        return DEFAULTS;
+    }
+
+    /**
+     * Reads the current policies. Unknown or invalid individual fields fall
+     * back to their default, and the repaired file is written back so the next
+     * start is deterministic. A missing or unreadable file is recreated.
+     */
+    public Policies load() throws IOException {
+        ObjectNode node;
+        try {
+            node = storage.readObject(path());
+        } catch (IOException unreadable) {
+            write(DEFAULTS);
+            return DEFAULTS;
+        }
+        if (node.isEmpty()) {
+            write(DEFAULTS);
+            return DEFAULTS;
+        }
+
+        Policies loaded = new Policies(
+                readInt(node, "awaitingConfirmationDays", DEFAULTS.awaitingConfirmationDays()),
+                readInt(node, "missingAfterDays", DEFAULTS.missingAfterDays()),
+                readInt(node, "claimValidityDays", DEFAULTS.claimValidityDays()),
+                readInt(node, "archiveInactiveMonths", DEFAULTS.archiveInactiveMonths()),
+                readInt(node, "reservationHoldHours", DEFAULTS.reservationHoldHours()),
+                readInt(node, "reminderCooldownHours", DEFAULTS.reminderCooldownHours()),
+                readInt(node, "defaultCrampedAt", DEFAULTS.defaultCrampedAt()),
+                readInt(node, "defaultFullAt", DEFAULTS.defaultFullAt()));
+        if (!isValid(loaded)) {
+            write(DEFAULTS);
+            return DEFAULTS;
+        }
+        if (node.size() != values(loaded).size()) {
+            write(loaded);
+        }
+        return loaded;
+    }
+
+    /** Convenience for render paths that must never fail because of config IO. */
+    public Policies loadOrDefaults() {
+        try {
+            return load();
+        } catch (IOException ignored) {
+            return DEFAULTS;
+        }
+    }
+
+    /**
+     * Applies an administrator or Records Officer edit and audits every changed
+     * value individually so the history can be reconstructed.
+     */
+    public Policies update(Employee actor, Policies requested) throws IOException {
+        if (!Roles.canManageOperationalPolicies(actor)) {
+            throw new SecurityException("Only an administrator or Records Officer may change policies.");
+        }
+        validate(requested);
+        Policies current = load();
+        if (current.equals(requested)) {
+            return current;
+        }
+        write(requested);
+        Map<String, Integer> before = values(current);
+        Map<String, Integer> after = values(requested);
+        for (Map.Entry<String, Integer> entry : after.entrySet()) {
+            Integer oldValue = before.get(entry.getKey());
+            if (oldValue == null || oldValue.equals(entry.getValue())) {
+                continue;
+            }
+            Map<String, String> event = new LinkedHashMap<>();
+            event.put("action", "POLICY_UPDATED");
+            event.put("policy", entry.getKey());
+            event.put("oldValue", String.valueOf(oldValue));
+            event.put("newValue", String.valueOf(entry.getValue()));
+            event.put("actor", actor.username());
+            event.put("at", clock.instant().toString());
+            storage.appendEvent(event);
+        }
+        return requested;
+    }
+
+    public static void validate(Policies policies) {
+        require(policies.awaitingConfirmationDays() >= 1,
+                "Awaiting-confirmation days must be at least 1.");
+        require(policies.missingAfterDays() > policies.awaitingConfirmationDays(),
+                "Missing-after days must be greater than the awaiting-confirmation stage.");
+        require(policies.claimValidityDays() >= 1,
+                "Claim validity days must be at least 1.");
+        require(policies.archiveInactiveMonths() >= 1 && policies.archiveInactiveMonths() <= 120,
+                "Archive inactivity must be between 1 and 120 months.");
+        require(policies.reservationHoldHours() >= 1 && policies.reservationHoldHours() <= 720,
+                "Reservation hold must be between 1 and 720 hours.");
+        require(policies.reminderCooldownHours() >= 1 && policies.reminderCooldownHours() <= 168,
+                "Reminder cooldown must be between 1 and 168 hours.");
+        require(policies.defaultCrampedAt() >= 1,
+                "Default crowded threshold must be at least 1.");
+        require(policies.defaultFullAt() > policies.defaultCrampedAt(),
+                "Default full threshold must be greater than the crowded threshold.");
+    }
+
+    public static boolean isValid(Policies policies) {
+        try {
+            validate(policies);
+            return true;
+        } catch (IllegalArgumentException invalid) {
+            return false;
+        }
+    }
+
+    private static void require(boolean condition, String message) {
+        if (!condition) {
+            throw new IllegalArgumentException(message);
+        }
+    }
+
+    private static int readInt(ObjectNode node, String key, int fallback) {
+        JsonNode value = node.get(key);
+        if (value != null && value.isIntegralNumber() && value.canConvertToInt()) {
+            return value.asInt();
+        }
+        return fallback;
+    }
+
+    private static Map<String, Integer> values(Policies policies) {
+        Map<String, Integer> values = new LinkedHashMap<>();
+        values.put("awaitingConfirmationDays", policies.awaitingConfirmationDays());
+        values.put("missingAfterDays", policies.missingAfterDays());
+        values.put("claimValidityDays", policies.claimValidityDays());
+        values.put("archiveInactiveMonths", policies.archiveInactiveMonths());
+        values.put("reservationHoldHours", policies.reservationHoldHours());
+        values.put("reminderCooldownHours", policies.reminderCooldownHours());
+        values.put("defaultCrampedAt", policies.defaultCrampedAt());
+        values.put("defaultFullAt", policies.defaultFullAt());
+        return values;
+    }
+
+    private void write(Policies policies) throws IOException {
+        ObjectNode node = storage.getMapper().createObjectNode();
+        values(policies).forEach(node::put);
+        storage.write(path(), node);
+    }
+
+    private Path path() {
+        return storage.getPath("config", FILE);
+    }
+}

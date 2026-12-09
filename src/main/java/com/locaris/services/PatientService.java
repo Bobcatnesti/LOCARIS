@@ -15,9 +15,11 @@ import java.util.Optional;
 
 public final class PatientService {
     private final RecordStore storage;
+    private final AuthorizationService authorization;
 
     public PatientService(RecordStore storage) {
         this.storage = storage;
+        this.authorization = new AuthorizationService(storage);
     }
 
     public List<Patient> list() throws java.io.IOException {
@@ -35,7 +37,8 @@ public final class PatientService {
     }
 
     public Patient create(String patientNumber, String fullName, LocalDate dateOfBirth,
-                          String phone, String notes) throws java.io.IOException {
+                          String phone, String notes, String actor) throws java.io.IOException {
+        authorization.requireFolderManager(actor);
         String number = Validation.required(patientNumber, "Patient number").toUpperCase();
         String name = Validation.required(fullName, "Patient name");
         if (findByNumber(number).isPresent()) {
@@ -49,7 +52,8 @@ public final class PatientService {
         return patient;
     }
 
-    public Patient update(Patient patient) throws java.io.IOException {
+    public Patient update(Patient patient, String actor) throws java.io.IOException {
+        authorization.requireFolderManager(actor);
         Validation.required(patient.patientNumber(), "Patient number");
         Validation.required(patient.fullName(), "Patient name");
         List<Patient> patients = new java.util.ArrayList<>(list());
@@ -66,7 +70,8 @@ public final class PatientService {
         return patient;
     }
 
-    public void delete(String patientId) throws java.io.IOException {
+    public void delete(String patientId, String actor) throws java.io.IOException {
+        authorization.requireFolderManager(actor);
         List<Patient> patients = new java.util.ArrayList<>(list());
         int index = indexOf(patients, patientId);
         if (index < 0) {

@@ -159,10 +159,12 @@ The TUI follows the dark terminal reference in `latestUIReference.html`: teal fo
 
 | Context | Controls |
 |---|---|
-| Navigation | `↑` returns to MENU, `↓` opens the selected view, `←`/`→` changes menu item, `1`–`9` jumps directly, `q` quits |
+| Navigation | `↑` returns to MENU, `↓` opens the selected view, `←`/`→` changes menu item, `1`–`9` and `0` jump directly, `q` quits |
 | Tables | `↑`/`↓` move through rows; `↑` from the first row returns to MENU |
 | Search | Type a query, `Enter` to move to the table |
-| Patients | MENU item 9; `n` add, `Enter` edit, `d` delete; `Ctrl+N` opens the new-patient form |
+| Patients | MENU item 9; `n` add, `Enter` edit, `d` delete; `Alt+N` opens the new-patient form |
+| Employees | MENU item 0 (administrator only); `n` create, `Enter` edit/verify, `a` activate/deactivate |
+| Policies | `Alt+P` opens the operational policy form for administrators and Records Officers |
 | Shelves | `n` add, `Enter` edit thresholds, `d` delete |
 | Find folder | `c` check out, `r` return, `t` transfer, `a` archive/restore, `m` mark missing |
 | Archive | `a` archive, `r` restore |

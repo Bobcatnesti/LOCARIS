@@ -21,9 +21,11 @@ public final class ShelfService {
     }
 
     private final RecordStore storage;
+    private final AuthorizationService authorization;
 
     public ShelfService(RecordStore storage) {
         this.storage = storage;
+        this.authorization = new AuthorizationService(storage);
     }
 
     public List<Shelf> list() throws java.io.IOException {
@@ -49,7 +51,8 @@ public final class ShelfService {
         return list().stream().filter(s -> s.code().equalsIgnoreCase(code.trim())).findFirst();
     }
 
-    public Shelf create(String code, int crampedAt, int fullAt) throws java.io.IOException {
+    public Shelf create(String code, int crampedAt, int fullAt, String actor) throws java.io.IOException {
+        authorization.requireFolderManager(actor);
         String normalizedCode = Validation.required(code, "Shelf code").toUpperCase();
         validateThresholds(crampedAt, fullAt);
         if (findByCode(normalizedCode).isPresent()) {
@@ -62,7 +65,8 @@ public final class ShelfService {
         return shelf;
     }
 
-    public Shelf update(Shelf shelf) throws java.io.IOException {
+    public Shelf update(Shelf shelf, String actor) throws java.io.IOException {
+        authorization.requireFolderManager(actor);
         validateThresholds(shelf.crampedAt(), shelf.fullAt());
         List<Shelf> shelves = new ArrayList<>(list());
         int index = indexOf(shelves, shelf.id());
@@ -74,7 +78,8 @@ public final class ShelfService {
         return shelf;
     }
 
-    public void delete(String shelfId) throws java.io.IOException {
+    public void delete(String shelfId, String actor) throws java.io.IOException {
+        authorization.requireFolderManager(actor);
         List<Shelf> shelves = new ArrayList<>(list());
         Shelf shelf = shelves.stream().filter(s -> s.id().equals(shelfId)).findFirst().orElse(null);
         if (shelf == null) {

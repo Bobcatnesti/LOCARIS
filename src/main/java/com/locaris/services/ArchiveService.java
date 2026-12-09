@@ -19,11 +19,13 @@ public final class ArchiveService {
     private final RecordStore storage;
     private final PatientService patients;
     private final ShelfService shelves;
+    private final AuthorizationService authorization;
 
     public ArchiveService(RecordStore storage, PatientService patients, ShelfService shelves) {
         this.storage = storage;
         this.patients = patients;
         this.shelves = shelves;
+        this.authorization = new AuthorizationService(storage);
     }
 
     public List<FolderRecord> list() throws java.io.IOException {
@@ -40,7 +42,9 @@ public final class ArchiveService {
         return patients.findById(folder.patientId());
     }
 
-    public FolderRecord create(String patientId, String folderNumber, String shelfCode) throws java.io.IOException {
+    public FolderRecord create(String patientId, String folderNumber, String shelfCode, String actor)
+            throws java.io.IOException {
+        authorization.requireFolderManager(actor);
         Patient patient = patients.findById(Validation.required(patientId, "Patient")).orElseThrow(
                 () -> new IllegalArgumentException("Patient does not exist."));
         String number = Validation.required(folderNumber, "Folder number").toUpperCase();
@@ -52,14 +56,21 @@ public final class ArchiveService {
             throw new IllegalArgumentException("Shelf " + shelf + " does not exist.");
         }
         FolderRecord folder = new FolderRecord(UuidGenerator.generateV7().toString(), patient.id(), number, shelf,
-                false, "", FolderStatus.ON_SHELF, "", "", "", null, LocalDate.now(), Instant.now());
+                false, "", FolderStatus.ON_SHELF, "", "", "", null, LocalDate.now(), Instant.now(),
+                null, "", "", null, null);
         List<FolderRecord> folders = new ArrayList<>(list());
         folders.add(folder);
         storage.writeList(Storage.FOLDERS, folders);
         return folder;
     }
 
-    public FolderRecord update(FolderRecord folder) throws java.io.IOException {
+    public FolderRecord update(FolderRecord folder, String actor) throws java.io.IOException {
+        authorization.requireFolderManager(actor);
+        return save(folder);
+    }
+
+    /** Package-internal write used by circulation after its own authorization check. */
+    FolderRecord save(FolderRecord folder) throws java.io.IOException {
         Validation.required(folder.folderNumber(), "Folder number");
         List<FolderRecord> folders = new ArrayList<>(list());
         int index = indexOf(folders, folder.id());
@@ -76,7 +87,8 @@ public final class ArchiveService {
         return folder;
     }
 
-    public void delete(String folderId) throws java.io.IOException {
+    public void delete(String folderId, String actor) throws java.io.IOException {
+        authorization.requireFolderManager(actor);
         List<FolderRecord> folders = new ArrayList<>(list());
         FolderRecord folder = folders.stream().filter(f -> f.id().equals(folderId)).findFirst().orElse(null);
         if (folder == null) return;
@@ -87,21 +99,23 @@ public final class ArchiveService {
         storage.writeList(Storage.FOLDERS, folders);
     }
 
-    public FolderRecord archive(FolderRecord folder) throws java.io.IOException {
+    public FolderRecord archive(FolderRecord folder, String actor) throws java.io.IOException {
+        authorization.requireArchiveManager(actor);
         if (folder.status() != FolderStatus.ON_SHELF) {
             throw new IllegalArgumentException("Return the folder before archiving it.");
         }
         if (folder.archived()) return folder;
-        return update(folder.withState(true, "ARC-01", folder.status(), folder.borrower(), folder.department(),
+        return save(folder.withState(true, "ARC-01", folder.status(), folder.borrower(), folder.department(),
                 folder.runner(), folder.dueDate(), LocalDate.now()));
     }
 
-    public FolderRecord restore(FolderRecord folder) throws java.io.IOException {
+    public FolderRecord restore(FolderRecord folder, String actor) throws java.io.IOException {
+        authorization.requireArchiveManager(actor);
         if (!folder.archived()) return folder;
         if (shelves.findByCode(folder.shelfCode()).isEmpty()) {
             throw new IllegalArgumentException("Original shelf " + folder.shelfCode() + " no longer exists.");
         }
-        return update(folder.withState(false, "", folder.status(), folder.borrower(), folder.department(),
+        return save(folder.withState(false, "", folder.status(), folder.borrower(), folder.department(),
                 folder.runner(), folder.dueDate(), LocalDate.now()));
     }
 

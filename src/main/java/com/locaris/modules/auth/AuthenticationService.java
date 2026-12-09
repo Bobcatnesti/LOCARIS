@@ -1,5 +1,6 @@
 package com.locaris.modules.auth;
 
+import com.locaris.identity.Roles;
 import com.locaris.identity.UuidGenerator;
 import com.locaris.models.Employee;
 import com.locaris.modules.Storage;
@@ -35,19 +36,25 @@ public class AuthenticationService {
                 .findFirst();
     }
 
+    /**
+     * Self-registration path kept for front-desk clerks and legacy callers.
+     * New clinical accounts created here stay unverified until an
+     * administrator records their hospital ID.
+     */
     public Employee register(String username, String displayName, String role, String password,
                              String recoveryCode) throws IOException {
         String normalized = Validation.required(username, "Username").toLowerCase(Locale.ROOT);
         Validation.required(displayName, "Display name");
-        Validation.required(role, "Role");
+        String normalizedRole = Roles.normalize(role);
+        Validation.required(normalizedRole, "Role");
         String recovery = Validation.required(recoveryCode, "Recovery code");
         if (storage.readList(Storage.EMPLOYEES, Employee.class).stream()
                 .anyMatch(employee -> employee.username().equalsIgnoreCase(normalized))) {
             throw new IllegalArgumentException("Username " + normalized + " is already registered.");
         }
         Employee employee = new Employee(UuidGenerator.generateV7().toString(), normalized,
-                displayName.trim(), role.trim(), passwords.hash(password), passwords.hash(recovery),
-                Instant.now(), true);
+                displayName.trim(), normalizedRole, "", "", "", false, "", null,
+                passwords.hash(password), passwords.hash(recovery), Instant.now(), true);
         List<Employee> employees = new ArrayList<>(storage.readList(Storage.EMPLOYEES, Employee.class));
         employees.add(employee);
         storage.writeList(Storage.EMPLOYEES, employees);
@@ -63,8 +70,7 @@ public class AuthenticationService {
                 if (!passwords.verify(recoveryCode, employee.recoveryHash())) {
                     throw new IllegalArgumentException("Recovery code is incorrect.");
                 }
-                employees.set(i, new Employee(employee.id(), employee.username(), employee.displayName(), employee.role(),
-                        passwords.hash(newPassword), employee.recoveryHash(), employee.createdAt(), employee.active()));
+                employees.set(i, employee.withPasswordHash(passwords.hash(newPassword)));
                 storage.writeList(Storage.EMPLOYEES, employees);
                 return;
             }

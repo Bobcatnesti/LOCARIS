@@ -5,6 +5,7 @@ import com.locaris.models.Patient;
 import com.locaris.models.Shelf;
 import com.locaris.modules.Storage;
 import com.locaris.modules.auth.AuthenticationService;
+import com.locaris.services.EmployeeService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -26,13 +27,14 @@ class SingleModePersistenceTest {
     void createsAndReadsLocalRecordsAfterReopeningStorage() throws Exception {
         Storage storage = new Storage(dataDir);
         storage.initialize();
+        new EmployeeService(storage).ensureBootstrapAdmin("admin", "Records Administrator", "admin123", "LOCARIS1");
         PatientService patients = new PatientService(storage);
         ShelfService shelves = new ShelfService(storage);
         ArchiveService archive = new ArchiveService(storage, patients, shelves);
 
-        Shelf shelf = shelves.create("A-01", 50, 60);
-        Patient patient = patients.create("P-00001", "Ada Lovelace", LocalDate.of(1815, 12, 10), "", "");
-        archive.create(patient.id(), "F-00001", shelf.code());
+        Shelf shelf = shelves.create("A-01", 50, 60, "admin");
+        Patient patient = patients.create("P-00001", "Ada Lovelace", LocalDate.of(1815, 12, 10), "", "", "admin");
+        archive.create(patient.id(), "F-00001", shelf.code(), "admin");
 
         Storage reopened = new Storage(dataDir);
         reopened.initialize();
@@ -45,13 +47,14 @@ class SingleModePersistenceTest {
     void checkoutReturnAndOverdueStateAreRecorded() throws Exception {
         Storage storage = new Storage(dataDir);
         storage.initialize();
+        new EmployeeService(storage).ensureBootstrapAdmin("admin", "Records Administrator", "admin123", "LOCARIS1");
         PatientService patients = new PatientService(storage);
         ShelfService shelves = new ShelfService(storage);
         ArchiveService archive = new ArchiveService(storage, patients, shelves);
         CirculationService circulation = new CirculationService(storage, archive);
-        shelves.create("B-01", 50, 60);
-        Patient patient = patients.create("P-00002", "Grace Hopper", null, "", "");
-        archive.create(patient.id(), "F-00002", "B-01");
+        shelves.create("B-01", 50, 60, "admin");
+        Patient patient = patients.create("P-00002", "Grace Hopper", null, "", "", "admin");
+        archive.create(patient.id(), "F-00002", "B-01", "admin");
 
         var checkedOut = circulation.checkout("F-00002", "Dr. Reed", "Ward A", "Runner 1",
                 LocalDate.now().minusDays(1), "admin");
@@ -104,7 +107,7 @@ class SingleModePersistenceTest {
         storage.backup();
 
         try (var files = Files.list(dataDir.resolve("backups"))) {
-            assertEquals(8, files.count());
+            assertEquals(9, files.count());
         }
     }
 }

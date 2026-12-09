@@ -28,6 +28,7 @@ public class Storage implements RecordStore {
     public static final String FOLDERS = "folders.json";
     public static final String SHELVES = "shelves.json";
     public static final String TRANSACTIONS = "transactions.json";
+    public static final String NOTIFICATIONS = "notifications.json";
     public static final String AUDIT = "audit.jsonl";
 
     private final Path dataDirectory;
@@ -52,7 +53,14 @@ public class Storage implements RecordStore {
         Files.createDirectories(dataDirectory.resolve("backups"));
         Files.createDirectories(dataDirectory.resolve("config"));
 
-        for (String file : List.of(EMPLOYEES, PATIENTS, FOLDERS, SHELVES, TRANSACTIONS)) {
+        // Preserve the previous on-disk shape before any new fields, indexes, or
+        // migrations touch it. Fresh directories skip this step.
+        if (List.of(EMPLOYEES, PATIENTS, FOLDERS, SHELVES, TRANSACTIONS, NOTIFICATIONS).stream()
+                .anyMatch(file -> Files.exists(recordPath(file)))) {
+            backup();
+        }
+
+        for (String file : List.of(EMPLOYEES, PATIENTS, FOLDERS, SHELVES, TRANSACTIONS, NOTIFICATIONS)) {
             ensureJsonArray(recordPath(file));
         }
         ensureJsonObject(dataDirectory.resolve("config/system.json"));
@@ -210,7 +218,7 @@ public class Storage implements RecordStore {
         Files.createDirectories(backupDir);
         String stamp = java.time.LocalDateTime.now().toString().replace(':', '-');
         List<Path> sources = new ArrayList<>();
-        for (String file : List.of(EMPLOYEES, PATIENTS, FOLDERS, SHELVES, TRANSACTIONS)) {
+        for (String file : List.of(EMPLOYEES, PATIENTS, FOLDERS, SHELVES, TRANSACTIONS, NOTIFICATIONS)) {
             sources.add(recordPath(file));
         }
         sources.add(eventPath(AUDIT));

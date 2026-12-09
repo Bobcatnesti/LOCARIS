@@ -1,0 +1,130 @@
+package com.locaris.services;
+
+import com.locaris.identity.UuidGenerator;
+import com.locaris.models.Employee;
+import com.locaris.models.Notification;
+import com.locaris.modules.Storage;
+import com.locaris.storage.RecordStore;
+
+import java.io.IOException;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Optional;
+
+/**
+ * In-app notifications. Reminders never leave the workstation: they are stored
+ * in {@code records/notifications.json} and shown in the signed-in user's
+ * inbox. One reminder per folder and type per day is enforced here.
+ */
+public final class NotificationService {
+    public static final String REMINDER = "REMINDER";
+    public static final String OVERDUE = "OVERDUE";
+    public static final String AWAITING_CONFIRMATION = "AWAITING_CONFIRMATION";
+    public static final String MISSING = "MISSING";
+    public static final String CLAIM_RECORDED = "CLAIM_RECORDED";
+    public static final String CLAIM_EXPIRED = "CLAIM_EXPIRED";
+    public static final String FOUND = "FOUND";
+
+    private final RecordStore storage;
+    private final Clock clock;
+
+    public NotificationService(RecordStore storage) {
+        this(storage, Clock.systemDefaultZone());
+    }
+
+    public NotificationService(RecordStore storage, Clock clock) {
+        this.storage = storage;
+        this.clock = clock == null ? Clock.systemDefaultZone() : clock;
+    }
+
+    public List<Notification> list() throws IOException {
+        return storage.readList(Storage.NOTIFICATIONS, Notification.class).stream()
+                .sorted(Comparator.comparing(Notification::createdAt).reversed())
+                .toList();
+    }
+
+    public List<Notification> inbox(Employee recipient) throws IOException {
+        if (recipient == null) return List.of();
+        return list().stream()
+                .filter(notification -> notification.recipientEmployeeId().equals(recipient.id()))
+                .toList();
+    }
+
+    public List<Notification> unread(Employee recipient) throws IOException {
+        return inbox(recipient).stream().filter(Notification::unread).toList();
+    }
+
+    public int unreadCount(Employee recipient) throws IOException {
+        return unread(recipient).size();
+    }
+
+    public Notification send(String recipientEmployeeId, String type, String folderNumber, String message)
+            throws IOException {
+        Notification notification = new Notification(UuidGenerator.generateV7().toString(),
+                recipientEmployeeId, type, folderNumber, message, clock.instant(), null);
+        List<Notification> notifications = new ArrayList<>(list());
+        notifications.add(notification);
+        storage.writeList(Storage.NOTIFICATIONS, notifications);
+        return notification;
+    }
+
+    /** True when any notification of this type for this folder was sent today. */
+    public boolean sentToday(String folderNumber, String type) throws IOException {
+        LocalDate today = LocalDate.now(clock);
+        return list().stream()
+                .filter(notification -> notification.type().equals(type))
+                .filter(notification -> notification.folderNumber().equalsIgnoreCase(folderNumber))
+                .anyMatch(notification -> LocalDate.ofInstant(notification.createdAt(), clock.getZone())
+                        .equals(today));
+    }
+
+    public boolean sentToday(String folderNumber, String type, String recipientEmployeeId) throws IOException {
+        LocalDate today = LocalDate.now(clock);
+        return list().stream()
+                .filter(notification -> notification.type().equals(type))
+                .filter(notification -> notification.folderNumber().equalsIgnoreCase(folderNumber))
+                .filter(notification -> notification.recipientEmployeeId().equals(recipientEmployeeId))
+                .anyMatch(notification -> LocalDate.ofInstant(notification.createdAt(), clock.getZone())
+                        .equals(today));
+    }
+
+    public Notification markRead(Employee recipient, String notificationId) throws IOException {
+        List<Notification> notifications = new ArrayList<>(list());
+        for (int i = 0; i < notifications.size(); i++) {
+            Notification notification = notifications.get(i);
+            if (!notification.id().equals(notificationId)) continue;
+            if (!notification.recipientEmployeeId().equals(recipient.id())) {
+                throw new SecurityException("This notification belongs to another account.");
+            }
+            if (!notification.unread()) return notification;
+            Notification read = notification.markedRead(clock.instant());
+            notifications.set(i, read);
+            storage.writeList(Storage.NOTIFICATIONS, notifications);
+            return read;
+        }
+        throw new IllegalArgumentException("Notification was not found.");
+    }
+
+    public int markAllRead(Employee recipient) throws IOException {
+        List<Notification> notifications = new ArrayList<>(list());
+        Instant now = clock.instant();
+        int changed = 0;
+        for (int i = 0; i < notifications.size(); i++) {
+            Notification notification = notifications.get(i);
+            if (notification.recipientEmployeeId().equals(recipient.id()) && notification.unread()) {
+                notifications.set(i, notification.markedRead(now));
+                changed++;
+            }
+        }
+        if (changed > 0) storage.writeList(Storage.NOTIFICATIONS, notifications);
+        return changed;
+    }
+
+    public Optional<Notification> findById(String notificationId) throws IOException {
+        return list().stream().filter(notification -> notification.id().equals(notificationId)).findFirst();
+    }
+}

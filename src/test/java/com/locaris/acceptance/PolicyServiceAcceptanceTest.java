@@ -1,0 +1,105 @@
+package com.locaris.acceptance;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.locaris.identity.Roles;
+import com.locaris.models.Employee;
+import com.locaris.services.PolicyService;
+import com.locaris.services.PolicyService.Policies;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class PolicyServiceAcceptanceTest {
+    @TempDir
+    Path dataDir;
+
+    @Test
+    void emptyPolicyFileIsRecreatedWithDocumentedDefaults() throws Exception {
+        try (TestWorld world = new TestWorld(dataDir)) {
+            PolicyService policies = new PolicyService(world.storage, world.clock);
+
+            Policies loaded = policies.load();
+
+            assertEquals(new Policies(3, 7, 7, 6, 24, 24, 50, 60), loaded);
+            JsonNode written = world.storage.read(world.storage.getPath("config", PolicyService.FILE));
+            assertEquals(3, written.get("awaitingConfirmationDays").asInt());
+            assertEquals(60, written.get("defaultFullAt").asInt());
+        }
+    }
+
+    @Test
+    void invalidOrPartialPolicyFileIsRepairedInsteadOfBlockingStartup() throws Exception {
+        try (TestWorld world = new TestWorld(dataDir)) {
+            Path file = world.storage.getPath("config", PolicyService.FILE);
+            Files.writeString(file, "{\"awaitingConfirmationDays\":\"many\",\"missingAfterDays\":2}");
+            PolicyService policies = new PolicyService(world.storage, world.clock);
+
+            Policies loaded = policies.load();
+
+            assertEquals(policies.defaults(), loaded);
+            assertEquals(7, world.storage.read(file).get("missingAfterDays").asInt());
+
+            Files.writeString(file, "not json at all");
+            assertEquals(policies.defaults(), policies.load());
+        }
+    }
+
+    @Test
+    void adminAndRecordsOfficerCanUpdateAndEveryChangeIsAudited() throws Exception {
+        try (TestWorld world = new TestWorld(dataDir)) {
+            Employee admin = world.bootstrapAdmin();
+            Employee officer = world.employees.create(admin, "officer.one", "Officer One",
+                    Roles.RECORDS_OFFICER, "H-7001", "Records", "", "officer123", "recover123");
+            PolicyService policies = new PolicyService(world.storage, world.clock);
+
+            Policies updated = policies.update(officer, new Policies(3, 8, 7, 9, 48, 24, 50, 60));
+
+            assertEquals(9, policies.load().archiveInactiveMonths());
+            assertEquals(48, updated.reservationHoldHours());
+            List<JsonNode> events = world.storage.readEvents().stream()
+                    .filter(event -> "POLICY_UPDATED".equals(event.path("action").asText()))
+                    .toList();
+            assertEquals(3, events.size(), "Only the changed values should be audited.");
+            assertTrue(events.stream().anyMatch(event -> "missingAfterDays".equals(event.path("policy").asText())
+                    && "7".equals(event.path("oldValue").asText())
+                    && "8".equals(event.path("newValue").asText())
+                    && "officer.one".equals(event.path("actor").asText())
+                    && "2026-01-05T09:00:00Z".equals(event.path("at").asText())));
+            assertTrue(events.stream().anyMatch(event -> "archiveInactiveMonths".equals(event.path("policy").asText())
+                    && "6".equals(event.path("oldValue").asText())
+                    && "9".equals(event.path("newValue").asText())
+                    && "officer.one".equals(event.path("actor").asText())
+                    && "2026-01-05T09:00:00Z".equals(event.path("at").asText())));
+            assertTrue(events.stream().anyMatch(event -> "reservationHoldHours".equals(event.path("policy").asText())
+                    && "24".equals(event.path("oldValue").asText())
+                    && "48".equals(event.path("newValue").asText())));
+        }
+    }
+
+    @Test
+    void clerkCannotChangePoliciesAndInvalidValuesAreRejected() throws Exception {
+        try (TestWorld world = new TestWorld(dataDir)) {
+            Employee admin = world.bootstrapAdmin();
+            Employee clerk = world.employees.create(admin, "clerk.one", "Clerk One", Roles.CLERK,
+                    "H-7002", "Front desk", "", "clerk1234", "recover123");
+            PolicyService policies = new PolicyService(world.storage, world.clock);
+
+            assertThrows(SecurityException.class,
+                    () -> policies.update(clerk, new Policies(3, 7, 7, 6, 24, 24, 50, 60)));
+            assertThrows(IllegalArgumentException.class,
+                    () -> policies.update(admin, new Policies(7, 7, 7, 6, 24, 24, 50, 60)));
+            assertEquals(policies.defaults(), policies.load());
+
+            Policies current = policies.load();
+            assertFalse(current.equals(new Policies(3, 8, 7, 6, 24, 24, 50, 60)));
+        }
+    }
+}

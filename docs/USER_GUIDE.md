@@ -51,9 +51,9 @@ Left / Right inside a text box move the text cursor. Tab can still cycle through
 
 ## 3. Recommended first setup
 
-1. Open **6 Shelf capacity** and press `n` to add a shelf. Enter a shelf code such as `A-01`, then the cramped and full thresholds (defaults: 50 and 60).
+1. Open **6 Shelf capacity** and press `n` to add a shelf. Enter a shelf code such as `A-01`, then the crowded and full thresholds (defaults: 50 and 60). Administrators and Records Officers can change those defaults with **Alt+P**.
 2. Repeat for any additional shelves.
-3. Open **9 Patients**, or press **Ctrl+N** from any signed-in screen, to add a patient and their folder together.
+3. Open **9 Patients**, or press **Alt+N** from any signed-in screen, to add a patient and their folder together.
 4. Use **1 Find folder** to locate folders by folder number, patient name, shelf, holder, runner, ward, or status.
 
 For a quick UI walkthrough, run the fictional-data seeder from the project directory:

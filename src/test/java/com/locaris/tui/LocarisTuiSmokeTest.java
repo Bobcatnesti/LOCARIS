@@ -6,7 +6,11 @@ import com.locaris.modules.auth.AuthenticationService;
 import com.locaris.services.ArchiveService;
 import com.locaris.services.CirculationService;
 import com.locaris.services.DashboardService;
+import com.locaris.services.EmployeeService;
+import com.locaris.services.MissingService;
+import com.locaris.services.NotificationService;
 import com.locaris.services.PatientService;
+import com.locaris.services.PolicyService;
 import com.locaris.services.ShelfService;
 import com.williamcallahan.tui4j.compat.bubbletea.WindowSizeMessage;
 import com.williamcallahan.tui4j.compat.bubbletea.KeyPressMessage;
@@ -17,6 +21,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Path;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class LocarisTuiSmokeTest {
@@ -33,8 +38,13 @@ class LocarisTuiSmokeTest {
         ArchiveService archive = new ArchiveService(storage, patients, shelves);
         CirculationService circulation = new CirculationService(storage, archive);
         DashboardService dashboard = new DashboardService(storage, shelves);
+        EmployeeService employees = new EmployeeService(storage);
         Config config = new Config();
-        LocarisTui tui = new LocarisTui(config, storage, auth, patients, shelves, archive, circulation, dashboard);
+        PolicyService policies = new PolicyService(storage);
+        NotificationService notifications = new NotificationService(storage);
+        MissingService missing = new MissingService(storage, archive, notifications, policies, java.time.Clock.systemDefaultZone());
+        LocarisTui tui = new LocarisTui(config, storage, auth, patients, shelves, archive, circulation, dashboard, employees, policies,
+                notifications, missing);
 
         tui.update(new WindowSizeMessage(100, 30));
         String rendered = tui.view();
@@ -55,13 +65,17 @@ class LocarisTuiSmokeTest {
         auth.register("admin", "Records Administrator", "Administrator", "admin123", "LOCARIS1");
         PatientService patients = new PatientService(storage);
         ShelfService shelves = new ShelfService(storage);
-        shelves.create("A-01", 50, 60);
-        shelves.create("A-02", 50, 60);
-        patients.create("P-DELETE", "Demo Delete", null, "", "");
+        shelves.create("A-01", 50, 60, "admin");
+        shelves.create("A-02", 50, 60, "admin");
+        patients.create("P-DELETE", "Demo Delete", null, "", "", "admin");
         ArchiveService archive = new ArchiveService(storage, patients, shelves);
         CirculationService circulation = new CirculationService(storage, archive);
         DashboardService dashboard = new DashboardService(storage, shelves);
-        LocarisTui tui = new LocarisTui(new Config(), storage, auth, patients, shelves, archive, circulation, dashboard);
+        PolicyService policies = new PolicyService(storage);
+        NotificationService notifications = new NotificationService(storage);
+        MissingService missing = new MissingService(storage, archive, notifications, policies, java.time.Clock.systemDefaultZone());
+        LocarisTui tui = new LocarisTui(new Config(), storage, auth, patients, shelves, archive, circulation, dashboard, new EmployeeService(storage), policies,
+                notifications, missing);
 
         tui.update(new WindowSizeMessage(100, 30));
         type(tui, "admin");
@@ -105,7 +119,7 @@ class LocarisTuiSmokeTest {
         tui.update(new KeyPressMessage(new Key(KeyType.keyCR)));
         assertTrue(tui.view().contains("A-02"), "Down should select the next shelf row before Enter opens it.");
 
-        tui.update(new KeyPressMessage(new Key(KeyType.keySO)));
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'n'}, true)));
         assertTrue(tui.view().contains("ADD PATIENT AND FOLDER"), "The active patient form should have its own panel title.");
 
         type(tui, "P-ROLLBACK");
@@ -130,6 +144,87 @@ class LocarisTuiSmokeTest {
         tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'d'})));
         tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'y'})));
         assertTrue(patients.findByNumber("P-DELETE").isEmpty(), "Confirmed deletion should remove the patient.");
+    }
+
+    @Test
+    void adminCreatesAndVerifiesDoctorFromEmployeesScreen() throws Exception {
+        Storage storage = new Storage(dataDir);
+        storage.initialize();
+        AuthenticationService auth = new AuthenticationService(storage);
+        PatientService patients = new PatientService(storage);
+        ShelfService shelves = new ShelfService(storage);
+        ArchiveService archive = new ArchiveService(storage, patients, shelves);
+        CirculationService circulation = new CirculationService(storage, archive);
+        DashboardService dashboard = new DashboardService(storage, shelves);
+        EmployeeService employees = new EmployeeService(storage);
+        employees.ensureBootstrapAdmin("admin", "Records Administrator", "admin123", "LOCARIS1");
+        PolicyService policies = new PolicyService(storage);
+        NotificationService notifications = new NotificationService(storage);
+        MissingService missing = new MissingService(storage, archive, notifications, policies, java.time.Clock.systemDefaultZone());
+        LocarisTui tui = new LocarisTui(new Config(), storage, auth, patients, shelves, archive,
+                circulation, dashboard, employees, policies, notifications, missing);
+
+        tui.update(new WindowSizeMessage(120, 34));
+        type(tui, "admin");
+        tui.update(new KeyPressMessage(new Key(KeyType.keyHT)));
+        type(tui, "admin123");
+        tui.update(new KeyPressMessage(new Key(KeyType.keyCR)));
+
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'0'})));
+        assertTrue(tui.view().contains("EMPLOYEES"));
+        assertTrue(tui.view().contains("admin"));
+
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'n'})));
+        assertTrue(tui.view().contains("ADD EMPLOYEE"));
+
+        String[] values = {"dr.cruz", "Dr. Cruz", "Doctor", "H-9001", "Ward A",
+                "Mon-Fri 08:00-17:00", "doctor123", "recover123"};
+        for (int i = 0; i < values.length; i++) {
+            type(tui, values[i]);
+            tui.update(new KeyPressMessage(new Key(KeyType.keyCR)));
+        }
+
+        assertTrue(employees.findByUsername("dr.cruz").isPresent(), "The admin-created doctor should be saved.");
+        assertTrue(employees.findByUsername("dr.cruz").orElseThrow().verified());
+        assertTrue(tui.view().contains("dr.cruz"), "The employee table should list the new account.");
+    }
+
+    @Test
+    void adminEditsOperationalPoliciesFromKeyboardShortcut() throws Exception {
+        Storage storage = new Storage(dataDir);
+        storage.initialize();
+        AuthenticationService auth = new AuthenticationService(storage);
+        PatientService patients = new PatientService(storage);
+        ShelfService shelves = new ShelfService(storage);
+        ArchiveService archive = new ArchiveService(storage, patients, shelves);
+        CirculationService circulation = new CirculationService(storage, archive);
+        DashboardService dashboard = new DashboardService(storage, shelves);
+        EmployeeService employees = new EmployeeService(storage);
+        employees.ensureBootstrapAdmin("admin", "Records Administrator", "admin123", "LOCARIS1");
+        PolicyService policies = new PolicyService(storage);
+        NotificationService notifications = new NotificationService(storage);
+        MissingService missing = new MissingService(storage, archive, notifications, policies, java.time.Clock.systemDefaultZone());
+        LocarisTui tui = new LocarisTui(new Config(), storage, auth, patients, shelves, archive,
+                circulation, dashboard, employees, policies, notifications, missing);
+
+        tui.update(new WindowSizeMessage(120, 34));
+        type(tui, "admin");
+        tui.update(new KeyPressMessage(new Key(KeyType.keyHT)));
+        type(tui, "admin123");
+        tui.update(new KeyPressMessage(new Key(KeyType.keyCR)));
+
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'p'}, true)));
+        assertTrue(tui.view().contains("OPERATIONAL POLICIES"));
+
+        tui.update(new KeyPressMessage(new Key(KeyType.keyBS)));
+        type(tui, "4");
+        for (int i = 0; i < 8; i++) {
+            tui.update(new KeyPressMessage(new Key(KeyType.keyCR)));
+        }
+
+        assertEquals(4, policies.load().awaitingConfirmationDays());
+        String renderedPolicy = tui.view();
+        assertTrue(renderedPolicy.contains("Operational policies updated."), renderedPolicy);
     }
 
     private static void type(LocarisTui tui, String value) {

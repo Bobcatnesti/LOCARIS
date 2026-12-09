@@ -276,7 +276,7 @@ The TUI receives service instances in its constructor. This makes the presentati
 
 ### Menu and primary keys
 
-The menu indices are Find folder (1), Check out (2), Return (3), Ward transfer (4), Overdue (5), Shelf capacity (6), Archive (7), Movement log (8), Patients (9). From the menu, left/right changes selection, number keys jump directly, and down enters content. Up returns to the menu; up/down also navigate between form inputs and table rows depending on the current state. Forms accept Enter to advance/submit and Tab remains available. `Ctrl+N` opens a new patient/folder form, `Ctrl+S` opens a shelf form, and `q` quits after authentication.
+The menu indices are Find folder (1), Check out (2), Return (3), Ward transfer (4), Overdue (5), Shelf capacity (6), Archive (7), Movement log (8), Patients (9), Employees (0). From the menu, left/right changes selection, number keys jump directly, and down enters content. Up returns to the menu; up/down also navigate between form inputs and table rows depending on the current state. Forms accept Enter to advance/submit and Tab remains available. `Alt+N` opens a new patient/folder form, `Alt+S` opens a shelf form, `Alt+P` opens the operational policy form, and `q` quits after authentication.
 
 The exact behavior is implemented in `LocarisTui.updateApplication`, `updateForm`, `handleScreenKey`, and the state/render helper methods. When changing navigation, update the state transitions and corresponding help text together, then update `LocarisTuiSmokeTest` so regression coverage describes the intended interaction.
 

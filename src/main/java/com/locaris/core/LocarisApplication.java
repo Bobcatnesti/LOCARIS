@@ -8,12 +8,20 @@ import com.locaris.modules.auth.EmployeeInitializer;
 import com.locaris.services.ArchiveService;
 import com.locaris.services.CirculationService;
 import com.locaris.services.DashboardService;
+import com.locaris.services.EmployeeService;
+import com.locaris.services.MissingService;
+import com.locaris.services.NotificationService;
 import com.locaris.services.PatientService;
+import com.locaris.services.PolicyService;
 import com.locaris.services.ShelfService;
 import com.locaris.tui.LocarisTui;
 import com.williamcallahan.tui4j.compat.bubbletea.Program;
 
 import java.io.IOException;
+import java.time.Clock;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 /** Composes Single Mode dependencies and owns the application lifecycle. */
 public final class LocarisApplication implements AutoCloseable {
@@ -25,10 +33,17 @@ public final class LocarisApplication implements AutoCloseable {
     private final ArchiveService archive;
     private final CirculationService circulation;
     private final DashboardService dashboard;
+    private final EmployeeService employees;
+    private final PolicyService policies;
+    private final NotificationService notifications;
+    private final MissingService missing;
+    private final ScheduledExecutorService lifecycle;
 
     private LocarisApplication(Config config, Storage storage, AuthenticationService authentication,
                                PatientService patients, ShelfService shelves, ArchiveService archive,
-                               CirculationService circulation, DashboardService dashboard) {
+                               CirculationService circulation, DashboardService dashboard,
+                               EmployeeService employees, PolicyService policies,
+                               NotificationService notifications, MissingService missing) {
         this.config = config;
         this.storage = storage;
         this.authentication = authentication;
@@ -37,6 +52,16 @@ public final class LocarisApplication implements AutoCloseable {
         this.archive = archive;
         this.circulation = circulation;
         this.dashboard = dashboard;
+        this.employees = employees;
+        this.policies = policies;
+        this.notifications = notifications;
+        this.missing = missing;
+        this.lifecycle = Executors.newSingleThreadScheduledExecutor(runnable -> {
+            Thread thread = new Thread(runnable, "locaris-lifecycle");
+            thread.setDaemon(true);
+            return thread;
+        });
+        this.lifecycle.scheduleAtFixedRate(this::runLifecycle, 24, 24, TimeUnit.HOURS);
     }
 
     public static LocarisApplication initialize(Config config) throws IOException {
@@ -46,23 +71,41 @@ public final class LocarisApplication implements AutoCloseable {
         Storage storage = new Storage(config.dataDirectory());
         storage.initialize();
         AuthenticationService authentication = new AuthenticationService(storage);
-        EmployeeInitializer.ensureDefaultEmployee(authentication);
+        EmployeeService employees = new EmployeeService(storage);
+        EmployeeInitializer.ensureDefaultEmployee(employees);
         PatientService patients = new PatientService(storage);
         ShelfService shelves = new ShelfService(storage);
         ArchiveService archive = new ArchiveService(storage, patients, shelves);
         CirculationService circulation = new CirculationService(storage, archive);
         DashboardService dashboard = new DashboardService(storage, shelves);
+        PolicyService policies = new PolicyService(storage);
+        policies.load();
+        NotificationService notifications = new NotificationService(storage);
+        MissingService missing = new MissingService(storage, archive, notifications, policies,
+                Clock.systemDefaultZone());
+        missing.applyLifecycle();
         Logs.log("Single Mode storage initialized at " + storage.getDataDirectory());
-        return new LocarisApplication(config, storage, authentication, patients, shelves, archive, circulation, dashboard);
+        return new LocarisApplication(config, storage, authentication, patients, shelves, archive, circulation,
+                dashboard, employees, policies, notifications, missing);
     }
 
     public void run() {
-        LocarisTui tui = new LocarisTui(config, storage, authentication, patients, shelves, archive, circulation, dashboard);
+        LocarisTui tui = new LocarisTui(config, storage, authentication, patients, shelves, archive, circulation,
+                dashboard, employees, policies, notifications, missing);
         new Program(tui).withAltScreen().run();
+    }
+
+    private void runLifecycle() {
+        try {
+            missing.applyLifecycle();
+        } catch (Exception failure) {
+            Logs.error("Scheduled missing/reminder lifecycle failed", failure);
+        }
     }
 
     @Override
     public void close() {
+        lifecycle.shutdownNow();
         try {
             storage.backup();
         } catch (IOException e) {
