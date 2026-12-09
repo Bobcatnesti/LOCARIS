@@ -1,4 +1,6 @@
-on: [push]
+on:
+  push:
+    branches: [main]
 jobs:
   build:
     runs-on: docker
@@ -6,7 +8,9 @@ jobs:
       - uses: actions/checkout@v4
       - run: apt-get update && apt-get install -y openjdk-21-jdk-headless maven
       - run: mvn -B package
-      - uses: forgejo/upload-artifact@v4
+      - run: mkdir -p dist/release && cp target/locaris-*.jar dist/release/
+      - uses: actions/forgejo-release@v2
         with:
-          name: jar
-          path: target/locaris-*.jar
+          direction: upload
+          tag: build-${{ forgejo.run_number }}
+          release-dir: dist/release
