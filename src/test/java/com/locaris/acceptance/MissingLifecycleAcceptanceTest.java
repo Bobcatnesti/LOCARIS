@@ -62,7 +62,7 @@ class MissingLifecycleAcceptanceTest {
 
     private FolderRecord borrowed(World world) throws Exception {
         var patient = new PatientService(world.base().storage).findByNumber("P-1").orElseThrow();
-        FolderRecord folder = world.archive().create(patient.id(), "F-1", "A-01", world.admin().username());
+        world.archive().create(patient.id(), "F-1", "A-01", world.admin().username());
         return world.circulation().checkout("F-1", world.doctor().displayName(), "Ward A", "",
                 DUE, world.admin().username());
     }

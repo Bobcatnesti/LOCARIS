@@ -91,7 +91,7 @@ class ServiceAuthorizationAcceptanceTest {
 
             shelves.create("A-01", 50, 60, admin.username());
             var patient = patients.create("P-00001", "Patient One", null, "", "", admin.username());
-            FolderRecord folder = archive.create(patient.id(), "F-00001", "A-01", admin.username());
+            archive.create(patient.id(), "F-00001", "A-01", admin.username());
 
             circulation.checkout("F-00001", "Dr. One", "Ward A", "", LocalDate.now().plusDays(3), admin.username());
             circulation.returnFolder("F-00001", "Dr. One", admin.username());

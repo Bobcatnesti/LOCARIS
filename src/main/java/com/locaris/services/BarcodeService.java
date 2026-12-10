@@ -4,7 +4,6 @@ import com.locaris.models.FolderRecord;
 import com.locaris.utils.Validation;
 
 import javax.imageio.ImageIO;
-import java.awt.BasicStroke;
 import java.awt.Color;
 import java.awt.Font;
 import java.awt.Graphics2D;
