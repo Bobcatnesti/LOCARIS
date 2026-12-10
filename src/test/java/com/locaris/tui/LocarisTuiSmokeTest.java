@@ -497,6 +497,19 @@ class LocarisTuiSmokeTest {
             assertTrue(usernameLine.get().contains("\u001B[7;"),
                     "Cursor should be visible again after the second blink tick: " + usernameLine.get());
         }
+        // Moving focus with Tab restarts the blink loop for the new field:
+        // the Tab update itself should carry the password field's blink command.
+        var tabResult = tui.update(new KeyPressMessage(new Key(KeyType.keyHT)));
+        assertNotNull(tabResult.command(),
+                "Focus change should restart the blink loop for the password field.");
+        var passwordCommand = deliverBlink(tui, tabResult.command().execute());
+        assertNotNull(passwordCommand, "Password field blink loop should sustain itself.");
+        if (color) {
+            String passwordLine = tui.view().lines()
+                    .filter(line -> line.contains("password")).findFirst().orElse("");
+            assertTrue(!passwordLine.contains("\u001B[7;"),
+                    "Password cursor should be hidden after its first blink tick: " + passwordLine);
+        }
         assertTrue(!stripAnsi(usernameLine.get()).contains("|"),
                 "No literal pipe character should be drawn: " + usernameLine.get());
     }

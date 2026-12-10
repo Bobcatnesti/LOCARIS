@@ -172,10 +172,29 @@ public final class LocarisTui implements Model {
         if ("ctrl+c".equals(key)) {
             return UpdateResult.from(this, QuitMessage::new);
         }
-        if (user == null) {
-            return updateAuth(keyMessage, key);
+        TextInput before = focusedInput();
+        UpdateResult<? extends Model> result = user == null
+                ? updateAuth(keyMessage, key)
+                : updateApplication(keyMessage, key);
+        return restartBlinkIfFocusChanged(before, result);
+    }
+
+    /**
+     * If this keypress moved focus to a different input and the handler did
+     * not already return a command (focus commands are discarded at most
+     * call sites), start that input's blink loop so its cursor blinks too.
+     */
+    private UpdateResult<? extends Model> restartBlinkIfFocusChanged(
+            TextInput before, UpdateResult<? extends Model> result) {
+        TextInput after = focusedInput();
+        if (after == null || after == before) {
+            return result;
         }
-        return updateApplication(keyMessage, key);
+        Command command = result.command();
+        if (command != null && !Command.isNone(command)) {
+            return result;
+        }
+        return new UpdateResult<>(result.model(), after.cursor().blinkCommand());
     }
 
     /** True for a lone unmodified 'R' rune, as leaked by a cursor-position reply. */
