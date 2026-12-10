@@ -101,7 +101,8 @@ class LocarisTuiSmokeTest {
         assertTrue(header.lines().noneMatch(line -> line.strip().equals("node")));
         assertTrue(rendered.contains("TOTAL PATIENTS"));
         assertTrue(rendered.contains("MENU"));
-        assertTrue(rendered.lines().count() == 30, "The application view should fill the terminal height.");
+        assertTrue(rendered.lines().count() == 30, "The application view should fill the terminal height, was "
+                + rendered.lines().count() + ".");
         int appWidth = rendered.lines().map(LocarisTuiSmokeTest::stripAnsi).mapToInt(String::length).max().orElse(0);
         assertTrue(appWidth == 100, "Application frame width was " + appWidth + ".");
         assertTrue(rendered.lines().anyMatch(line -> line.contains("1 Find folder") && line.contains("2 Check out")));
@@ -142,6 +143,7 @@ class LocarisTuiSmokeTest {
         type(tui, "F-ROLLBACK");
         tui.update(new KeyPressMessage(new Key(KeyType.KeyDown)));
         type(tui, "NO-SHELF");
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyDown)));
         tui.update(new KeyPressMessage(new Key(KeyType.keyCR)));
         assertTrue(patients.findByNumber("P-ROLLBACK").isEmpty(),
                 "A failed folder creation should roll back the new patient.");
@@ -334,6 +336,85 @@ class LocarisTuiSmokeTest {
 
         tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'n'})));
         assertTrue(tui.view().contains("New folder request"), tui.view());
+    }
+
+    @Test
+    void archiveCandidatesScreenApprovesSelectedFolder() throws Exception {
+        Storage storage = new Storage(dataDir);
+        storage.initialize();
+        AuthenticationService auth = new AuthenticationService(storage);
+        PatientService patients = new PatientService(storage);
+        ShelfService shelves = new ShelfService(storage);
+        EmployeeService employees = new EmployeeService(storage);
+        Employee admin = employees.ensureBootstrapAdmin("admin", "Records Administrator", "admin123", "LOCARIS1");
+        shelves.create("A-01", 50, 60, admin.username());
+        patients.create("P-1", "Demo Patient", null, "", "", "admin");
+        ArchiveService archive = new ArchiveService(storage, patients, shelves);
+        CirculationService circulation = new CirculationService(storage, archive);
+        DashboardService dashboard = new DashboardService(storage, shelves);
+        var patient = patients.findByNumber("P-1").orElseThrow();
+        FolderRecord folder = archive.create(patient.id(), "F-OLD", "A-01", admin.username());
+        archive.update(folder.withState(false, "", folder.status(), folder.borrower(), folder.department(),
+                folder.runner(), folder.dueDate(), LocalDate.now().minusMonths(7)), admin.username());
+        PolicyService policies = new PolicyService(storage);
+        NotificationService notifications = new NotificationService(storage);
+        MissingService missing = new MissingService(storage, archive, notifications, policies,
+                java.time.Clock.systemDefaultZone());
+        RequestService requests = new RequestService(storage, archive, policies, notifications,
+                java.time.Clock.systemDefaultZone());
+        circulation.setRequestHook(requests);
+        BarcodeService barcodes = new BarcodeService(dataDir, archive);
+        LocarisTui tui = new LocarisTui(new Config(), storage, auth, patients, shelves, archive,
+                circulation, dashboard, employees, policies, notifications, missing, requests, barcodes);
+
+        tui.update(new WindowSizeMessage(120, 34));
+        type(tui, "admin");
+        tui.update(new KeyPressMessage(new Key(KeyType.keyHT)));
+        type(tui, "admin123");
+        tui.update(new KeyPressMessage(new Key(KeyType.keyCR)));
+
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'a'}, true)));
+        String candidatesView = tui.view();
+        assertTrue(candidatesView.contains("ARCHIVE CANDIDATES"), candidatesView);
+        assertTrue(candidatesView.contains("F-OLD"), candidatesView);
+        assertTrue(candidatesView.contains("approve"), candidatesView);
+
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'a'})));
+        assertTrue(archive.findByNumber("F-OLD").orElseThrow().archived(),
+                "Approving from the candidates screen must archive the folder.");
+        assertTrue(tui.view().contains("approved and moved"), tui.view());
+    }
+
+    @Test
+    void rendersAtSmallAndLargeReferenceLayouts() throws Exception {
+        Storage storage = new Storage(dataDir);
+        storage.initialize();
+        AuthenticationService auth = new AuthenticationService(storage);
+        PatientService patients = new PatientService(storage);
+        ShelfService shelves = new ShelfService(storage);
+        ArchiveService archive = new ArchiveService(storage, patients, shelves);
+        CirculationService circulation = new CirculationService(storage, archive);
+        DashboardService dashboard = new DashboardService(storage, shelves);
+        PolicyService policies = new PolicyService(storage);
+        NotificationService notifications = new NotificationService(storage);
+        MissingService missing = new MissingService(storage, archive, notifications, policies,
+                java.time.Clock.systemDefaultZone());
+        RequestService requests = new RequestService(storage, archive, policies, notifications,
+                java.time.Clock.systemDefaultZone());
+        circulation.setRequestHook(requests);
+        BarcodeService barcodes = new BarcodeService(dataDir, archive);
+        LocarisTui tui = new LocarisTui(new Config(), storage, auth, patients, shelves, archive,
+                circulation, dashboard, new EmployeeService(storage), policies,
+                notifications, missing, requests, barcodes);
+
+        for (int[] size : new int[][]{{80, 24}, {120, 34}}) {
+            tui.update(new WindowSizeMessage(size[0], size[1]));
+            String rendered = tui.view();
+            assertTrue(rendered.contains("LOCARIS"), "Layout " + size[0] + "x" + size[1] + " should render.");
+            var oversized = rendered.lines().map(LocarisTuiSmokeTest::stripAnsi)
+                    .filter(line -> line.length() > size[0]).toList();
+            assertTrue(oversized.isEmpty(), () -> "Oversized lines at " + size[0] + "x" + size[1] + ": " + oversized);
+        }
     }
 
     private static void type(LocarisTui tui, String value) {

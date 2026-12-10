@@ -6,7 +6,10 @@ public record DashboardStats(
         int availableShelves,
         int borrowed,
         int overdue,
+        int awaitingConfirmation,
         int missing,
+        int reserved,
+        int archiveCandidates,
         int archived
 ) {
 }

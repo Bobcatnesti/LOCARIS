@@ -52,10 +52,12 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * Single Mode TUI. It follows TUI4J's Bubble Tea model/update/view loop and
@@ -69,7 +71,7 @@ public final class LocarisTui implements Model {
 
     private enum AuthView { LOGIN, REGISTER, RECOVER }
     private enum FormKind { NONE, PATIENT, SHELF, CHECKOUT, RETURN, TRANSFER, EMPLOYEE, POLICY, REQUEST, RELEASE }
-    private enum Overlay { NONE, MISSING, INBOX, REQUESTS }
+    private enum Overlay { NONE, MISSING, INBOX, REQUESTS, CANDIDATES }
     private enum PendingAction { NONE, DELETE_PATIENT, DELETE_SHELF, DELETE_FOLDER }
 
     private final Config config;
@@ -111,6 +113,7 @@ public final class LocarisTui implements Model {
     private Style noticeStyle = TuiStyles.HELP;
     private Overlay overlay = Overlay.NONE;
     private int missingTab;
+    private final Set<String> candidateSelection = new LinkedHashSet<>();
 
     public LocarisTui(Config config, RecordStore storage, AuthenticationService authentication, PatientService patients,
                       ShelfService shelves, ArchiveService archive, CirculationService circulation,
@@ -241,6 +244,10 @@ public final class LocarisTui implements Model {
         }
         if ("alt+q".equals(key)) {
             openRequests();
+            return UpdateResult.from(this);
+        }
+        if ("alt+a".equals(key)) {
+            openCandidates();
             return UpdateResult.from(this);
         }
         if (overlay != Overlay.NONE && formKind == FormKind.NONE) {
@@ -434,6 +441,7 @@ public final class LocarisTui implements Model {
         try {
             if (overlay == Overlay.MISSING) handleMissingKey(key);
             else if (overlay == Overlay.REQUESTS) handleRequestKey(key);
+            else if (overlay == Overlay.CANDIDATES) handleCandidateKey(key);
             else handleInboxKey(key);
         } catch (Exception error) {
             showError(error.getMessage());
@@ -479,6 +487,76 @@ public final class LocarisTui implements Model {
         queryInput.blur();
         tableFocused = true;
         tableCursor = 0;
+    }
+
+    private void openCandidates() {
+        try {
+            requests.refresh();
+        } catch (Exception error) {
+            showError(error.getMessage());
+            Logs.error("Archive candidate refresh failed", error);
+        }
+        clearForm();
+        overlay = Overlay.CANDIDATES;
+        candidateSelection.clear();
+        contentZone = true;
+        queryFocused = false;
+        queryInput.blur();
+        tableFocused = true;
+        tableCursor = 0;
+    }
+
+    private void handleCandidateKey(String key) throws IOException {
+        if ("space".equals(key) || " ".equals(key)) {
+            FolderRecord folder = selectedCandidate();
+            if (folder == null) {
+                showError("There are no archive candidates.");
+                return;
+            }
+            if (!candidateSelection.remove(folder.id())) candidateSelection.add(folder.id());
+            return;
+        }
+        if ("a".equals(key) || "enter".equals(key)) {
+            approveCandidates(false);
+            return;
+        }
+        if ("p".equals(key)) {
+            approveCandidates(true);
+        }
+    }
+
+    private void approveCandidates(boolean all) throws IOException {
+        List<FolderRecord> rows = candidateRows();
+        List<String> ids = new ArrayList<>();
+        if (all) {
+            rows.forEach(folder -> ids.add(folder.id()));
+        } else if (!candidateSelection.isEmpty()) {
+            ids.addAll(candidateSelection);
+        } else {
+            FolderRecord selected = selectedCandidate();
+            if (selected != null) ids.add(selected.id());
+        }
+        if (ids.isEmpty()) {
+            showError("Select at least one archive candidate.");
+            return;
+        }
+        var approved = archive.approveCandidates(user, ids);
+        for (FolderRecord folder : approved) {
+            circulation.archiveEvent(folder, user.username());
+        }
+        candidateSelection.clear();
+        tableCursor = 0;
+        showSuccess(approved.size() + " folder" + (approved.size() == 1 ? "" : "s")
+                + " approved and moved to long-term archive.");
+    }
+
+    private FolderRecord selectedCandidate() throws IOException {
+        List<FolderRecord> rows = candidateRows();
+        return rows.isEmpty() ? null : rows.get(Math.min(tableCursor, rows.size() - 1));
+    }
+
+    private List<FolderRecord> candidateRows() throws IOException {
+        return archive.candidates();
     }
 
     private void handleRequestKey(String key) throws IOException {
@@ -746,7 +824,7 @@ public final class LocarisTui implements Model {
         if (editingId.isBlank()) {
             patient = patients.create(values[0], values[2], dob, values[3], values[4], user.username());
             try {
-                archive.create(patient.id(), values[5], values[6], user.username());
+                archive.create(patient.id(), values[5], values[6], values[7], user.username());
             } catch (IOException | RuntimeException failure) {
                 try {
                     patients.delete(patient.id(), user.username());
@@ -767,11 +845,11 @@ public final class LocarisTui implements Model {
                         previous.runner(), previous.dueDate(), LocalDate.now(), previous.createdAt(),
                         previous.missingSince(), previous.claimByEmployeeId(), previous.claimRecordedBy(),
                         previous.claimAt(), previous.claimExpiresAt(), previous.reservedForRequestId(),
-                        previous.reservedUntil()), user.username());
+                        previous.reservedUntil(), values[7]), user.username());
             } else if (!values[5].isBlank() || !values[6].isBlank()) {
                 Validation.required(values[5], "Folder number");
                 Validation.required(values[6], "Shelf code");
-                archive.create(patient.id(), values[5], values[6], user.username());
+                archive.create(patient.id(), values[5], values[6], values[7], user.username());
             }
             showSuccess("Patient record updated.");
         }
@@ -779,7 +857,7 @@ public final class LocarisTui implements Model {
     }
 
     private void submitShelf(String[] values) throws IOException {
-        int cramped = Validation.positiveInt(values[1], "Cramped from");
+        int cramped = Validation.positiveInt(values[1], "Crowded from");
         int full = Validation.positiveInt(values[2], "Full at");
         if (editingId.isBlank()) {
             shelves.create(values[0], cramped, full, user.username());
@@ -940,15 +1018,21 @@ public final class LocarisTui implements Model {
     private void startPatientForm(Patient patient) throws IOException {
         formKind = FormKind.PATIENT;
         editingId = patient == null ? "" : patient.id();
-        List<String> labels = List.of("Patient no.", "Date of birth", "Full name", "Phone", "Notes", "Folder no.", "Shelf code");
-        List<String> placeholders = List.of("e.g. P-00001", "YYYY-MM-DD", "patient full name", "optional", "optional", "e.g. F-00001", "e.g. A-01");
-        List<String> values = new ArrayList<>(List.of("", "", "", "", "", "", ""));
+        List<String> labels = List.of("Patient no.", "Date of birth", "Full name", "Phone", "Notes",
+                "Folder no.", "Shelf code", "Slot (optional)");
+        List<String> placeholders = List.of("e.g. P-00001", "YYYY-MM-DD", "patient full name", "optional",
+                "optional", "e.g. F-00001", "e.g. A-01", "e.g. row 2, bay 3");
+        List<String> values = new ArrayList<>(List.of("", "", "", "", "", "", "", ""));
         if (patient != null) {
             values.set(0, patient.patientNumber());
             values.set(1, patient.dateOfBirth() == null ? "" : patient.dateOfBirth().format(DATE));
             values.set(2, patient.fullName()); values.set(3, patient.phone()); values.set(4, patient.notes());
             Optional<FolderRecord> folder = archive.list().stream().filter(f -> f.patientId().equals(patient.id())).findFirst();
-            folder.ifPresent(f -> { values.set(5, f.folderNumber()); values.set(6, f.shelfCode()); });
+            folder.ifPresent(f -> {
+                values.set(5, f.folderNumber());
+                values.set(6, f.shelfCode());
+                values.set(7, f.slotLabel());
+            });
         }
         createFields(labels, placeholders, values);
     }
@@ -1140,6 +1224,9 @@ public final class LocarisTui implements Model {
         if (overlay == Overlay.REQUESTS) {
             return requestRows();
         }
+        if (overlay == Overlay.CANDIDATES) {
+            return candidateRows();
+        }
         return switch (screen) {
             case 0 -> findFolders();
             case 5 -> shelves.views();
@@ -1168,6 +1255,11 @@ public final class LocarisTui implements Model {
             List<Row> tableRows = rows.stream().map(this::requestRow).toList();
             table = makeTable(fitColumns(List.of("PRIORITY", " FOLDER", " REQUESTER", " WARD", " STATUS", " HOLD", " CREATED"),
                     tableRows, new int[]{9, 10, 12, 10, 9, 13, 12}), tableRows);
+        } else if (overlay == Overlay.CANDIDATES) {
+            List<FolderRecord> rows = candidateRows();
+            List<Row> tableRows = rows.stream().map(this::candidateRow).toList();
+            table = makeTable(fitColumns(List.of("SELECT", " FOLDER", " PATIENT", " SHELF", " SLOT", " LAST ACTIVITY", " HOLDER", " REASON"),
+                    tableRows, new int[]{6, 10, 12, 7, 6, 12, 10, 18}), tableRows);
         } else if (screen == 0) {
             List<FolderRecord> rows = findFolders();
             List<Row> tableRows = rows.stream().map(this::folderRow).toList();
@@ -1333,6 +1425,14 @@ public final class LocarisTui implements Model {
                 " " + request.department(), " " + request.status().name(), " " + hold, " " + created);
     }
 
+    private Row candidateRow(FolderRecord folder) {
+        String selected = candidateSelection.contains(folder.id()) ? "[x]" : "[ ]";
+        String holder = folder.borrower().isBlank() ? "-" : folder.borrower();
+        return new Row(selected, " " + folder.folderNumber(), " " + patientName(folder),
+                " " + folder.shelfCode(), " " + (folder.slotLabel().isBlank() ? "-" : folder.slotLabel()),
+                " " + date(folder.lastActivity()), " " + holder, " " + archive.candidateReason(folder));
+    }
+
     private Row shelfRow(ShelfService.ShelfView view) {
         Shelf shelf = view.shelf();
         int width = 20;
@@ -1371,6 +1471,8 @@ public final class LocarisTui implements Model {
             body = inboxBody();
         } else if (overlay == Overlay.REQUESTS) {
             body = requestsBody();
+        } else if (overlay == Overlay.CANDIDATES) {
+            body = candidatesBody();
         } else {
             body = switch (screen) {
             case 0 -> findBody();
@@ -1429,7 +1531,7 @@ public final class LocarisTui implements Model {
             if (!line.contains(label)) continue;
             Style style = switch (status) {
                 case AVAILABLE -> TuiStyles.OK_STYLE;
-                case CRAMPED -> TuiStyles.WARN_STYLE;
+                case CROWDED -> TuiStyles.WARN_STYLE;
                 case FULL, OVER_CAPACITY -> TuiStyles.CRIT_STYLE;
             };
             return line.replaceAll("[█░]+", style.render("$0")).replace(label, style.render(label));
@@ -1508,6 +1610,23 @@ public final class LocarisTui implements Model {
                 + TuiStyles.keyHints("↑↓ select  n new  f fulfill  c cancel  x release hold  Esc back");
     }
 
+    private String candidatesBody() throws IOException {
+        if (!Roles.canArchive(user)) {
+            return TuiStyles.WARN_STYLE.render(
+                    "Records Officer or Administrator access is required to review archive candidates.");
+        }
+        refreshTable();
+        List<FolderRecord> rows = candidateRows();
+        String heading = TuiStyles.HEADING.render("Candidates: " + rows.size()
+                + "  ·  selected: " + candidateSelection.size()
+                + "  ·  inactive months: " + archive.inactiveMonths());
+        String tableText = rows.isEmpty()
+                ? TuiStyles.OK_STYLE.render("No folders meet the archive inactivity rule right now.")
+                : tableView();
+        return heading + "\n\n" + tableText + "\n\n"
+                + TuiStyles.keyHints("↑↓ select  space select  a approve selected  p approve all  Esc back");
+    }
+
     private String shelvesBody() throws IOException {
         refreshTable();
         List<ShelfService.ShelfView> rows = shelves.views();
@@ -1519,7 +1638,7 @@ public final class LocarisTui implements Model {
         refreshTable();
         List<FolderRecord> rows = archive.list().stream().filter(FolderRecord::archived).toList();
         return (rows.isEmpty() ? TuiStyles.HELP.render("No folders in long-term archive.") : tableView())
-                + "\n\n" + TuiStyles.keyHints("↑↓ select  r restore to original shelf  b label  Esc menu")
+                + "\n\n" + TuiStyles.keyHints("↑↓ select  r restore to original shelf  b label  Alt+A candidates  Esc menu")
                 + "\n" + TuiStyles.ARCHIVE_STYLE.render("* archived: searchable and can still be checked out");
     }
 
@@ -1577,8 +1696,9 @@ public final class LocarisTui implements Model {
     }
 
     private int tableHeight() {
-        // Leave room for the persistent header, four metric cards, navigation and footer.
-        return Math.max(1, height - 29);
+        // Leave room for the persistent header, metric cards, navigation and footer.
+        int chrome = height >= 34 ? 32 : 29;
+        return Math.max(1, height - chrome);
     }
 
     private String header() {
@@ -1601,19 +1721,38 @@ public final class LocarisTui implements Model {
         int cardSpace = Math.max(1, width - 6);
         int cardWidth = cardSpace / 4;
         int remainder = cardSpace % 4;
+        if (height >= 34) {
+            String row1 = Join.joinHorizontal(Position.Top,
+                    compactStatCard("TOTAL PATIENTS", s.patients(), TuiStyles.TITLE, cardWidth + (remainder > 0 ? 1 : 0)),
+                    "  ",
+                    compactStatCard("AVAILABLE SHELVES", s.availableShelves(), TuiStyles.OK_STYLE, cardWidth + (remainder > 1 ? 1 : 0)),
+                    "  ",
+                    compactStatCard("BORROWED", s.borrowed(), TuiStyles.WARN_STYLE, cardWidth + (remainder > 2 ? 1 : 0)),
+                    "  ",
+                    compactStatCard("OVERDUE", s.overdue(), TuiStyles.WARN_STYLE, cardWidth));
+            String row2 = Join.joinHorizontal(Position.Top,
+                    compactStatCard("AWAITING CONFIRM", s.awaitingConfirmation(), TuiStyles.WARN_STYLE, cardWidth + (remainder > 0 ? 1 : 0)),
+                    "  ",
+                    compactStatCard("RESERVED HOLDS", s.reserved(), TuiStyles.TITLE, cardWidth + (remainder > 1 ? 1 : 0)),
+                    "  ",
+                    compactStatCard("MISSING", s.missing(), TuiStyles.CRIT_STYLE, cardWidth + (remainder > 2 ? 1 : 0)),
+                    "  ",
+                    compactStatCard("ARCHIVE READY", s.archiveCandidates(), TuiStyles.ARCHIVE_STYLE, cardWidth));
+            return Join.joinVertical(Position.Left, row1, row2);
+        }
         return Join.joinHorizontal(Position.Top,
-                statCard("TOTAL PATIENTS", s.patients(), TuiStyles.TITLE, cardWidth + (remainder > 0 ? 1 : 0)),
+                compactStatCard("TOTAL PATIENTS", s.patients(), TuiStyles.TITLE, cardWidth + (remainder > 0 ? 1 : 0)),
                 "  ",
-                statCard("AVAILABLE SHELVES", s.availableShelves(), TuiStyles.OK_STYLE, cardWidth + (remainder > 1 ? 1 : 0)),
+                compactStatCard("BORROWED", s.borrowed(), TuiStyles.WARN_STYLE, cardWidth + (remainder > 1 ? 1 : 0)),
                 "  ",
-                statCard("BORROWED RECORDS", s.borrowed(), TuiStyles.WARN_STYLE, cardWidth + (remainder > 2 ? 1 : 0)),
+                compactStatCard("MISSING", s.missing(), TuiStyles.CRIT_STYLE, cardWidth + (remainder > 2 ? 1 : 0)),
                 "  ",
-                statCard("MISSING RECORDS", s.missing(), TuiStyles.CRIT_STYLE, cardWidth));
+                compactStatCard("ARCHIVE READY", s.archiveCandidates(), TuiStyles.ARCHIVE_STYLE, cardWidth));
     }
 
-    private String statCard(String label, int value, Style valueStyle, int cardWidth) {
+    private String compactStatCard(String label, int value, Style valueStyle, int cardWidth) {
         Style style = TuiStyles.panel(false).borderForeground(TuiStyles.LINE);
-        return renderFullWidth(style, TuiStyles.LABEL.render(label) + "\n"
+        return renderFullWidth(style, TuiStyles.LABEL.render(label + " ")
                 + valueStyle.copy().bold(true).render(String.valueOf(value)), cardWidth);
     }
 
@@ -1640,7 +1779,7 @@ public final class LocarisTui implements Model {
     }
 
     private String footer() {
-        String help = "↑↓ ←→ 1-9/0 Alt+N patient Alt+S shelf Alt+P policy Alt+M missing Alt+I inbox Alt+Q queue q quit";
+        String help = "↑↓ ←→ 1-9/0 Alt+N patient Alt+S shelf Alt+P policy Alt+M missing Alt+I inbox Alt+Q queue Alt+A archive q quit";
         Style style = TuiStyles.panel(false);
         String text = TuiStyles.keyHints(help);
         if (notice != null && !notice.isBlank()) {
@@ -1660,6 +1799,8 @@ public final class LocarisTui implements Model {
                 title = "Notification inbox";
             } else if (overlay == Overlay.REQUESTS) {
                 title = "Request queue";
+            } else if (overlay == Overlay.CANDIDATES) {
+                title = "Archive candidates";
             } else {
                 title = formKind == FormKind.NONE ? MENU.get(screen) : formTitle();
             }

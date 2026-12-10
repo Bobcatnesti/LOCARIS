@@ -1,11 +1,11 @@
 Objective
-Complete the full LOCARIS plan from the paper and teacher feedback, through all phases (Phases 0–9), with tests and a resumable checklist. Phases 0–4 are done, Phase 5 is implemented and tested, and remaining phases are 6 through 9.
+Complete the full LOCARIS plan from the paper and teacher feedback, through all phases (Phases 0–9), with tests and a resumable checklist. All phases are now implemented and verified.
 Requirements
 All paper features and teacher feedback are must-have; nothing gets cut.
 Single Mode only; future Centralized/Decentralized may differ only in storage/communication with no TUI changes.
 UI work must follow TUI4J/Bubble Tea/Bubbles/Lip Gloss upstream references.
 Plan checklist: tick [x] only after code compiles and tests pass.
-User must be able to resume by checking C:\Users\ascen\.opencode\plan\LOCARIS_IMPLEMENTATION_PLAN.md; remind user after each sector.
+User must be able to resume by checking C:\Users\ascen\.opencode\plan\LOCARIS_IMPLEMENTATION_PLAN.md (repo copy: LOCARIS_IMPLEMENTATION_PLAN.md); remind user after each sector.
 Menu shortcut keys must remain 0-9 only; no 11th menu item.
 Decisions
 Request queue uses FolderRequest with priority (Emergency, Urgent, Routine) then FIFO ordering; Alt+Q overlay in TUI.
@@ -13,40 +13,44 @@ Direct checkout auto-closes matching open request; return triggers reserve-on-re
 Records Officer or Admin emergency hold release audits with HOLD_OVERRIDE and requires a reason.
 Barcode generation uses pure-Java Code 128 (code set B) with PNG label export to <data>/labels/ and scanner input normalization.
 Label printing triggered via b on Find folder and Archive screens in TUI.
+Archive candidates: configurable inactive months (default 6) via PolicyService; borrowed/missing/reserved/archived folders excluded; Records Officer/Admin batch approval via Alt+A overlay (Space select, a approve selected, p approve all), audited as ARCHIVE_APPROVED.
+Shelf classification: 0-49 Available, 50-59 Crowded (CapacityStatus.CROWDED; JSON key crampedAt kept for legacy), 60 Full, 61+ Over capacity; never blocks circulation. Occupancy counts on-shelf plus live reservations.
+FolderRecord gained optional slotLabel (legacy 20-arg constructor kept); shown in CirculationService.location, patient form, candidate screen, and barcode labels.
 Work State
 Completed
 Phase 0/1: Identity, roles, doctor verification, admin employee management, authorization, legacy migration/backups.
-Phase 2: PolicyService with config/policies.json, defaults, fallback repair, audit, and Alt+P form.
+Phase 2: PolicyService with config/policies.json, defaults, fallback repair, audit, and Alt+P form. All defaults now consumed by services (Phase 2 last box ticked).
 Phase 3: Missing lifecycle (3-day confirmation, 7-day missing), claims with reconfirmation, in-app notifications/reminders (Alt+I), and missing dashboard (Alt+M).
-Verified login for all demo accounts (admin, doctor, reception, records, nurse1, clerk1) against seeded data.
 Phase 4: FolderRequest, RequestPriority, RequestStatus, requests.json, RequestService, circulation hooks, Alt+Q TUI queue overlay, QueueReservationAcceptanceTest (9 tests).
 Phase 5: BarcodeService (Code 128 set B, scanner normalization, PNG export), BarcodeAcceptanceTest (7 tests), b key export in TUI, integrated in LocarisApplication.
-mvn clean verify passes with 51 tests, 0 failures.
+Phase 6: ArchiveService candidates() with configurable inactive months (injected Clock + PolicyService), exclusions, Records/Admin batch approval with ARCHIVE_APPROVED audit, manual archive blocked for reserved folders, ArchivePolicyAcceptanceTest (5 tests), Alt+A Archive Candidates TUI overlay with smoke test.
+Phase 7: CapacityStatus CRAMPED renamed CROWDED (50/60 defaults, JSON keys unchanged), DashboardStats extended (awaitingConfirmation, reserved, archiveCandidates), DashboardService uses injected Clock/PolicyService/ArchiveService, optional slotLabel end-to-end, ShelfCapacityAcceptanceTest (7 tests), two-row dashboard cards at >=34 rows / compact row below.
+Phase 8: Archive Candidates screen and Barcode/Label action verified in TUI smoke tests (8 tests); 80x24 and 120x34 layout rendering test; no mode-specific TUI code (grep-verified, display text only).
+Phase 9: mvn -o clean verify passes (65 tests, 0 failures; shade plugin pinned 3.6.1 -> 3.6.0 because 3.6.1 was not in the offline cache and the environment had no DNS); README/USER_GUIDE/DEVELOPER_GUIDE updated; docs/TEST_REPORT.md with manual-script-to-test mapping; text screen captures in docs/screenshots/ (01-login, 02-find-folder, 03-archive-candidates at 120x34).
 Active
-Updating plan checklist for Phase 5, then implementing Phase 6 (archive schedule: 6-month inactivity candidates, Records Officer batch approval, excluding active/borrowed/missing/reserved).
+(none) — all phases complete. Push to https://git.328300.xyz/OOP-G1/LOCARIS attempted if network allows.
 Blocked
 (none)
 Next Move
-Mark Phase 5 items [x] in C:\Users\ascen\.opencode\plan\LOCARIS_IMPLEMENTATION_PLAN.md.
-Implement Phase 6: archive candidate calculation in ArchiveService (6-month rule from PolicyService), candidate list, Records Officer batch approval, excluding borrowed/missing/reserved folders.
-Add ArchivePolicyAcceptanceTest for Phase 6.
-Add Archive Candidates screen / action to TUI and test it.
-Proceed to Phase 7 (Shelf capacity reclassification: 0-49 Available, 50-59 Crowded, 60 Full, 61+ Over capacity; slotLabel; dashboard cards).
-Proceed to Phase 8 and Phase 9 (full verification, docs, final report).
+Review docs/TEST_REPORT.md and docs/screenshots/ before the defense; run the live TUI (mvn exec:java -Dexec.mainClass=com.locaris.Main) for real screenshots if needed.
 Relevant Files
-C:\Users\ascen\.opencode\plan\LOCARIS_IMPLEMENTATION_PLAN.md: resumable plan and status tracker.
-src/main/java/com/locaris/services/ArchiveService.java: archive/restore logic to extend with 6-month candidates and batch approval.
+LOCARIS_IMPLEMENTATION_PLAN.md: resumable plan and status tracker (all boxes ticked).
+src/main/java/com/locaris/services/ArchiveService.java: archive/restore plus 6-month candidates and batch approval.
 src/main/java/com/locaris/services/BarcodeService.java: Code 128 encoding and label export.
-src/test/java/com/locaris/acceptance/BarcodeAcceptanceTest.java: Phase 5 acceptance tests (7 tests).
 src/main/java/com/locaris/services/RequestService.java: request queue and reservation hold engine.
-src/test/java/com/locaris/acceptance/QueueReservationAcceptanceTest.java: Phase 4 acceptance tests (9 tests).
 src/main/java/com/locaris/services/PolicyService.java: policies including archiveInactiveMonths.
-src/main/java/com/locaris/services/ShelfService.java: shelf capacity logic for Phase 7.
-src/main/java/com/locaris/tui/LocarisTui.java: TUI controller and views.
-src/test/java/com/locaris/tui/LocarisTuiSmokeTest.java: smoke tests for TUI views and shortcuts.
-src/main/java/com/locaris/core/LocarisApplication.java: service wiring and lifecycle scheduler.
+src/main/java/com/locaris/services/ShelfService.java: shelf capacity classification (CROWDED).
+src/main/java/com/locaris/services/DashboardService.java: extended dashboard counts.
+src/main/java/com/locaris/models/FolderRecord.java: slotLabel field with legacy constructor.
+src/main/java/com/locaris/tui/LocarisTui.java: TUI controller, Alt+A candidates overlay, dashboard cards.
+src/test/java/com/locaris/acceptance/ArchivePolicyAcceptanceTest.java: Phase 6 tests (5).
+src/test/java/com/locaris/acceptance/ShelfCapacityAcceptanceTest.java: Phase 7 tests (7).
+src/test/java/com/locaris/tui/LocarisTuiSmokeTest.java: TUI smoke tests (8) including candidates + layouts.
+docs/TEST_REPORT.md: verification results and acceptance mapping.
+docs/screenshots/: 120x34 text captures for the defense.
+src/main/java/com/locaris/core/LocarisApplication.java: service wiring (shared Clock, PolicyService into ArchiveService/DashboardService).
 Important Context
-Build command: & "C:\Program Files\apache-maven-3.10.2\bin\mvn.cmd" -q clean verify.
-Current test count: 51 tests, 0 failures.
-Changes are uncommitted in git; do not discard modified files.
-Backup count in shutdownBackupIncludesRecordsAuditAndConfiguration is now 10 (7 record JSONs, audit.jsonl, 2 config JSONs).
+Build command: & "C:\Program Files\apache-maven-3.10.2\bin\mvn.cmd" -o clean verify (offline) or without -o when network is available.
+Current test count: 65 tests, 0 failures.
+An unrelated untracked file division.py sits in the repo root; it is not part of LOCARIS and was excluded from commits.
+Backup count in shutdownBackupIncludesRecordsAuditAndConfiguration is 10 (7 record JSONs, audit.jsonl, 2 config JSONs).

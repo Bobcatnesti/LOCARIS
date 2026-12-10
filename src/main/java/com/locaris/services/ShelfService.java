@@ -15,7 +15,7 @@ import java.util.List;
 import java.util.Optional;
 
 public final class ShelfService {
-    public enum CapacityStatus { AVAILABLE, CRAMPED, FULL, OVER_CAPACITY }
+    public enum CapacityStatus { AVAILABLE, CROWDED, FULL, OVER_CAPACITY }
 
     public record ShelfView(Shelf shelf, int occupied, CapacityStatus status) {
     }
@@ -95,14 +95,14 @@ public final class ShelfService {
 
     public CapacityStatus status(Shelf shelf, int occupied) {
         if (occupied < shelf.crampedAt()) return CapacityStatus.AVAILABLE;
-        if (occupied < shelf.fullAt()) return CapacityStatus.CRAMPED;
+        if (occupied < shelf.fullAt()) return CapacityStatus.CROWDED;
         if (occupied == shelf.fullAt()) return CapacityStatus.FULL;
         return CapacityStatus.OVER_CAPACITY;
     }
 
     private static void validateThresholds(int crampedAt, int fullAt) {
         if (crampedAt < 1 || fullAt <= crampedAt) {
-            throw new IllegalArgumentException("Cramped threshold must be at least 1 and lower than Full.");
+            throw new IllegalArgumentException("Crowded threshold must be at least 1 and lower than Full.");
         }
     }
 

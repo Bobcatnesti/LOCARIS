@@ -65,7 +65,7 @@ The system classifies shelf occupancy according to the following folder counts:
 | Folder Count | Classification |
 |---:|---|
 | 0–49 | Available |
-| 50–59 | Cramped |
+| 50–59 | Crowded |
 | 60 | Full |
 | 61 or more | Over capacity |
 
@@ -179,9 +179,10 @@ The TUI follows the dark terminal reference in `latestUIReference.html`: teal fo
 | Missing | `Alt+M` opens the missing dashboard; `←`/`→` or `1`/`2` tab, `b` remind borrower, `r` remind runner, `c` claim, `m` mark missing, `f` mark found |
 | Inbox | `Alt+I` opens in-app notifications; `r`/`Enter` mark read, `a` mark all read |
 | Requests | `Alt+Q` opens the request queue; `n` new request, `f` fulfill, `c` cancel, `x` release a reservation hold with a reason |
+| Archive candidates | `Alt+A` (Records Officer/Admin); `space` select, `a` approve selected, `p` approve all |
 | Shelves | `n` add, `Enter` edit thresholds, `d` delete |
-| Find folder | `c` check out, `r` return, `t` transfer, `a` archive/restore, `m` mark missing |
-| Archive | `a` archive, `r` restore |
+| Find folder | `c` check out, `r` return, `t` transfer, `a` archive/restore, `m` mark missing, `b` export barcode label |
+| Archive | `a` archive, `r` restore, `b` export barcode label, `Alt+A` candidates |
 | Overdue | `r` send reminder |
 | Authentication | `Ctrl+R` register, `Ctrl+F` recover, `Ctrl+L` login, `Esc` back/quit |
 
@@ -201,7 +202,10 @@ data/
 │   └── requests.json
 ├── events/audit.jsonl
 ├── backups/
+├── labels/                  ← Code 128 PNG labels exported with `b`
 ├── config/
+│   ├── system.json
+│   └── policies.json        ← missing/archive/reservation/shelf policy values
 └── logs/
 ```
 
@@ -209,15 +213,16 @@ Writes use temporary files and atomic replacement where supported. A shutdown ba
 
 ### Architecture and future modes
 
-`LocarisApplication` composes the Single Mode services and owns startup/shutdown. `RecordStore` is the persistence boundary, implemented locally by `Storage`. `PatientService`, `ShelfService`, `ArchiveService`, `CirculationService`, `DashboardService`, `EmployeeService`, `PolicyService`, `MissingService`, `NotificationService`, and `RequestService` contain business operations, while `LocarisTui` only coordinates TUI4J inputs, tables, rendering, and keyboard events.
+`LocarisApplication` composes the Single Mode services and owns startup/shutdown. `RecordStore` is the persistence boundary, implemented locally by `Storage`. `PatientService`, `ShelfService`, `ArchiveService`, `CirculationService`, `DashboardService`, `EmployeeService`, `PolicyService`, `MissingService`, `NotificationService`, `RequestService`, and `BarcodeService` contain business operations, while `LocarisTui` only coordinates TUI4J inputs, tables, rendering, and keyboard events. The TUI has no mode-specific branching; future Centralized/Decentralized modes would replace only storage and communication behind the same services.
 
 Centralized and decentralized modes remain intentionally unimplemented. Their existing node/network package is left as an extension seam: a future implementation can provide a synchronized repository behind the same services without changing the models or TUI. JGit should be added only in that future synchronization boundary.
 
 ### Verification
 
-The test suite covers JSON persistence after reopening storage, shelf occupancy, checkout/return and overdue calculations, audit events, password hashing, duplicate registration, and account recovery. `mvn test` and `mvn package` pass on Java 21.
+The test suite (65 tests) covers JSON persistence after reopening storage, identity/roles and doctor verification, policy configuration, the missing-folder lifecycle and reminders, the request queue and reservations, Code 128 barcode labels, the six-month archive schedule, shelf capacity boundaries and dashboard counts, authorization, legacy migration, and TUI model interaction. `mvn clean verify` passes on Java 21 (see [docs/TEST_REPORT.md](docs/TEST_REPORT.md)).
 
 ## Documentation
 
 - [Single Mode User Guide](docs/USER_GUIDE.md) — setup, keyboard controls, and records-room workflows.
 - [Developer Guide](docs/DEVELOPER_GUIDE.md) — architecture, source map, services, storage, TUI internals, testing, Ubuntu/code-server setup, troubleshooting, and future extension points.
+- [Test Report](docs/TEST_REPORT.md) — verification results, acceptance coverage map, and screen captures for the defense.

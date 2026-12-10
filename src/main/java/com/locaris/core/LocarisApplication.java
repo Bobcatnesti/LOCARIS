@@ -82,16 +82,15 @@ public final class LocarisApplication implements AutoCloseable {
         EmployeeInitializer.ensureDefaultEmployee(employees);
         PatientService patients = new PatientService(storage);
         ShelfService shelves = new ShelfService(storage);
-        ArchiveService archive = new ArchiveService(storage, patients, shelves);
-        CirculationService circulation = new CirculationService(storage, archive);
-        DashboardService dashboard = new DashboardService(storage, shelves);
-        PolicyService policies = new PolicyService(storage);
+        Clock clock = Clock.systemDefaultZone();
+        PolicyService policies = new PolicyService(storage, clock);
         policies.load();
-        NotificationService notifications = new NotificationService(storage);
-        MissingService missing = new MissingService(storage, archive, notifications, policies,
-                Clock.systemDefaultZone());
-        RequestService requests = new RequestService(storage, archive, policies, notifications,
-                Clock.systemDefaultZone());
+        ArchiveService archive = new ArchiveService(storage, patients, shelves, clock, policies);
+        CirculationService circulation = new CirculationService(storage, archive);
+        DashboardService dashboard = new DashboardService(storage, shelves, policies, archive, clock);
+        NotificationService notifications = new NotificationService(storage, clock);
+        MissingService missing = new MissingService(storage, archive, notifications, policies, clock);
+        RequestService requests = new RequestService(storage, archive, policies, notifications, clock);
         circulation.setRequestHook(requests);
         BarcodeService barcodes = new BarcodeService(storage.getDataDirectory(), archive);
         missing.applyLifecycle();

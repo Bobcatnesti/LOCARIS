@@ -54,6 +54,11 @@ public final class PolicyService {
         return DEFAULTS;
     }
 
+    /** Documented defaults for callers that do not need a storage-backed instance. */
+    public static Policies defaultValues() {
+        return DEFAULTS;
+    }
+
     /**
      * Reads the current policies. Unknown or invalid individual fields fall
      * back to their default, and the repaired file is written back so the next

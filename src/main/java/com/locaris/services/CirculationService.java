@@ -164,6 +164,10 @@ public final class CirculationService {
 
     public static String location(FolderRecord folder) {
         if (folder.archived()) return "archive " + folder.archiveBox() + " *";
-        return "shelf " + folder.shelfCode();
+        String location = "shelf " + folder.shelfCode();
+        if (folder.slotLabel() != null && !folder.slotLabel().isBlank()) {
+            location += " slot " + folder.slotLabel();
+        }
+        return location;
     }
 }

@@ -44,6 +44,7 @@ The screen has a highlighted **MENU** and a content panel.
 | Jump directly to a menu item | Its number, 1–9 and 0 |
 | Open missing dashboard / inbox | Alt+M / Alt+I |
 | Open the request queue | Alt+Q |
+| Open archive candidates | Alt+A |
 | Move through a table | Up / Down; Up on the first row returns to MENU |
 | Move between form fields | Up / Down; Enter also advances or submits |
 | Cancel a form | Esc |
@@ -76,6 +77,7 @@ The patient form creates or edits the patient and their physical folder together
 - **Phone** and **Notes**: optional.
 - **Folder no.**: required for a new folder and unique, for example `F-00124`.
 - **Shelf code**: must match an existing shelf, for example `A-01`.
+- **Slot (optional)**: the exact spot inside the shelf, for example `row 2, bay 3`. Leave blank if the shelf code is precise enough. The slot is shown in folder locations and on barcode labels.
 
 If the folder number or shelf is invalid, LOCARIS reports the error and removes the just-created patient instead of leaving a patient with no folder. Correct the value and submit again.
 
@@ -94,6 +96,7 @@ From a selected folder:
 - `t` opens Ward transfer.
 - `a` archives an on-shelf folder or restores an archived folder.
 - `m` marks the folder missing.
+- `b` exports a printable Code 128 barcode label (PNG) for the folder into the `labels/` folder inside the data directory. The label shows the folder number, shelf, and slot when present. A barcode scanner works like the keyboard: scan into the search box or a form field.
 - `d` requests deletion; confirm with `y` or cancel with `n` / Esc. A borrowed folder must be returned first.
 
 ### Check out, return, and transfer
@@ -128,11 +131,15 @@ Press **Alt+Q** to open the request queue. Press `n` to request a folder, choose
 
 Use `a` on a selected on-shelf folder to archive it. Archived folders remain searchable. Use `a` again in Find Folder or `r` on **7 Archive** to restore a folder to its original shelf. A folder must be on the shelf before it can be archived.
 
+**Archive candidates (Alt+A):** folders with no activity for the configured number of months (6 by default; change it with **Alt+P**) are listed as archive candidates. Borrowed, missing, reserved, and already archived folders are never listed. A Records Officer or administrator presses Space to select folders, `a` to approve the selected folders (or the highlighted one), or `p` to approve all candidates. Every approval is audited. Archiving is never automatic.
+
 ## 6. Shelves and safe deletion
 
 On **6 Shelf capacity**, use `n` or `a` to add a shelf, Enter to edit its capacity thresholds, and `d` to request deletion. Confirm with `y`; cancel with `n` or Esc. A shelf that is still referenced by any folder cannot be deleted. Move or remove its folders first.
 
-Shelf occupancy counts folders that are on the shelf; borrowed, missing, and archived folders do not count toward shelf capacity.
+Shelf occupancy counts folders that are on the shelf plus folders with a live reservation hold; borrowed, missing, and archived folders do not count toward shelf capacity. The dashboard cards across the top show total patients, borrowed, missing, archive-ready folders, and — on tall terminals — available shelves, overdue, awaiting confirmation, and reserved holds.
+
+Shelf status is a warning only: **Available** below the crowded threshold, **Crowded** from the crowded threshold up to full, **Full** exactly at the full threshold, and **Over capacity** above it. A crowded or full shelf never blocks a checkout.
 
 ## 7. Movement history and local files
 

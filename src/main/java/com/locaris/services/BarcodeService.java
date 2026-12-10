@@ -153,7 +153,9 @@ public final class BarcodeService {
             graphics.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 30));
             graphics.drawString(folder.folderNumber(), 24, BAR_HEIGHT + 38);
             graphics.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 19));
-            graphics.drawString("Shelf: " + folder.shelfCode(), 24, BAR_HEIGHT + 68);
+            String location = "Shelf: " + folder.shelfCode()
+                    + (folder.slotLabel().isBlank() ? "" : "  Slot: " + folder.slotLabel());
+            graphics.drawString(location, 24, BAR_HEIGHT + 68);
         } finally {
             graphics.dispose();
         }

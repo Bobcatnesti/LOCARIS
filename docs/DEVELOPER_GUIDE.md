@@ -173,11 +173,11 @@ Models are Java records, which make the persisted shapes explicit and discourage
 | Model | Purpose and key relationships |
 |---|---|
 | `Patient` | Stable ID, human patient number, name, optional date of birth/phone/notes, creation time |
-| `FolderRecord` | Stable ID, patient ID, folder number, shelf or archive location, status, borrower/department/runner/due date, activity and creation dates, missing date, and claim fields (claimant, recorder, timestamp, expiry) |
-| `Shelf` | Stable ID, shelf code, cramped/full capacity thresholds, creation time |
+| `FolderRecord` | Stable ID, patient ID, folder number, shelf or archive location, optional exact `slotLabel`, status, borrower/department/runner/due date, activity and creation dates, missing date, claim fields (claimant, recorder, timestamp, expiry), and reservation hold fields |
+| `Shelf` | Stable ID, shelf code, crowded/full capacity thresholds, creation time |
 | `Transaction` | Movement/audit history entry: action, folder, actor, borrower, department, runner, from/to, timestamp, note |
 | `Employee` | Username/display name/role, password and recovery hashes, creation time, active flag |
-| `DashboardStats` | Calculated counts for patients, folders, available shelves, borrowed, overdue, missing, archived |
+| `DashboardStats` | Calculated counts for patients, folders, available shelves, borrowed, overdue, awaiting confirmation, missing, reserved holds, archive candidates, archived |
 | `FolderStatus` | `ON_SHELF`, `BORROWED`, or `MISSING`; archive is represented separately by `FolderRecord.archived` |
 
 Records link by stable IDs (`FolderRecord.patientId`), not display names. Human-readable patient, folder, and shelf numbers are separately checked for duplicates by service methods. UUIDs are generated through `UuidGenerator.generateV7()`.
@@ -195,15 +195,16 @@ Services accept `RecordStore` (currently the `Storage` implementation) rather th
 ### `ShelfService`
 
 - Lists shelves, looks up codes, creates/updates capacity thresholds, and protects referenced shelves from deletion.
-- `views()` calculates occupancy from folders that are both not archived and `ON_SHELF`; borrowed/missing/archived folders do not occupy shelf capacity.
-- Capacity is `AVAILABLE` below cramped threshold, `CRAMPED` from cramped up to but excluding full, `FULL` exactly at full, and `OVER_CAPACITY` above full.
-- Threshold rule: cramped is at least 1 and full is greater than cramped.
+- `views()` calculates occupancy from folders that are not archived, hold no borrowed/missing status, and are `ON_SHELF` (a live reservation keeps the folder on the shelf, so it still occupies capacity); borrowed/missing/archived folders do not occupy shelf capacity.
+- Capacity is `AVAILABLE` below the crowded threshold, `CROWDED` from the crowded threshold up to but excluding full, `FULL` exactly at full, and `OVER_CAPACITY` above full. With the defaults (50/60) that is 0–49 Available, 50–59 Crowded, 60 Full, 61+ Over capacity. Classification never blocks circulation.
+- Threshold rule: crowded is at least 1 and full is greater than crowded. The persisted JSON keys (`crampedAt`) are kept for legacy compatibility; the UI and enums use the **Crowded** wording.
 
 ### `ArchiveService`
 
-- Owns folder creation, lookup, update, deletion, archive, and restore.
+- Owns folder creation (with optional `slotLabel`), lookup, update, deletion, archive, and restore. The service receives an injected `Clock` and an optional `PolicyService`; without a policy service it falls back to the documented six-month rule.
 - A new folder must reference an existing patient and shelf; folder numbers are unique.
-- Borrowed folders cannot be deleted or archived. Archive moves a folder to `ARC-01`; restore returns it to its recorded shelf and fails if that shelf no longer exists.
+- Borrowed or missing folders cannot be archived, and neither can a folder with a live reservation hold. Archive moves a folder to `ARC-01`; restore returns it to its recorded shelf and fails if that shelf no longer exists.
+- `candidates()` returns on-shelf, unreserved folders whose `lastActivity` is at least `PolicyService.Policies.archiveInactiveMonths` (default 6) in the past, oldest first. `approveCandidates(actor, ids)` is Records Officer/Admin only, archives every still-eligible folder (folders borrowed after the list was drawn are skipped), and appends an `ARCHIVE_APPROVED` audit event per folder. Archiving is never automatic.
 - It does not itself create transaction entries. Callers that perform an archive/restore movement also call the corresponding `CirculationService` history method.
 
 ### `CirculationService`
@@ -229,7 +230,11 @@ Stores folder requests in `records/requests.json`. Active requests are ordered b
 
 ### `DashboardService`
 
-Calculates counts from current stored records. Overdue means a borrowed folder has a due date strictly before `LocalDate.now()`; due today is not overdue. Available shelf count is based on the `AVAILABLE` capacity classification.
+Calculates counts from current stored records using the injected clock and policies. Overdue means a borrowed folder has a due date strictly before today; due today is not overdue. Awaiting confirmation mirrors the missing lifecycle (at least the policy's awaiting days overdue, without having reached the missing stage). Reserved counts live reservation holds, archive candidates reuses `ArchiveService.candidates()` when available, and the available shelf count is based on the `AVAILABLE` capacity classification.
+
+### `BarcodeService`
+
+Pure-Java Code 128 code set B encoder (start/data/checksum/stop symbol values expanded to bar/space modules). `renderLabel` draws a PNG with the folder number, shelf, and optional slot; `exportLabel` writes it under `<data>/labels/`. `normalizeScan` strips scanner whitespace/line endings and upper-cases the value, and `resolveScan` maps a scanned value back to a folder, so scanner input behaves exactly like typed text in search and checkout forms. The TUI exports a label with `b` on the Find folder and Archive screens.
 
 ## 7. Storage and file formats
 
@@ -290,7 +295,7 @@ The TUI receives service instances in its constructor. This makes the presentati
 
 ### Menu and primary keys
 
-The menu indices are Find folder (1), Check out (2), Return (3), Ward transfer (4), Overdue (5), Shelf capacity (6), Archive (7), Movement log (8), Patients (9), Employees (0). From the menu, left/right changes selection, number keys jump directly, and down enters content. Up returns to the menu; up/down also navigate between form inputs and table rows depending on the current state. Forms accept Enter to advance/submit and Tab remains available. `Alt+N` opens a new patient/folder form, `Alt+S` opens a shelf form, `Alt+P` opens the operational policy form, `Alt+M` opens the missing dashboard, `Alt+I` opens the notification inbox, `Alt+Q` opens the request queue, and `q` quits after authentication.
+The menu indices are Find folder (1), Check out (2), Return (3), Ward transfer (4), Overdue (5), Shelf capacity (6), Archive (7), Movement log (8), Patients (9), Employees (0). Menu shortcuts remain digits only; overlays use Alt keys instead of adding an eleventh menu item. From the menu, left/right changes selection, number keys jump directly, and down enters content. Up returns to the menu; up/down also navigate between form inputs and table rows depending on the current state. Forms accept Enter to advance/submit and Tab remains available. `Alt+N` opens a new patient/folder form, `Alt+S` opens a shelf form, `Alt+P` opens the operational policy form, `Alt+M` opens the missing dashboard, `Alt+I` opens the notification inbox, `Alt+Q` opens the request queue, `Alt+A` opens the archive-candidates overlay (Space selects, `a` approves selected, `p` approves all), and `q` quits after authentication. `b` exports a Code 128 label for the selected folder on the Find folder and Archive screens. The TUI contains no operating-mode branching; "Single Mode" appears only as display text.
 
 The exact behavior is implemented in `LocarisTui.updateApplication`, `updateForm`, `handleScreenKey`, and the state/render helper methods. When changing navigation, update the state transitions and corresponding help text together, then update `LocarisTuiSmokeTest` so regression coverage describes the intended interaction.
 
@@ -332,7 +337,9 @@ mvn clean verify
 - Clear failures for empty or invalid JSON storage.
 - Shutdown backup file set.
 
-`LocarisTuiSmokeTest` drives the TUI model with synthetic window and key events. It checks the login frame dimensions, sign-in/menu rendering, navigation, forms, failed patient/folder creation rollback, and delete confirmation. These are model tests; they do not replace trying the app in a real terminal emulator or validating Coder/Ubuntu packaging.
+`LocarisTuiSmokeTest` drives the TUI model with synthetic window and key events. It checks the login frame dimensions, sign-in/menu rendering, navigation, forms, failed patient/folder creation rollback, delete confirmation, the policy form, the missing dashboard and inbox shortcuts, the request queue and label export, the archive-candidates approval flow, and rendering at the 80×24 and 120×34 reference layouts (no line wider than the terminal). These are model tests; they do not replace trying the app in a real terminal emulator or validating Coder/Ubuntu packaging.
+
+Phase acceptance suites live under `src/test/java/com/locaris/acceptance/` and use `TestWorld` with `MutableClock`: identity/roles, policy configuration, missing lifecycle, queue/reservations, barcodes, archive policy (six-month boundary, exclusions, batch approval), shelf capacity (49/50/59/60/61 boundaries, occupancy exclusions, dashboard counts), service authorization, legacy compatibility, and the demo seeder. See `docs/TEST_REPORT.md` for the full result table.
 
 When adding behavior, put rules in a service test; use a temporary directory (`@TempDir`) so tests cannot modify the developer's real data. Add a TUI test for keyboard interaction/rendering separately. Avoid tests that rely on the current working directory or real patient data.
 
@@ -411,7 +418,7 @@ Field order is significant because `submitPatient` and other submit methods cons
 | Register | username, display name, role/department, password, recovery code | `AuthenticationService.register` |
 | Recover | username, recovery code, new password | `AuthenticationService.recover` |
 | Patient + folder | patient number, DOB, full name, phone, notes, folder number, shelf code | `PatientService` then `ArchiveService` |
-| Shelf | shelf code, cramped threshold, full threshold | `ShelfService.create` or `update` |
+| Shelf | shelf code, crowded threshold, full threshold | `ShelfService.create` or `update` |
 | Check out | folder number, borrower, ward/department, runner, due date | `CirculationService.checkout` |
 | Return | folder number, returned by | `CirculationService.returnFolder` |
 | Ward transfer | folder number, from ward, to ward, runner | `CirculationService.transfer` |

@@ -1,0 +1,191 @@
+package com.locaris.acceptance;
+
+import com.locaris.identity.Roles;
+import com.locaris.models.DashboardStats;
+import com.locaris.models.Employee;
+import com.locaris.models.FolderRecord;
+import com.locaris.models.FolderStatus;
+import com.locaris.models.Shelf;
+import com.locaris.services.ArchiveService;
+import com.locaris.services.CirculationService;
+import com.locaris.services.DashboardService;
+import com.locaris.services.NotificationService;
+import com.locaris.services.PatientService;
+import com.locaris.services.PolicyService;
+import com.locaris.services.RequestService;
+import com.locaris.services.ShelfService;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.file.Path;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Phase 7 acceptance coverage: shelf classification boundaries, crowded/full
+ * never blocking circulation, occupancy exclusions, optional exact slots, and
+ * the extended dashboard metrics.
+ */
+class ShelfCapacityAcceptanceTest {
+    @TempDir
+    Path dataDir;
+
+    private static final LocalDate TODAY = LocalDate.of(2026, 1, 5);
+
+    private record World(TestWorld base, Employee admin, Employee doctor, PatientService patients,
+                         ShelfService shelves, ArchiveService archive, CirculationService circulation,
+                         PolicyService policies, DashboardService dashboard) {
+    }
+
+    private World world() throws Exception {
+        TestWorld base = new TestWorld(dataDir);
+        Employee admin = base.bootstrapAdmin();
+        Employee doctor = base.employees.create(admin, "dr.who", "Dr. Who", Roles.DOCTOR,
+                "H-3001", "Ward A", "Mon-Fri 08:00-17:00", "doctor123", "recover123");
+        PatientService patients = new PatientService(base.storage);
+        ShelfService shelves = new ShelfService(base.storage);
+        shelves.create("A-01", 50, 60, admin.username());
+        patients.create("P-1", "Shelf Patient", LocalDate.of(1980, 1, 1), "", "", admin.username());
+        PolicyService policies = new PolicyService(base.storage, base.clock);
+        ArchiveService archive = new ArchiveService(base.storage, patients, shelves, base.clock, policies);
+        CirculationService circulation = new CirculationService(base.storage, archive);
+        RequestService requests = new RequestService(base.storage, archive, policies,
+                new NotificationService(base.storage, base.clock), base.clock);
+        circulation.setRequestHook(requests);
+        DashboardService dashboard = new DashboardService(base.storage, shelves, policies, archive,
+                base.clock);
+        return new World(base, admin, doctor, patients, shelves, archive, circulation, policies, dashboard);
+    }
+
+    private FolderRecord folder(World world, String number) throws Exception {
+        var patient = world.patients().findByNumber("P-1").orElseThrow();
+        return world.archive().create(patient.id(), number, "A-01", world.admin().username());
+    }
+
+    @Test
+    void classificationBoundariesAre49Available50To59Crowded60Full61Over() throws Exception {
+        World world = world();
+        Shelf shelf = world.shelves().findByCode("A-01").orElseThrow();
+
+        assertEquals(ShelfService.CapacityStatus.AVAILABLE, world.shelves().status(shelf, 0));
+        assertEquals(ShelfService.CapacityStatus.AVAILABLE, world.shelves().status(shelf, 49));
+        assertEquals(ShelfService.CapacityStatus.CROWDED, world.shelves().status(shelf, 50));
+        assertEquals(ShelfService.CapacityStatus.CROWDED, world.shelves().status(shelf, 59));
+        assertEquals(ShelfService.CapacityStatus.FULL, world.shelves().status(shelf, 60));
+        assertEquals(ShelfService.CapacityStatus.OVER_CAPACITY, world.shelves().status(shelf, 61));
+        assertTrue(ShelfService.CapacityStatus.CROWDED.name().equalsIgnoreCase("Crowded"),
+                "The 50-59 label must be Crowded, not Cramped.");
+    }
+
+    @Test
+    void crowdedOrFullShelvesNeverBlockCheckout() throws Exception {
+        World world = world();
+        world.shelves().create("S-01", 2, 3, world.admin().username());
+        var patient = world.patients().findByNumber("P-1").orElseThrow();
+        world.archive().create(patient.id(), "F-1", "S-01", world.admin().username());
+        world.archive().create(patient.id(), "F-2", "S-01", world.admin().username());
+
+        ShelfService.ShelfView view = world.shelves().views().stream()
+                .filter(row -> row.shelf().code().equals("S-01")).findFirst().orElseThrow();
+        assertEquals(ShelfService.CapacityStatus.CROWDED, view.status());
+
+        assertDoesNotThrow(() -> world.circulation().checkout("F-1", world.doctor().displayName(),
+                "Ward A", "", TODAY.plusDays(3), world.admin().username()));
+    }
+
+    @Test
+    void occupancyCountsOnShelfAndReservedButExcludesBorrowedMissingArchived() throws Exception {
+        World world = world();
+        FolderRecord onShelf = folder(world, "F-SHELF");
+        FolderRecord reserved = folder(world, "F-RESERVED");
+        FolderRecord borrowed = folder(world, "F-BORROWED");
+        FolderRecord missing = folder(world, "F-MISSING");
+        FolderRecord archived = folder(world, "F-ARCHIVED");
+
+        world.archive().update(reserved.withReservation("req-1",
+                world.base().clock.instant().plusSeconds(3600)), world.admin().username());
+        world.archive().update(borrowed.withState(false, "", FolderStatus.BORROWED, "Dr. Who",
+                "Ward A", "", TODAY.plusDays(3), TODAY), world.admin().username());
+        world.archive().update(missing.withState(false, "", FolderStatus.MISSING, "", "", "",
+                null, TODAY).withMissingSince(TODAY), world.admin().username());
+        world.archive().archive(archived, world.admin().username());
+
+        ShelfService.ShelfView view = world.shelves().views().stream()
+                .filter(row -> row.shelf().code().equals("A-01")).findFirst().orElseThrow();
+        assertEquals(2, view.occupied(),
+                "Only the on-shelf and reserved folders occupy storage; borrowed, missing, archived do not.");
+        assertTrue(onShelf.id().equals(world.archive().findByNumber("F-SHELF").orElseThrow().id()));
+    }
+
+    @Test
+    void optionalSlotLabelIsStoredAndShownInLocation() throws Exception {
+        World world = world();
+        var patient = world.patients().findByNumber("P-1").orElseThrow();
+        FolderRecord folder = world.archive().create(patient.id(), "F-SLOT", "A-01",
+                "row 2, bay 3", world.admin().username());
+
+        assertEquals("row 2, bay 3", folder.slotLabel());
+        assertEquals("row 2, bay 3", world.archive().findByNumber("F-SLOT").orElseThrow().slotLabel());
+        assertTrue(CirculationService.location(folder).contains("slot row 2, bay 3"),
+                CirculationService.location(folder));
+    }
+
+    @Test
+    void dashboardCountsAwaitingReservedMissingAndArchiveCandidates() throws Exception {
+        World world = world();
+        FolderRecord awaiting = folder(world, "F-AWAIT");
+        world.archive().update(awaiting.withState(false, "", FolderStatus.BORROWED, "Dr. Who",
+                "Ward A", "", TODAY.minusDays(4), TODAY), world.admin().username());
+        FolderRecord missing = folder(world, "F-MISSING");
+        world.archive().update(missing.withState(false, "", FolderStatus.MISSING, "", "", "",
+                null, TODAY).withMissingSince(TODAY.minusDays(8)), world.admin().username());
+        FolderRecord reserved = folder(world, "F-RESERVED");
+        world.archive().update(reserved.withReservation("req-1",
+                world.base().clock.instant().plusSeconds(3600)), world.admin().username());
+        FolderRecord candidate = folder(world, "F-CANDIDATE");
+        world.archive().update(candidate.withState(false, "", FolderStatus.ON_SHELF, "", "", "",
+                null, TODAY.minusMonths(6)), world.admin().username());
+        FolderRecord archived = folder(world, "F-ARCHIVED");
+        world.archive().archive(archived, world.admin().username());
+
+        DashboardStats stats = world.dashboard().stats();
+
+        assertEquals(1, stats.awaitingConfirmation());
+        assertEquals(1, stats.missing());
+        assertEquals(1, stats.reserved());
+        assertEquals(1, stats.archiveCandidates());
+        assertEquals(1, stats.archived());
+        assertEquals(1, stats.availableShelves());
+    }
+
+    @Test
+    void thresholdsRemainEditablePerShelf() throws Exception {
+        World world = world();
+        Shelf shelf = world.shelves().findByCode("A-01").orElseThrow();
+        Shelf updated = world.shelves().update(shelf.withThresholds(10, 20), world.admin().username());
+
+        assertEquals(10, updated.crampedAt());
+        assertEquals(20, updated.fullAt());
+        assertEquals(ShelfService.CapacityStatus.AVAILABLE, world.shelves().status(updated, 9));
+        assertEquals(ShelfService.CapacityStatus.CROWDED, world.shelves().status(updated, 10));
+        assertEquals(ShelfService.CapacityStatus.FULL, world.shelves().status(updated, 20));
+        assertEquals(ShelfService.CapacityStatus.OVER_CAPACITY, world.shelves().status(updated, 21));
+    }
+
+    @Test
+    void dashboardStatisticsCompileWithTheExtendedRecord() throws Exception {
+        World world = world();
+        DashboardStats stats = world.dashboard().stats();
+        assertEquals(0, stats.awaitingConfirmation());
+        assertEquals(0, stats.reserved());
+        assertEquals(0, stats.archiveCandidates());
+        assertTrue(stats.patients() >= 1);
+        assertTrue(stats.availableShelves() >= 1);
+        assertEquals(List.of(), world.archive().candidates());
+    }
+}

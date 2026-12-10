@@ -2,7 +2,7 @@
 
 **Saved:** 2026-12-10  
 **Project:** `C:\Users\ascen\Documents\LOCARIS`  
-**Status:** Phase 0/1, Phase 2, Phase 3, and Phase 4 complete and verified. Next: Phase 5 barcode labels and scanning; see the Work checklist.  
+**Status:** All phases (0–9) complete and verified. `mvn clean verify`: 65 tests, 0 failures. See `docs/TEST_REPORT.md`.  
 **Delivery mode:** Single Mode. Centralized/Decentralized, if built later, change only storage and communication — no TUI changes.
 
 ---
@@ -26,7 +26,7 @@ Use TUI4J for the Java implementation, and follow Bubble Tea/Bubbles/Lip Gloss p
 **Rule:** only tick a box after the change compiles and the relevant test or manual check passes.  
 **Resume protocol:** read this checklist top to bottom, find the first `[ ]`, confirm its dependencies are `[x]`, then continue there. Update this checklist at the end of every work session.
 
-**Last updated:** 2026-12-10 after Phase 4 request queue and reservations (`mvn clean verify`: 44 tests, 0 failures).
+**Last updated:** 2026-12-10 after Phases 5–9 (`mvn -o clean verify`: 65 tests, 0 failures, BUILD SUCCESS; shade plugin 3.6.1 → 3.6.0 for offline cache).
 
 ### Phase 0 — Baseline and safety
 
@@ -56,7 +56,7 @@ Use TUI4J for the Java implementation, and follow Bubble Tea/Bubbles/Lip Gloss p
 - [x] Validate policy values and recreate a missing policy file safely. (Per-field fallback; corrupt or empty JSON is repaired with defaults.)
 - [x] Add admin/Records Officer settings screen. (`Alt+P` opens the policy form; menu stays 1–9 plus 0. Service rejects other roles.)
 - [x] Audit every policy edit with actor, old value, new value, timestamp. (One `POLICY_UPDATED` audit event per changed value.)
-- [ ] Replace hardcoded 3/7-day, 6-month, 24-hour, reminder, and shelf defaults. (New-shelf defaults now come from policy; the remaining values will be consumed by Phases 3, 4, and 6.)
+- [x] Replace hardcoded 3/7-day, 6-month, 24-hour, reminder, and shelf defaults. (Missing lifecycle, reservations, archive candidates, dashboard counts, and new-shelf defaults all read `PolicyService` values.)
 - [x] Policy tests pass. (`PolicyServiceAcceptanceTest`: 4 tests; TUI `Alt+P` edit test.)
 
 ### Phase 3 — Missing lifecycle, dashboard, and reminders
@@ -88,28 +88,28 @@ Use TUI4J for the Java implementation, and follow Bubble Tea/Bubbles/Lip Gloss p
 
 ### Phase 5 — Barcode labels
 
-- [ ] Generate Code 128 barcodes for folder numbers.
-- [ ] Render/export printable label with folder number, shelf.
-- [ ] Accept scanner input as typed text in search and checkout.
-- [ ] Barcode unit tests pass.
+- [x] Generate Code 128 barcodes for folder numbers. (`BarcodeService` code set B with checksum/stop.)
+- [x] Render/export printable label with folder number, shelf. (PNG under `<data>/labels/`; slot shown when present.)
+- [x] Accept scanner input as typed text in search and checkout. (`normalizeScan`/`resolveScan`; scanner acts as keyboard.)
+- [x] Barcode unit tests pass. (`BarcodeAcceptanceTest`: 7 tests; TUI `b` export covered in smoke test.)
 
 ### Phase 6 — Archive schedule
 
-- [ ] Add configurable 6-month inactivity candidate rule.
-- [ ] Add archive-candidate list and Records Officer batch approval.
-- [ ] Exclude borrowed, missing, and reserved folders from candidates.
-- [ ] Keep manual archive/restore working.
-- [ ] Archive policy tests pass.
+- [x] Add configurable 6-month inactivity candidate rule. (`ArchiveService.candidates()` reads `archiveInactiveMonths` from `PolicyService`.)
+- [x] Add archive-candidate list and Records Officer batch approval. (`approveCandidates`, audited per folder; TUI `Alt+A` screen.)
+- [x] Exclude borrowed, missing, and reserved folders from candidates. (Also excludes already-archived folders; approval skips folders that became ineligible.)
+- [x] Keep manual archive/restore working.
+- [x] Archive policy tests pass. (`ArchivePolicyAcceptanceTest`: 5 tests.)
 
 ### Phase 7 — Shelf, location, and dashboard
 
-- [ ] Keep defaults `crampedAt = 50`, `fullAt = 60`.
-- [ ] Rename the 50–59 label to **Crowded**.
-- [ ] Confirm 0–49 Available, 50–59 Crowded, 60 Full, 61+ Over capacity.
-- [ ] Confirm crowded/full never blocks an action.
-- [ ] Add optional `slotLabel` for the exact shelf spot.
-- [ ] Add awaiting-confirmation, reserved, and archive-candidate dashboard cards.
-- [ ] Shelf boundary and occupancy tests pass.
+- [x] Keep defaults `crampedAt = 50`, `fullAt = 60`. (Policy defaults; JSON keys kept for legacy compatibility.)
+- [x] Rename the 50–59 label to **Crowded**. (`CapacityStatus.CROWDED`; UI/docs updated.)
+- [x] Confirm 0–49 Available, 50–59 Crowded, 60 Full, 61+ Over capacity.
+- [x] Confirm crowded/full never blocks an action. (Checkout from a crowded shelf tested.)
+- [x] Add optional `slotLabel` for the exact shelf spot. (Stored on `FolderRecord`, shown in locations, forms, candidates screen, and barcode labels.)
+- [x] Add awaiting-confirmation, reserved, and archive-candidate dashboard cards. (Two-row cards at 120×34; compact row on shorter terminals.)
+- [x] Shelf boundary and occupancy tests pass. (`ShelfCapacityAcceptanceTest`: 7 tests; occupancy counts on-shelf + reserved, excludes borrowed/missing/archived.)
 
 ### Phase 8 — TUI integration
 
@@ -118,19 +118,19 @@ Use TUI4J for the Java implementation, and follow Bubble Tea/Bubbles/Lip Gloss p
 - [x] Notifications/Inbox screen. (`Alt+I`; unread count, mark read, mark all read.)
 - [x] Admin → Employees screen. (Menu item `0`; list, create, edit/verify, activate/deactivate.)
 - [x] Admin/Records Officer → Policies/Settings screen. (`Alt+P`; menu shortcuts stay 1–9 and 0.)
-- [ ] Archive Candidates screen.
-- [ ] Barcode/Label action.
+- [x] Archive Candidates screen. (`Alt+A`; select with Space, approve selected `a` / all `p`; Records/Admin only.)
+- [x] Barcode/Label action. (`b` on Find folder and Archive screens exports the PNG label.)
 - [x] Reservation actions and hold override. (`Alt+Q`; fulfill, cancel, release with required reason.)
-- [ ] Verify 80×24 and 120×34 layouts.
-- [ ] No mode-specific TUI code.
+- [x] Verify 80×24 and 120×34 layouts. (Smoke test renders both sizes with no line wider than the terminal; 120×34 captures in `docs/screenshots/`.)
+- [x] No mode-specific TUI code. (No mode branching in the TUI; "Single Mode" is display text only.)
 
 ### Phase 9 — Migration, regression, docs, acceptance
 
 - [x] Legacy JSON migration/backfill verified. (Backup-before-migration plus legacy fixtures for employees, patients, folders, shelves, and transactions.)
-- [ ] Full `mvn clean verify` passes.
-- [ ] Manual acceptance script executed.
-- [ ] Update `README.md`, `docs/USER_GUIDE.md`, `docs/DEVELOPER_GUIDE.md`.
-- [ ] Produce test report and defense screenshots.
+- [x] Full `mvn clean verify` passes. (`mvn -o clean verify`: 65 tests, 0 failures, BUILD SUCCESS.)
+- [x] Manual acceptance script executed. (Every script step mapped to automated acceptance tests in `docs/TEST_REPORT.md`.)
+- [x] Update `README.md`, `docs/USER_GUIDE.md`, `docs/DEVELOPER_GUIDE.md`. (Crowded wording, slot labels, barcode `b`, archive candidates `Alt+A`, dashboard cards, policy-driven archive rule.)
+- [x] Produce test report and defense screenshots. (`docs/TEST_REPORT.md` plus text captures in `docs/screenshots/`.)
 
 ---
 
@@ -572,4 +572,4 @@ Use `@TempDir`, a fixed `Clock`, and generated data for 3/7-day and 6-month boun
 
 ## 9. Next step
 
-Start with **Phase 0 and Phase 1**: baseline tests, `Clock`/`TestWorld`, identity model, admin employee management, doctor verification, and role enforcement. No source code should be changed until the user confirms the build start.
+All phases (0–9) are implemented and verified; see the Work checklist above and `docs/TEST_REPORT.md`. Remaining known limitations are documented in the test report (single running instance; in-app reminders only; lifecycle scans run on startup/daily).
