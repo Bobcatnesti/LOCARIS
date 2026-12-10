@@ -168,6 +168,12 @@ public final class ArchiveService {
 
     /** Package-internal write used by circulation after its own authorization check. */
     FolderRecord save(FolderRecord folder) throws java.io.IOException {
+        synchronized (storage) {
+            return saveLocked(folder);
+        }
+    }
+
+    private FolderRecord saveLocked(FolderRecord folder) throws java.io.IOException {
         Validation.required(folder.folderNumber(), "Folder number");
         List<FolderRecord> folders = new ArrayList<>(list());
         int index = indexOf(folders, folder.id());

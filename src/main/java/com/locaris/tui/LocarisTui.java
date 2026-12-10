@@ -46,6 +46,7 @@ import com.williamcallahan.tui4j.compat.lipgloss.Position;
 import com.williamcallahan.tui4j.compat.lipgloss.Style;
 
 import java.io.IOException;
+import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
@@ -922,21 +923,29 @@ public final class LocarisTui implements Model {
             showSuccess("Patient and folder " + values[5].toUpperCase(Locale.ROOT) + " added.");
         } else {
             Patient existing = patients.findById(editingId).orElseThrow();
-            patient = patients.update(new Patient(existing.id(), values[0], values[2], dob, values[3], values[4], existing.createdAt()), user.username());
-            Optional<FolderRecord> folder = archive.list().stream().filter(f -> f.patientId().equals(patient.id())).findFirst();
+            Validation.required(values[0], "Patient number");
+            Validation.required(values[2], "Full name");
+            patients.findByNumber(values[0])
+                    .filter(other -> !other.id().equals(existing.id()))
+                    .ifPresent(other -> { throw new IllegalArgumentException(
+                            "Patient number " + values[0].toUpperCase(Locale.ROOT) + " already exists."); });
+            // Apply the folder change first: if it fails (duplicate folder
+            // number, unknown shelf), the patient record stays untouched.
+            Optional<FolderRecord> folder = archive.list().stream().filter(f -> f.patientId().equals(existing.id())).findFirst();
             if (folder.isPresent()) {
                 FolderRecord previous = folder.get();
-                archive.update(new FolderRecord(previous.id(), patient.id(), values[5], values[6], previous.archived(),
+                archive.update(new FolderRecord(previous.id(), existing.id(), values[5], values[6], previous.archived(),
                         previous.archiveBox(), previous.status(), previous.borrower(), previous.department(),
-                        previous.runner(), previous.dueDate(), LocalDate.now(), previous.createdAt(),
+                        previous.runner(), previous.dueDate(), LocalDate.now(Clock.systemDefaultZone()), previous.createdAt(),
                         previous.missingSince(), previous.claimByEmployeeId(), previous.claimRecordedBy(),
                         previous.claimAt(), previous.claimExpiresAt(), previous.reservedForRequestId(),
                         previous.reservedUntil(), values[7]), user.username());
             } else if (!values[5].isBlank() || !values[6].isBlank()) {
                 Validation.required(values[5], "Folder number");
                 Validation.required(values[6], "Shelf code");
-                archive.create(patient.id(), values[5], values[6], values[7], user.username());
+                archive.create(existing.id(), values[5], values[6], values[7], user.username());
             }
+            patient = patients.update(new Patient(existing.id(), values[0], values[2], dob, values[3], values[4], existing.createdAt()), user.username());
             showSuccess("Patient record updated.");
         }
         clearForm();
@@ -1011,7 +1020,7 @@ public final class LocarisTui implements Model {
             labels = List.of("Folder no.", "Borrower", "Ward / dept", "Runner", "Due date");
             placeholders = List.of("e.g. F-00001", "borrower name", "ward or department", "nurse / orderly", "YYYY-MM-DD");
             values.add(folder == null ? "" : folder.folderNumber());
-            values.add(""); values.add(""); values.add(""); values.add(LocalDate.now().plusDays(3).format(DATE));
+            values.add(""); values.add(""); values.add(""); values.add(LocalDate.now(Clock.systemDefaultZone()).plusDays(policies.loadOrDefaults().loanDays()).format(DATE));
         } else if (kind == FormKind.RETURN) {
             labels = List.of("Folder no.", "Returned by");
             placeholders = List.of("e.g. F-00001", "person returning folder");
@@ -1074,8 +1083,8 @@ public final class LocarisTui implements Model {
         createFields(
                 List.of("Awaiting confirmation (days)", "Missing after (days)", "Claim validity (days)",
                         "Archive inactive (months)", "Reservation hold (hours)", "Reminder cooldown (hours)",
-                        "Default crowded at", "Default full at"),
-                List.of("3", "7", "7", "6", "24", "24", "50", "60"),
+                        "Default crowded at", "Default full at", "Loan period (days)"),
+                List.of("3", "7", "7", "6", "24", "24", "50", "60", "3"),
                 List.of(String.valueOf(current.awaitingConfirmationDays()),
                         String.valueOf(current.missingAfterDays()),
                         String.valueOf(current.claimValidityDays()),
@@ -1083,7 +1092,7 @@ public final class LocarisTui implements Model {
                         String.valueOf(current.reservationHoldHours()),
                         String.valueOf(current.reminderCooldownHours()),
                         String.valueOf(current.defaultCrampedAt()),
-                        String.valueOf(current.defaultFullAt())));
+                        String.valueOf(current.defaultFullAt()), String.valueOf(current.loanDays())));
     }
 
     private void submitPolicy(String[] values) throws IOException {
@@ -1095,7 +1104,7 @@ public final class LocarisTui implements Model {
                 Validation.positiveInt(values[4], "Reservation hold hours"),
                 Validation.positiveInt(values[5], "Reminder cooldown hours"),
                 Validation.positiveInt(values[6], "Default crowded at"),
-                Validation.positiveInt(values[7], "Default full at"));
+                Validation.positiveInt(values[7], "Default full at"), Validation.positiveInt(values[8], "Loan period days"));
         policies.update(user, requested);
         showSuccess("Operational policies updated.");
         clearForm();
@@ -1569,7 +1578,7 @@ public final class LocarisTui implements Model {
 
     private String plainStatusLabel(FolderRecord folder) {
         if (folder.archived() && folder.status() == FolderStatus.ON_SHELF) return "Archived *";
-        if (folder.hasActiveReservation(Instant.now())) return "Reserved";
+        if (folder.hasActiveReservation(Instant.now(Clock.systemDefaultZone()))) return "Reserved";
         return switch (folder.status()) {
             case ON_SHELF -> "On shelf";
             case BORROWED -> "Borrowed";

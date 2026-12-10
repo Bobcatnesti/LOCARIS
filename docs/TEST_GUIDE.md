@@ -48,11 +48,11 @@ Shared infrastructure:
   no real terminal needed. Style assertions compare ANSI opening codes
   (`TuiStyles.openingCode(...)`) when colours are emitted.
 
-93 tests total across 15 suites:
+96 tests total across 15 suites:
 
 | Suite | Tests | Area |
 |---|---:|---|
-| `IdentityRoleAcceptanceTest` | 11 | Accounts, hospital IDs, doctor verification |
+| `IdentityRoleAcceptanceTest` | 12 | Accounts, hospital IDs, doctor verification |
 | `PolicyServiceAcceptanceTest` | 5 | `config/policies.json` |
 | `MissingLifecycleAcceptanceTest` | 7 | Overdue → awaiting → missing, claims, reminders |
 | `QueueReservationAcceptanceTest` | 9 | Request queue + reservation holds |
@@ -83,6 +83,7 @@ Shared infrastructure:
 9. `selfRegistrationCannotClaimPrivilegedOrUnknownRoles` — public self-registration as Administrator/Records Officer is rejected (`SecurityException`), garbage roles are rejected (`IllegalArgumentException`), and no account is created.
 10. `demotedOrDeactivatedAdminSnapshotLosesManagementRights` — a stale login-time admin snapshot whose stored account was demoted to Clerk or deactivated can no longer create employees (actor is re-read from storage).
 11. `bootstrapCreatesAdminWhenFirstRecordIsNotAdmin` — with only a legacy clerk record present, `ensureBootstrapAdmin` creates a real administrator instead of returning the clerk.
+12. `bootstrapFailsClearlyWhenAdminUsernameTakenByNonAdmin` — if a non-admin account already owns the bootstrap username, startup fails with a clear `IllegalStateException` naming the remedy instead of a duplicate-username error.
 
 ### Policies — `PolicyServiceAcceptanceTest` (4)
 

@@ -32,11 +32,19 @@ public final class PolicyService {
             int reservationHoldHours,
             int reminderCooldownHours,
             int defaultCrampedAt,
-            int defaultFullAt
+            int defaultFullAt,
+            int loanDays
     ) {
+        /** Legacy 8-value construction defaults the loan period to 3 days. */
+        public Policies(int awaitingConfirmationDays, int missingAfterDays, int claimValidityDays,
+                        int archiveInactiveMonths, int reservationHoldHours, int reminderCooldownHours,
+                        int defaultCrampedAt, int defaultFullAt) {
+            this(awaitingConfirmationDays, missingAfterDays, claimValidityDays, archiveInactiveMonths,
+                    reservationHoldHours, reminderCooldownHours, defaultCrampedAt, defaultFullAt, 3);
+        }
     }
 
-    private static final Policies DEFAULTS = new Policies(3, 7, 7, 6, 24, 24, 50, 60);
+    private static final Policies DEFAULTS = new Policies(3, 7, 7, 6, 24, 24, 50, 60, 3);
 
     private final Storage storage;
     private final Clock clock;
@@ -85,7 +93,8 @@ public final class PolicyService {
                 readInt(node, "reservationHoldHours", DEFAULTS.reservationHoldHours()),
                 readInt(node, "reminderCooldownHours", DEFAULTS.reminderCooldownHours()),
                 readInt(node, "defaultCrampedAt", DEFAULTS.defaultCrampedAt()),
-                readInt(node, "defaultFullAt", DEFAULTS.defaultFullAt()));
+                readInt(node, "defaultFullAt", DEFAULTS.defaultFullAt()),
+                readInt(node, "loanDays", DEFAULTS.loanDays()));
         if (!isValid(loaded)) {
             write(DEFAULTS);
             return DEFAULTS;
@@ -163,6 +172,8 @@ public final class PolicyService {
                 "Default crowded threshold must be at least 1.");
         require(policies.defaultFullAt() > policies.defaultCrampedAt(),
                 "Default full threshold must be greater than the crowded threshold.");
+        require(policies.loanDays() >= 1 && policies.loanDays() <= 365,
+                "Loan period must be between 1 and 365 days.");
     }
 
     public static boolean isValid(Policies policies) {
@@ -198,6 +209,7 @@ public final class PolicyService {
         values.put("reminderCooldownHours", policies.reminderCooldownHours());
         values.put("defaultCrampedAt", policies.defaultCrampedAt());
         values.put("defaultFullAt", policies.defaultFullAt());
+        values.put("loanDays", policies.loanDays());
         return values;
     }
 

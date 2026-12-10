@@ -7,6 +7,7 @@ import com.locaris.modules.Storage;
 import com.locaris.storage.RecordStore;
 import com.locaris.utils.Validation;
 
+import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.Comparator;
@@ -16,10 +17,16 @@ import java.util.Optional;
 public final class PatientService {
     private final RecordStore storage;
     private final AuthorizationService authorization;
+    private final Clock clock;
 
     public PatientService(RecordStore storage) {
+        this(storage, Clock.systemDefaultZone());
+    }
+
+    public PatientService(RecordStore storage, Clock clock) {
         this.storage = storage;
         this.authorization = new AuthorizationService(storage);
+        this.clock = clock == null ? Clock.systemDefaultZone() : clock;
     }
 
     public List<Patient> list() throws java.io.IOException {
@@ -45,7 +52,7 @@ public final class PatientService {
             throw new IllegalArgumentException("Patient number " + number + " already exists.");
         }
         Patient patient = new Patient(UuidGenerator.generateV7().toString(), number, name, dateOfBirth,
-                Validation.optional(phone), Validation.optional(notes), Instant.now());
+                Validation.optional(phone), Validation.optional(notes), Instant.now(clock));
         List<Patient> patients = new java.util.ArrayList<>(list());
         patients.add(patient);
         storage.writeList(Storage.PATIENTS, patients);

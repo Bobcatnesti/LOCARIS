@@ -204,6 +204,30 @@ class IdentityRoleAcceptanceTest {
     }
 
     @Test
+    void bootstrapFailsClearlyWhenAdminUsernameTakenByNonAdmin() throws Exception {
+        try (TestWorld world = new TestWorld(dataDir)) {
+            String legacyClerk = """
+                    [{
+                      "id": "legacy-adminname",
+                      "username": "admin",
+                      "displayName": "Not An Admin",
+                      "role": "Clerk",
+                      "passwordHash": "unused",
+                      "recoveryHash": "unused",
+                      "createdAt": "2025-01-01T00:00:00Z",
+                      "active": true
+                    }]
+                    """;
+            Files.writeString(world.storage.recordPath(Storage.EMPLOYEES), legacyClerk);
+
+            IllegalStateException error = assertThrows(IllegalStateException.class,
+                    () -> world.employees.ensureBootstrapAdmin("admin", "Records Administrator",
+                            "admin123", "LOCARIS1"));
+            assertTrue(error.getMessage().contains("not an administrator"), error.getMessage());
+        }
+    }
+
+    @Test
     void legacyEmployeeRecordLoadsWithSafeDefaults() throws Exception {
         try (TestWorld world = new TestWorld(dataDir)) {
             String legacy = """

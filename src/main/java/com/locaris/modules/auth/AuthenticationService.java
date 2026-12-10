@@ -8,6 +8,7 @@ import com.locaris.storage.RecordStore;
 import com.locaris.utils.Validation;
 
 import java.io.IOException;
+import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -17,14 +18,20 @@ import java.util.Optional;
 public class AuthenticationService {
     private final RecordStore storage;
     private final PasswordService passwords;
+    private final Clock clock;
 
     public AuthenticationService(RecordStore storage) {
-        this(storage, new PasswordService());
+        this(storage, new PasswordService(), Clock.systemDefaultZone());
     }
 
     public AuthenticationService(RecordStore storage, PasswordService passwords) {
+        this(storage, passwords, Clock.systemDefaultZone());
+    }
+
+    public AuthenticationService(RecordStore storage, PasswordService passwords, Clock clock) {
         this.storage = storage;
-        this.passwords = passwords;
+        this.passwords = passwords == null ? new PasswordService() : passwords;
+        this.clock = clock == null ? Clock.systemDefaultZone() : clock;
     }
 
     public Optional<Employee> authenticate(String username, String password) throws IOException {
@@ -63,7 +70,7 @@ public class AuthenticationService {
         }
         Employee employee = new Employee(UuidGenerator.generateV7().toString(), normalized,
                 displayName.trim(), normalizedRole, "", "", "", false, "", null,
-                passwords.hash(password), passwords.hash(recovery), Instant.now(), true);
+                passwords.hash(password), passwords.hash(recovery), Instant.now(clock), true);
         List<Employee> employees = new ArrayList<>(storage.readList(Storage.EMPLOYEES, Employee.class));
         employees.add(employee);
         storage.writeList(Storage.EMPLOYEES, employees);

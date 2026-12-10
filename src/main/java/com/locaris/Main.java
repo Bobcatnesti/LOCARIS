@@ -74,6 +74,9 @@ public class Main {
         if ("1".equals(optOut) || "true".equalsIgnoreCase(optOut)) {
             return;
         }
+        if ("true".equalsIgnoreCase(System.getenv("CI"))) {
+            return;
+        }
         if (GraphicsEnvironment.isHeadless()) {
             return;
         }

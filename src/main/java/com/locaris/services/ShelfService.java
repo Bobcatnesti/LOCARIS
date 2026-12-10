@@ -8,6 +8,7 @@ import com.locaris.modules.Storage;
 import com.locaris.storage.RecordStore;
 import com.locaris.utils.Validation;
 
+import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -22,10 +23,16 @@ public final class ShelfService {
 
     private final RecordStore storage;
     private final AuthorizationService authorization;
+    private final Clock clock;
 
     public ShelfService(RecordStore storage) {
+        this(storage, Clock.systemDefaultZone());
+    }
+
+    public ShelfService(RecordStore storage, Clock clock) {
         this.storage = storage;
         this.authorization = new AuthorizationService(storage);
+        this.clock = clock == null ? Clock.systemDefaultZone() : clock;
     }
 
     public List<Shelf> list() throws java.io.IOException {
@@ -58,7 +65,7 @@ public final class ShelfService {
         if (findByCode(normalizedCode).isPresent()) {
             throw new IllegalArgumentException("Shelf " + normalizedCode + " already exists.");
         }
-        Shelf shelf = new Shelf(UuidGenerator.generateV7().toString(), normalizedCode, crampedAt, fullAt, Instant.now());
+        Shelf shelf = new Shelf(UuidGenerator.generateV7().toString(), normalizedCode, crampedAt, fullAt, Instant.now(clock));
         List<Shelf> shelves = new ArrayList<>(list());
         shelves.add(shelf);
         storage.writeList(Storage.SHELVES, shelves);

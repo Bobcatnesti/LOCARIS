@@ -916,7 +916,7 @@ class LocarisTuiSmokeTest {
 
         tui.update(new KeyPressMessage(new Key(KeyType.keyBS)));
         type(tui, "4");
-        for (int i = 0; i < 8; i++) {
+        for (int i = 0; i < 9; i++) {
             tui.update(new KeyPressMessage(new Key(KeyType.keyCR)));
         }
 

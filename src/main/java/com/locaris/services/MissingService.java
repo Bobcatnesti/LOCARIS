@@ -171,6 +171,14 @@ public final class MissingService {
      * and type per day. Safe to call at startup, daily, or before rendering.
      */
     public int applyLifecycle() throws IOException {
+        // Whole read-modify-write under the storage monitor: the daily
+        // scheduler thread must not interleave with UI mutations.
+        synchronized (storage) {
+            return applyLifecycleLocked();
+        }
+    }
+
+    private int applyLifecycleLocked() throws IOException {
         PolicyService.Policies policy = policies.loadOrDefaults();
         LocalDate today = LocalDate.now(clock);
         Instant now = clock.instant();
@@ -309,8 +317,8 @@ public final class MissingService {
             throw new IllegalArgumentException("Folder " + folderNumber + " is already marked missing.");
         }
         FolderRecord missingFolder = folder.clearClaim().clearReservation().withState(folder.archived(), folder.archiveBox(),
-                FolderStatus.MISSING, "", "", "", null, LocalDate.now(clock))
-                .withMissingSince(LocalDate.now(clock));
+                FolderStatus.MISSING, folder.borrower(), folder.department(), folder.runner(), folder.dueDate(),
+                LocalDate.now(clock)).withMissingSince(LocalDate.now(clock));
         archive.save(missingFolder);
         record("MISSING", missingFolder, staff.username(), folder.borrower(), folder.department(),
                 folder.runner(), CirculationService.location(folder), "missing",

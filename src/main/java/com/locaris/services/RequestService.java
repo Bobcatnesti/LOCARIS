@@ -147,6 +147,12 @@ public final class RequestService implements CirculationService.RequestHook {
      * unavailable.
      */
     public int refresh() throws IOException {
+        synchronized (storage) {
+            return refreshLocked();
+        }
+    }
+
+    private int refreshLocked() throws IOException {
         Instant now = clock.instant();
         ArrayList<FolderRequest> requests = new ArrayList<>(list());
         ArrayList<FolderRecord> folders = new ArrayList<>(storage.readList(Storage.FOLDERS, FolderRecord.class));
@@ -298,7 +304,7 @@ public final class RequestService implements CirculationService.RequestHook {
             throw new SecurityException("Folder " + folder.folderNumber() + " is reserved for another request.");
         }
         String nextRunner = runner == null || runner.isBlank() ? request.runner() : Validation.optional(runner);
-        LocalDate due = LocalDate.now(clock).plusDays(3);
+        LocalDate due = LocalDate.now(clock).plusDays(policies.loadOrDefaults().loanDays());
         FolderRecord checkedOut = folder.clearMissingLifecycle().clearReservation().withState(
                 folder.archived(), folder.archiveBox(), FolderStatus.BORROWED, requester.displayName(),
                 request.department(), nextRunner, due, LocalDate.now(clock));

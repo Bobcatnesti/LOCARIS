@@ -112,10 +112,14 @@ public final class DemoDataSeeder {
                                    List<Employee> nurses) throws Exception {
         int added = 0;
         LocalDate today = LocalDate.now();
-        for (int index = 1; archive.list().size() < TARGET_FOLDERS && index <= TARGET_FOLDERS * 2; index++) {
+        java.util.Set<String> existingFolders = new java.util.HashSet<>();
+        for (FolderRecord existing : archive.list()) {
+            existingFolders.add(existing.folderNumber());
+        }
+        for (int index = 1; existingFolders.size() < TARGET_FOLDERS && index <= TARGET_FOLDERS * 2; index++) {
             String patientNumber = String.format("DEMO-P-%04d", index);
             String folderNumber = String.format("DEMO-F-%04d", 1000 + index);
-            if (archive.findByNumber(folderNumber).isPresent()) continue;
+            if (existingFolders.contains(folderNumber)) continue;
 
             Patient patient = patients.findByNumber(patientNumber).orElse(null);
             if (patient == null) {
@@ -126,6 +130,7 @@ public final class DemoDataSeeder {
 
             String shelfCode = SHELF_CODES.get((index - 1) % SHELF_CODES.size());
             FolderRecord folder = archive.create(patient.id(), folderNumber, shelfCode, admin.username());
+            existingFolders.add(folderNumber);
             added++;
 
             String ward = WARDS.get((index - 1) % WARDS.size());

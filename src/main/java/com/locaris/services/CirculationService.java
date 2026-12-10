@@ -105,13 +105,15 @@ public final class CirculationService {
     public FolderRecord markMissing(String folderNumber, String actor) throws java.io.IOException {
         authorization.requireMissingHandler(actor);
         FolderRecord folder = folder(folderNumber);
-        if (folder.status() == FolderStatus.BORROWED) {
-            throw new IllegalArgumentException("A borrowed folder cannot be marked missing.");
-        }
+        // Borrowed folders may also be marked missing (e.g. reported lost by
+        // the borrower); holder/runner/due date are preserved so the missing
+        // dashboard still shows who had the folder, matching MissingService.
         FolderRecord updated = folder.clearClaim().clearReservation().withState(folder.archived(), folder.archiveBox(),
-                FolderStatus.MISSING, "", "", "", null, LocalDate.now(clock)).withMissingSince(LocalDate.now(clock));
+                FolderStatus.MISSING, folder.borrower(), folder.department(), folder.runner(), folder.dueDate(),
+                LocalDate.now(clock)).withMissingSince(LocalDate.now(clock));
         archive.save(updated);
-        record("MISSING", updated, actor, "", "", "", location(folder), "missing", "Marked missing");
+        record("MISSING", updated, actor, folder.borrower(), folder.department(), folder.runner(),
+                location(folder), "missing", "Marked missing");
         return updated;
     }
 

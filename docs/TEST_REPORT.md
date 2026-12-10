@@ -6,7 +6,7 @@
 
 ## Result
 
-`BUILD SUCCESS` — **93 tests run, 0 failures, 0 errors, 0 skipped**. The shaded
+`BUILD SUCCESS` — **96 tests run, 0 failures, 0 errors, 0 skipped**. The shaded
 package `target/locaris-1.0-SNAPSHOT.jar` is produced with
 `com.locaris.Main` as the manifest main class.
 
@@ -20,7 +20,7 @@ package `target/locaris-1.0-SNAPSHOT.jar` is produced with
 
 | Suite | Tests | Covers |
 |---|---:|---|
-| `IdentityRoleAcceptanceTest` | 11 | Employee creation rules, hospital ID uniqueness, doctor schedule, verification, login |
+| `IdentityRoleAcceptanceTest` | 12 | Employee creation rules, hospital ID uniqueness, doctor schedule, verification, login |
 | `PolicyServiceAcceptanceTest` | 5 | Policy defaults, persistence, repair of corrupt/missing file, audited edits |
 | `MissingLifecycleAcceptanceTest` | 7 | 3-day awaiting stage, 7-day missing, claims/re-confirmation, found workflow, daily reminder cooldown |
 | `QueueReservationAcceptanceTest` | 9 | Priority/FIFO order, duplicates, reserve-on-return, hold expiry to next request, override with reason, fulfillment checkout, direct-checkout auto-close, unavailable folders, persistence |
@@ -35,7 +35,7 @@ package `target/locaris-1.0-SNAPSHOT.jar` is produced with
 | `SingleInstanceLockTest` | 2 | Single-instance lock per data directory (second acquire fails clearly; reacquire after release works) |
 | `ShutdownRaceGuardTest` | 5 | tui4j command-executor shutdown race guard: only the late-resize `RejectedExecutionException` from `CommandExecutor` on exit is suppressed |
 | `ConfigDataModeTest` | 4 | `LOCARIS_DATA_MODE` parsing: production default, demo accepted case-insensitively, unknown values rejected |
-| **Total** | **93** | |
+| **Total** | **96** | |
 
 ## Manual acceptance script mapping
 

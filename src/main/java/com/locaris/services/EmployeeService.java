@@ -178,6 +178,10 @@ public class EmployeeService {
                 return existing;
             }
         }
+        if (findByUsername(username).isPresent()) {
+            throw new IllegalStateException("An account named '" + username + "' already exists but is not "
+                    + "an administrator; rename or remove it in employees.json, or create an administrator manually.");
+        }
         return insert(username, displayName, Roles.ADMIN, "ADMIN-0001", "Records", "",
                 password, recoveryCode, "bootstrap", clock.instant());
     }

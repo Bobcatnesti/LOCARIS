@@ -5,6 +5,7 @@ import com.locaris.modules.Logs;
 import com.locaris.modules.Storage;
 import com.locaris.modules.auth.AuthenticationService;
 import com.locaris.modules.auth.EmployeeInitializer;
+import com.locaris.modules.auth.PasswordService;
 import com.locaris.services.ArchiveService;
 import com.locaris.services.BarcodeService;
 import com.locaris.services.CirculationService;
@@ -23,6 +24,7 @@ import java.io.IOException;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.channels.OverlappingFileLockException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.time.Clock;
@@ -81,11 +83,15 @@ public final class LocarisApplication implements AutoCloseable {
         if (!config.isSingleMode()) {
             throw new UnsupportedOperationException("Only Single Mode is implemented in this release.");
         }
+        // Single instance per data directory: a second process would race
+        // the JSON writes. Fail fast with a clear message instead. The lock
+        // is taken before storage.initialize() so a refused launch does not
+        // even write a backup snapshot.
+        Files.createDirectories(config.dataDirectory());
+        InstanceLock lock = acquireSingleInstanceLock(config.dataDirectory());
+        Clock clock = Clock.systemDefaultZone();
         Storage storage = new Storage(config.dataDirectory());
         storage.initialize();
-        // Single instance per data directory: a second process would race
-        // the JSON writes. Fail fast with a clear message instead.
-        InstanceLock lock = acquireSingleInstanceLock(config.dataDirectory());
         if (config.isDemoMode()) {
             // Demo mode: generate the deterministic fictional dataset so the
             // app is explorable immediately. Production mode starts empty
@@ -99,12 +105,11 @@ public final class LocarisApplication implements AutoCloseable {
                 throw new IOException("Demo data seeding failed", failure);
             }
         }
-        AuthenticationService authentication = new AuthenticationService(storage);
-        EmployeeService employees = new EmployeeService(storage);
+        AuthenticationService authentication = new AuthenticationService(storage, new PasswordService(), clock);
+        EmployeeService employees = new EmployeeService(storage, null, clock);
         EmployeeInitializer.ensureDefaultEmployee(employees);
-        PatientService patients = new PatientService(storage);
-        ShelfService shelves = new ShelfService(storage);
-        Clock clock = Clock.systemDefaultZone();
+        PatientService patients = new PatientService(storage, clock);
+        ShelfService shelves = new ShelfService(storage, clock);
         PolicyService policies = new PolicyService(storage, clock);
         policies.load();
         ArchiveService archive = new ArchiveService(storage, patients, shelves, clock, policies);

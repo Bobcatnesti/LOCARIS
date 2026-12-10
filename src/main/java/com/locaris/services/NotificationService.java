@@ -51,7 +51,8 @@ public final class NotificationService {
 
     public List<Notification> list() throws IOException {
         return storage.readList(Storage.NOTIFICATIONS, Notification.class).stream()
-                .sorted(Comparator.comparing(Notification::createdAt).reversed())
+                .sorted(Comparator.comparing(Notification::createdAt,
+                        Comparator.nullsFirst(Comparator.naturalOrder())).reversed())
                 .toList();
     }
 
@@ -71,6 +72,13 @@ public final class NotificationService {
     }
 
     public Notification send(String recipientEmployeeId, String type, String folderNumber, String message)
+            throws IOException {
+        synchronized (storage) {
+            return sendLocked(recipientEmployeeId, type, folderNumber, message);
+        }
+    }
+
+    private Notification sendLocked(String recipientEmployeeId, String type, String folderNumber, String message)
             throws IOException {
         Notification notification = new Notification(UuidGenerator.generateV7().toString(),
                 recipientEmployeeId, type, folderNumber, message, clock.instant(), null);
@@ -110,6 +118,12 @@ public final class NotificationService {
     }
 
     public Notification markRead(Employee recipient, String notificationId) throws IOException {
+        synchronized (storage) {
+            return markReadLocked(recipient, notificationId);
+        }
+    }
+
+    private Notification markReadLocked(Employee recipient, String notificationId) throws IOException {
         List<Notification> notifications = new ArrayList<>(list());
         for (int i = 0; i < notifications.size(); i++) {
             Notification notification = notifications.get(i);
@@ -127,6 +141,12 @@ public final class NotificationService {
     }
 
     public int markAllRead(Employee recipient) throws IOException {
+        synchronized (storage) {
+            return markAllReadLocked(recipient);
+        }
+    }
+
+    private int markAllReadLocked(Employee recipient) throws IOException {
         List<Notification> notifications = new ArrayList<>(list());
         Instant now = clock.instant();
         int changed = 0;
