@@ -746,6 +746,54 @@ class LocarisTuiSmokeTest {
     }
 
     @Test
+    void gatedAltShortcutClearsDiscardedForm() throws Exception {
+        Storage storage = new Storage(dataDir);
+        storage.initialize();
+        AuthenticationService auth = new AuthenticationService(storage);
+        PatientService patients = new PatientService(storage);
+        ShelfService shelves = new ShelfService(storage);
+        ArchiveService archive = new ArchiveService(storage, patients, shelves);
+        CirculationService circulation = new CirculationService(storage, archive);
+        DashboardService dashboard = new DashboardService(storage, shelves);
+        EmployeeService employees = new EmployeeService(storage);
+        Employee admin = employees.ensureBootstrapAdmin("admin", "Records Administrator", "admin123", "LOCARIS1");
+        employees.create(admin, "dr.who", "Dr. Who", Roles.DOCTOR, "H-41", "Ward A",
+                "Mon-Fri", "doctor123", "recover123");
+        shelves.create("A-01", 50, 60, "admin");
+        patients.create("P-1", "Demo Patient", null, "", "", "admin");
+        PolicyService policies = new PolicyService(storage);
+        NotificationService notifications = new NotificationService(storage);
+        MissingService missing = new MissingService(storage, archive, notifications, policies,
+                java.time.Clock.systemDefaultZone());
+        RequestService requests = new RequestService(storage, archive, policies, notifications,
+                java.time.Clock.systemDefaultZone());
+        circulation.setRequestHook(requests);
+        BarcodeService barcodes = new BarcodeService(dataDir, archive);
+        LocarisTui tui = new LocarisTui(new Config(), storage, auth, patients, shelves, archive,
+                circulation, dashboard, employees, policies, notifications, missing, requests, barcodes);
+
+        tui.update(new WindowSizeMessage(120, 34));
+        type(tui, "dr.who");
+        tui.update(new KeyPressMessage(new Key(KeyType.keyHT)));
+        type(tui, "doctor123");
+        tui.update(new KeyPressMessage(new Key(KeyType.keyCR)));
+
+        // Dirty checkout form, then Alt+N (gated for doctors): discard prompt.
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'2'})));
+        type(tui, "F-1");
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'n'}, true)));
+        assertTrue(tui.view().contains("Discard form changes?"), tui.view());
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'y'})));
+
+        String after = tui.view();
+        assertTrue(after.contains("Clerk access is required"), after);
+        assertTrue(!after.contains("CHECK OUT"),
+                "Discarded checkout form must not stay rendered: " + after);
+        assertTrue(after.contains("Demo Patient"),
+                "Patients list should render after the gated shortcut: " + after);
+    }
+
+    @Test
     void qLogsOutToLoginInsteadOfQuitting() throws Exception {
         Storage storage = new Storage(dataDir);
         storage.initialize();

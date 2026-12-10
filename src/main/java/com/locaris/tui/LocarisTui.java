@@ -1077,6 +1077,9 @@ public final class LocarisTui implements Model {
 
     private void startEmployeeForm(Employee employee) {
         if (!Roles.canManageEmployees(user)) {
+            if (formKind != FormKind.NONE) {
+                clearForm();
+            }
             showError("Administrator access is required to manage employee accounts.");
             return;
         }
@@ -1156,6 +1159,9 @@ public final class LocarisTui implements Model {
 
     private void startPatientForm(Patient patient) throws IOException {
         if (!Roles.canManageFolders(user)) {
+            if (formKind != FormKind.NONE) {
+                clearForm();
+            }
             showError("Administrator, Records Officer, or Clerk access is required "
                     + "to manage patients, folders, and shelves.");
             return;
@@ -1183,6 +1189,9 @@ public final class LocarisTui implements Model {
 
     private void startShelfForm(Shelf shelf) {
         if (!Roles.canManageFolders(user)) {
+            if (formKind != FormKind.NONE) {
+                clearForm();
+            }
             showError("Administrator, Records Officer, or Clerk access is required "
                     + "to manage patients, folders, and shelves.");
             return;

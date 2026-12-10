@@ -31,7 +31,7 @@ package `target/locaris-1.0-SNAPSHOT.jar` is produced with
 | `LegacyRecordCompatibilityTest` | 1 | Pre-existing JSON shapes load with safe defaults |
 | `SingleModePersistenceTest` | 7 | JSON persistence across reopen, checkout/return/overdue, hashing/auth, corrupt-file failures, shutdown backup set |
 | `DemoDataSeederAcceptanceTest` | 1 | Deterministic demo dataset (20 employees, 4 shelves, 153 folders), idempotent rerun |
-| `LocarisTuiSmokeTest` | 25 | Login frame, sign-in/navigation, patient rollback on bad folder, delete confirmation, employee creation, policy form shortcut (`Alt+P`), missing dashboard/inbox shortcuts, request queue + label export (`b`, `Alt+Q`), archive candidates approval (`Alt+A`, Space-select, approve selected/all), rendering at 80×24 and 120×34 with no line wider than the terminal |
+| `LocarisTuiSmokeTest` | 26 | Login frame, sign-in/navigation, patient rollback on bad folder, delete confirmation, employee creation, policy form shortcut (`Alt+P`), missing dashboard/inbox shortcuts, request queue + label export (`b`, `Alt+Q`), archive candidates approval (`Alt+A`, Space-select, approve selected/all), rendering at 80×24 and 120×34 with no line wider than the terminal |
 | `SingleInstanceLockTest` | 2 | Single-instance lock per data directory (second acquire fails clearly; reacquire after release works) |
 | `ShutdownRaceGuardTest` | 5 | tui4j command-executor shutdown race guard: only the late-resize `RejectedExecutionException` from `CommandExecutor` on exit is suppressed |
 | `ConfigDataModeTest` | 4 | `LOCARIS_DATA_MODE` parsing: production default, demo accepted case-insensitively, unknown values rejected |
