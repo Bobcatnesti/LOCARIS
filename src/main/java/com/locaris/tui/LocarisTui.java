@@ -1145,10 +1145,11 @@ public final class LocarisTui implements Model {
     }
 
     /**
-     * Renders an input with a literal {@code |} inserted at its cursor
-     * position when focused. The library cursor is a reverse-video block
-     * (invisible in plain-text captures and easy to lose visually), so the
-     * pipe statically marks exactly where typing will land.
+     * Renders a focused input with its library cursor shown as a thin
+     * highlighted {@code |}: the reverse-video character under the cursor
+     * (a blank block at end-of-text) is replaced in place by the pipe, so
+     * the insertion point is a steady, skinny highlighted bar with no extra
+     * plain pipe beside it and no change to the rendered width.
      */
     private static String withPipeCursor(TextInput input) {
         String rendered = input.view();
@@ -1156,15 +1157,11 @@ public final class LocarisTui implements Model {
             return rendered;
         }
         int target = input.prompt().length() + input.position();
-        StringBuilder out = new StringBuilder(rendered.length() + 1);
+        StringBuilder out = new StringBuilder(rendered.length());
         int visible = 0;
         int i = 0;
-        boolean inserted = false;
+        boolean replaced = false;
         while (i < rendered.length()) {
-            if (!inserted && visible == target) {
-                out.append('|');
-                inserted = true;
-            }
             char c = rendered.charAt(i);
             if (c == '\u001B') {
                 int end = i + 1;
@@ -1180,13 +1177,18 @@ public final class LocarisTui implements Model {
                 }
                 out.append(rendered, i, end);
                 i = end;
+            } else if (!replaced && visible == target) {
+                out.append('|');
+                replaced = true;
+                visible++;
+                i++;
             } else {
                 out.append(c);
                 visible++;
                 i++;
             }
         }
-        if (!inserted) {
+        if (!replaced) {
             out.append('|');
         }
         return out.toString();
@@ -1201,10 +1203,10 @@ public final class LocarisTui implements Model {
         input.setPromptStyle(Style.newStyle().foreground(TuiStyles.ACCENT));
         input.setTextStyle(TuiStyles.NORMAL.copy());
         input.cursor().setStyle(TuiStyles.TITLE.copy());
-        // Hide the library's reverse-video block cursor; withPipeCursor()
-        // draws a steady thin "|" at the insertion point instead.
+        // Steady (non-blinking) cursor; withPipeCursor() renders it as a
+        // thin highlighted "|" instead of a blank block.
         input.cursor().setChar("|");
-        input.cursor().setMode(CursorMode.Hide);
+        input.cursor().setMode(CursorMode.Static);
         return input;
     }
 

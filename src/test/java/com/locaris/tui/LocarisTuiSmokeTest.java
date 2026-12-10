@@ -92,7 +92,9 @@ class LocarisTuiSmokeTest {
         // The terminal's cursor-position reply can leak a lone 'R' as the first key event.
         tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'R'})));
         String afterLeak = tui.view();
-        assertTrue(afterLeak.contains("username"),
+        String usernameLine = afterLeak.lines()
+                .filter(line -> line.contains("›")).findFirst().orElse("");
+        assertTrue(stripAnsi(usernameLine).contains("|sername"),
                 "A lone startup 'R' must not be typed into the username field: " + afterLeak);
 
         // A genuine 'R' typed afterwards still reaches the field.
@@ -478,8 +480,8 @@ class LocarisTuiSmokeTest {
         assertTrue(stripAnsi(typedLine).contains("admin|"),
                 "Pipe cursor should sit at the end of the typed text: " + typedLine);
         if (!TuiStyles.openingCode(TuiStyles.KEY).isEmpty()) {
-            assertTrue(!typedLine.contains("\u001B[7;"),
-                    "Library block highlight must stay hidden; pipe only: " + typedLine);
+            assertTrue(typedLine.contains("\u001B[7;"),
+                    "Pipe cursor should carry the reverse-video highlight: " + typedLine);
         }
     }
 
