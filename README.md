@@ -154,7 +154,7 @@ Runtime configuration is read from environment variables (template: `.env.exampl
 | `LOCARIS_NODE_PORT` | `6403` | Reserved for future network modes |
 | `LOCARIS_DEBUG` | `false` | Enables startup diagnostics |
 
-LOCARIS must be launched from an interactive terminal (it refuses to start without one, with a message explaining how to launch it), and only **one instance per data directory** can run at a time: a `locaris.lock` file in the data directory is locked for the process lifetime, so a second launch fails fast with an "already running" message instead of racing the record files.
+LOCARIS must be launched from an interactive terminal (it refuses to start without one; the explanation goes to stderr and `logs/locaris.log`, and as a desktop dialog when launched without a terminal outside headless environments), and only **one instance per data directory** can run at a time: a `locaris.lock` file in the data directory is locked for the process lifetime, so a second launch fails fast with an "already running" message instead of racing the record files.
 
 On a new data directory the bootstrap account is `admin` / `admin123`, with recovery code `LOCARIS1`. Create staff accounts through the `0 Employees` menu (administrator only) after signing in.
 

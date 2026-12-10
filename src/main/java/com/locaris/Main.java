@@ -1,7 +1,10 @@
 package com.locaris;
 
+import java.awt.GraphicsEnvironment;
 import java.nio.file.Path;
 import java.io.IOException;
+
+import javax.swing.JOptionPane;
 
 import com.locaris.modules.Logs;
 import com.locaris.modules.network.PortChecker;
@@ -44,8 +47,15 @@ public class Main {
             }
         } catch (Exception e) {
             Logs.error("LOCARIS failed to start", e);
-            System.err.println("LOCARIS could not start: "
-                    + (e.getMessage() == null || e.getMessage().isBlank() ? e.getClass().getSimpleName() : e.getMessage()));
+            String message = "LOCARIS could not start: "
+                    + (e.getMessage() == null || e.getMessage().isBlank() ? e.getClass().getSimpleName() : e.getMessage());
+            System.err.println(message);
+            if (System.console() == null) {
+                // No terminal to show the message on (e.g. double-clicked
+                // jar): surface it as a desktop dialog instead. Skipped
+                // automatically in headless environments (CI, services).
+                showWarningDialog(message);
+            }
             exitCode = 1;
         } finally {
             try {
@@ -56,6 +66,18 @@ public class Main {
             }
         }
         if (exitCode != 0) System.exit(exitCode);
+    }
+
+    /** Best-effort desktop dialog for failures that happen with no terminal. */
+    private static void showWarningDialog(String message) {
+        if (GraphicsEnvironment.isHeadless()) {
+            return;
+        }
+        try {
+            JOptionPane.showMessageDialog(null, message, "LOCARIS", JOptionPane.WARNING_MESSAGE);
+        } catch (RuntimeException ignored) {
+            // Stderr and the log file already carry the message.
+        }
     }
 
     private static boolean checkPort(Config config) {
