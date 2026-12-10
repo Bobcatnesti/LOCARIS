@@ -477,6 +477,10 @@ class LocarisTuiSmokeTest {
                 .filter(line -> line.contains("admin")).findFirst().orElse("");
         assertTrue(stripAnsi(typedLine).contains("admin|"),
                 "Pipe cursor should sit at the end of the typed text: " + typedLine);
+        if (!TuiStyles.openingCode(TuiStyles.KEY).isEmpty()) {
+            assertTrue(!typedLine.contains("\u001B[7;"),
+                    "Library block highlight must stay hidden; pipe only: " + typedLine);
+        }
     }
 
     @Test

@@ -1201,10 +1201,10 @@ public final class LocarisTui implements Model {
         input.setPromptStyle(Style.newStyle().foreground(TuiStyles.ACCENT));
         input.setTextStyle(TuiStyles.NORMAL.copy());
         input.cursor().setStyle(TuiStyles.TITLE.copy());
-        // Steady vertical-bar cursor so the insertion point is always visible;
-        // the default blinking block vanishes in its off phase.
+        // Hide the library's reverse-video block cursor; withPipeCursor()
+        // draws a steady thin "|" at the insertion point instead.
         input.cursor().setChar("|");
-        input.cursor().setMode(CursorMode.Static);
+        input.cursor().setMode(CursorMode.Hide);
         return input;
     }
 
