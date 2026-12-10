@@ -48,14 +48,14 @@ Shared infrastructure:
   no real terminal needed. Style assertions compare ANSI opening codes
   (`TuiStyles.openingCode(...)`) when colours are emitted.
 
-102 tests total across 15 suites:
+104 tests total across 15 suites:
 
 | Suite | Tests | Area |
 |---|---:|---|
-| `IdentityRoleAcceptanceTest` | 12 | Accounts, hospital IDs, doctor verification |
+| `IdentityRoleAcceptanceTest` | 13 | Accounts, hospital IDs, doctor verification |
 | `PolicyServiceAcceptanceTest` | 6 | `config/policies.json` |
 | `MissingLifecycleAcceptanceTest` | 7 | Overdue → awaiting → missing, claims, reminders |
-| `QueueReservationAcceptanceTest` | 10 | Request queue + reservation holds |
+| `QueueReservationAcceptanceTest` | 11 | Request queue + reservation holds |
 | `BarcodeAcceptanceTest` | 7 | Code 128 labels + scanner input |
 | `ArchivePolicyAcceptanceTest` | 5 | 6-month archive schedule + batch approval |
 | `ShelfCapacityAcceptanceTest` | 7 | Shelf classification, slots, dashboard |
@@ -83,7 +83,8 @@ Shared infrastructure:
 9. `selfRegistrationCannotClaimPrivilegedOrUnknownRoles` — public self-registration as Administrator/Records Officer is rejected (`SecurityException`), garbage roles are rejected (`IllegalArgumentException`), and no account is created.
 10. `demotedOrDeactivatedAdminSnapshotLosesManagementRights` — a stale login-time admin snapshot whose stored account was demoted to Clerk or deactivated can no longer create employees (actor is re-read from storage).
 11. `bootstrapCreatesAdminWhenFirstRecordIsNotAdmin` — with only a legacy clerk record present, `ensureBootstrapAdmin` creates a real administrator instead of returning the clerk.
-12. `bootstrapFailsClearlyWhenAdminUsernameTakenByNonAdmin` — if a non-admin account already owns the bootstrap username, startup fails with a clear `IllegalStateException` naming the remedy instead of a duplicate-username error.
+12. `bootstrapFailsClearlyWhenAdminUsernameTakenByNonAdmin` - if a non-admin account already owns the bootstrap username, startup fails with a clear `IllegalStateException` naming the remedy instead of a duplicate-username error.
+13. `lastAdminCannotBeDemotedOrDeactivated` — demoting the sole active administrator (even to Clerk while staying active) is refused; with a second active admin, demotion is allowed.
 
 ### Policies — `PolicyServiceAcceptanceTest` (4)
 
@@ -115,7 +116,8 @@ Shared infrastructure:
 7. `borrowedMissingAndArchivedFoldersCannotBeFulfilled` — fulfillment blocked with reasons; missing/archived requests show `UNAVAILABLE`.
 8. `onlyReceptionOrAdminMayRequestForAnotherEmployee` — on-behalf requests restricted; requester resolvable by username as well as ID.
 9. `queuePersistsAcrossServiceInstances` — requests survive reopening storage; creation is audited.
-10. `reservedCheckoutAcceptsRequesterUsername` — the hold holder can check out typing their username (not only display name/employee ID), and the request is fulfilled.
+10. `reservedCheckoutAcceptsRequesterUsername` - the hold holder can check out typing their username (not only display name/employee ID), and the request is fulfilled.
+11. `cancellingReservedHoldPromotesNextRequest` — the holder cancelling their own reserved hold cancels it and immediately promotes the next queued reserve request into the hold.
 
 ### Barcodes — `BarcodeAcceptanceTest` (7)
 

@@ -115,15 +115,19 @@ public class EmployeeService {
             if (employee.id().equals(actor.id()) && !active) {
                 throw new IllegalArgumentException("You cannot deactivate your own account.");
             }
-            if (!active && Roles.isAdmin(employee)) {
-                ensureAnotherActiveAdmin(employee.id(), employees);
-            }
             Employee updated = employee.withProfile(
                     Validation.required(displayName, "Full name").trim(),
                     normalizedRole, id, Validation.optional(department),
                     requiredSchedule(normalizedRole, schedule), active)
                     // Saving the admin-maintained profile is the verification step.
                     .withVerified(actor.username(), clock.instant());
+            long adminsAfter = employees.stream()
+                    .map(candidate -> candidate.id().equals(updated.id()) ? updated : candidate)
+                    .filter(candidate -> candidate.active() && Roles.isAdmin(candidate))
+                    .count();
+            if (adminsAfter == 0) {
+                throw new IllegalArgumentException("At least one active administrator must remain.");
+            }
             employees.set(i, updated);
             storage.writeList(Storage.EMPLOYEES, employees);
             audit("EMPLOYEE_UPDATED", actor, updated);

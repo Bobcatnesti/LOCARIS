@@ -297,6 +297,24 @@ class QueueReservationAcceptanceTest {
     }
 
     @Test
+    void cancellingReservedHoldPromotesNextRequest() throws Exception {
+        World world = world();
+        folder(world, "F-1");
+        world.circulation().checkout("F-1", world.doctor().displayName(), "Ward A", "", DUE,
+                world.admin().username());
+        FolderRequest first = request(world, world.doctor(), "F-1", "", "Emergency", true);
+        FolderRequest second = request(world, world.clerk(), "F-1", "", "Routine", true);
+        world.circulation().returnFolder("F-1", world.doctor().displayName(), world.admin().username());
+        assertEquals(RequestStatus.RESERVED, world.requests().findById(first.id()).orElseThrow().status());
+
+        world.requests().cancel(world.doctor(), first.id(), "No longer needed");
+
+        assertEquals(RequestStatus.CANCELLED, world.requests().findById(first.id()).orElseThrow().status());
+        assertEquals(RequestStatus.RESERVED, world.requests().findById(second.id()).orElseThrow().status());
+        assertEquals(second.id(), world.archive().findByNumber("F-1").orElseThrow().reservedForRequestId());
+    }
+
+    @Test
     void queuePersistsAcrossServiceInstances() throws Exception {
         World world = world();
         folder(world, "F-1");

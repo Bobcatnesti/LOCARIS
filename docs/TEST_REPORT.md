@@ -6,7 +6,7 @@
 
 ## Result
 
-`BUILD SUCCESS` — **102 tests run, 0 failures, 0 errors, 0 skipped**. The shaded
+`BUILD SUCCESS` — **104 tests run, 0 failures, 0 errors, 0 skipped**. The shaded
 package `target/locaris-1.0-SNAPSHOT.jar` is produced with
 `com.locaris.Main` as the manifest main class.
 
@@ -20,10 +20,10 @@ package `target/locaris-1.0-SNAPSHOT.jar` is produced with
 
 | Suite | Tests | Covers |
 |---|---:|---|
-| `IdentityRoleAcceptanceTest` | 12 | Employee creation rules, hospital ID uniqueness, doctor schedule, verification, login |
+| `IdentityRoleAcceptanceTest` | 13 | Employee creation rules, hospital ID uniqueness, doctor schedule, verification, login |
 | `PolicyServiceAcceptanceTest` | 6 | Policy defaults, persistence, repair of corrupt/missing file, audited edits |
 | `MissingLifecycleAcceptanceTest` | 7 | 3-day awaiting stage, 7-day missing, claims/re-confirmation, found workflow, daily reminder cooldown |
-| `QueueReservationAcceptanceTest` | 10 | Priority/FIFO order, duplicates, reserve-on-return, hold expiry to next request, override with reason, fulfillment checkout, direct-checkout auto-close, unavailable folders, persistence |
+| `QueueReservationAcceptanceTest` | 11 | Priority/FIFO order, duplicates, reserve-on-return, hold expiry to next request, override with reason, fulfillment checkout, direct-checkout auto-close, unavailable folders, persistence |
 | `BarcodeAcceptanceTest` | 7 | Code 128 B symbols/checksum/stop, pattern widths, exact folder number, scanner normalization/resolution, PNG label export, archived folder label |
 | `ArchivePolicyAcceptanceTest` | 5 | Six-month boundary (inclusive), borrowed/missing/reserved/archived exclusion, Records Officer batch approval + audit, policy-driven window, skipping newly ineligible folders, restore |
 | `ShelfCapacityAcceptanceTest` | 7 | 49/50/59/60/61 classification boundaries, crowded/full never blocks checkout, occupancy exclusions, optional slot label, dashboard awaiting/reserved/candidate counts, editable thresholds |
@@ -35,7 +35,7 @@ package `target/locaris-1.0-SNAPSHOT.jar` is produced with
 | `SingleInstanceLockTest` | 2 | Single-instance lock per data directory (second acquire fails clearly; reacquire after release works) |
 | `ShutdownRaceGuardTest` | 5 | tui4j command-executor shutdown race guard: only the late-resize `RejectedExecutionException` from `CommandExecutor` on exit is suppressed |
 | `ConfigDataModeTest` | 4 | `LOCARIS_DATA_MODE` parsing: production default, demo accepted case-insensitively, unknown values rejected |
-| **Total** | **102** | |
+| **Total** | **104** | |
 
 ## Manual acceptance script mapping
 

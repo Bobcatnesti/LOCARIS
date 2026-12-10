@@ -153,6 +153,28 @@ class IdentityRoleAcceptanceTest {
     }
 
     @Test
+    void lastAdminCannotBeDemotedOrDeactivated() throws Exception {
+        try (TestWorld world = new TestWorld(dataDir)) {
+            Employee admin = world.bootstrapAdmin();
+
+            // Demoting the sole administrator (even oneself, still active)
+            // must be refused: it would leave no active administrator.
+            assertThrows(IllegalArgumentException.class,
+                    () -> world.employees.update(admin, admin.id(), "Records Administrator", Roles.CLERK,
+                            admin.hospitalId(), "Records", "", true));
+            assertEquals(Roles.ADMIN, world.employees.findByUsername("admin").orElseThrow().role());
+
+            // With a second active administrator, demotion is allowed.
+            Employee second = world.employees.create(admin, "admin.two", "Admin Two",
+                    Roles.ADMIN, "H-8101", "", "", "admin21234", "recover123");
+            Employee demoted = world.employees.update(admin, admin.id(), "Records Administrator",
+                    Roles.CLERK, "ADMIN-0001", "Records", "", true);
+            assertEquals(Roles.CLERK, demoted.role());
+            assertEquals(Roles.ADMIN, world.employees.findByUsername("admin.two").orElseThrow().role());
+        }
+    }
+
+    @Test
     void demotedOrDeactivatedAdminSnapshotLosesManagementRights() throws Exception {
         try (TestWorld world = new TestWorld(dataDir)) {
             Employee admin = world.bootstrapAdmin();
