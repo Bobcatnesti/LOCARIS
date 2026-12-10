@@ -6,7 +6,7 @@
 
 ## Result
 
-`BUILD SUCCESS` — **104 tests run, 0 failures, 0 errors, 0 skipped**. The shaded
+`BUILD SUCCESS` — **105 tests run, 0 failures, 0 errors, 0 skipped**. The shaded
 package `target/locaris-1.0-SNAPSHOT.jar` is produced with
 `com.locaris.Main` as the manifest main class.
 

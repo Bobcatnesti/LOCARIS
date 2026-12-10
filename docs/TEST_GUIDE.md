@@ -48,7 +48,7 @@ Shared infrastructure:
   no real terminal needed. Style assertions compare ANSI opening codes
   (`TuiStyles.openingCode(...)`) when colours are emitted.
 
-104 tests total across 15 suites:
+105 tests total across 15 suites:
 
 | Suite | Tests | Area |
 |---|---:|---|
