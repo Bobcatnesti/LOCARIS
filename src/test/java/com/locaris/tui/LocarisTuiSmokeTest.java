@@ -532,6 +532,58 @@ class LocarisTuiSmokeTest {
     }
 
     @Test
+    void logoutClearsFindSearch() throws Exception {
+        Storage storage = new Storage(dataDir);
+        storage.initialize();
+        AuthenticationService auth = new AuthenticationService(storage);
+        PatientService patients = new PatientService(storage);
+        ShelfService shelves = new ShelfService(storage);
+        ArchiveService archive = new ArchiveService(storage, patients, shelves);
+        CirculationService circulation = new CirculationService(storage, archive);
+        DashboardService dashboard = new DashboardService(storage, shelves);
+        EmployeeService employees = new EmployeeService(storage);
+        employees.ensureBootstrapAdmin("admin", "Records Administrator", "admin123", "LOCARIS1");
+        PolicyService policies = new PolicyService(storage);
+        NotificationService notifications = new NotificationService(storage);
+        MissingService missing = new MissingService(storage, archive, notifications, policies,
+                java.time.Clock.systemDefaultZone());
+        RequestService requests = new RequestService(storage, archive, policies, notifications,
+                java.time.Clock.systemDefaultZone());
+        circulation.setRequestHook(requests);
+        BarcodeService barcodes = new BarcodeService(dataDir, archive);
+        LocarisTui tui = new LocarisTui(new Config(), storage, auth, patients, shelves, archive,
+                circulation, dashboard, employees, policies, notifications, missing, requests, barcodes);
+
+        tui.update(new WindowSizeMessage(120, 34));
+        type(tui, "admin");
+        tui.update(new KeyPressMessage(new Key(KeyType.keyHT)));
+        type(tui, "admin123");
+        tui.update(new KeyPressMessage(new Key(KeyType.keyCR)));
+
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyDown)));
+        type(tui, "F-9");
+        String searchLine = tui.view().lines()
+                .filter(line -> stripAnsi(line).contains("Search")).findFirst().orElse("");
+        assertTrue(stripAnsi(searchLine).contains("F-9"),
+                "Search text should be present before logout: " + searchLine);
+
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyUp)));
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'q'})));
+        assertTrue(tui.view().contains("SIGN IN"), tui.view());
+
+        type(tui, "admin");
+        tui.update(new KeyPressMessage(new Key(KeyType.keyHT)));
+        type(tui, "admin123");
+        tui.update(new KeyPressMessage(new Key(KeyType.keyCR)));
+        String clearedLine = tui.view().lines()
+                .filter(line -> stripAnsi(line).contains("Search")).findFirst().orElse("");
+        assertTrue(stripAnsi(clearedLine).contains("folder no., patient"),
+                "Search placeholder should be back after re-login: " + clearedLine);
+        assertTrue(!stripAnsi(clearedLine).contains("F-9"),
+                "Previous user's search text must not survive logout: " + clearedLine);
+    }
+
+    @Test
     void qLogsOutToLoginInsteadOfQuitting() throws Exception {
         Storage storage = new Storage(dataDir);
         storage.initialize();
@@ -1009,6 +1061,11 @@ class LocarisTuiSmokeTest {
         tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'a'})));
         assertTrue(archive.findByNumber("F-OLD").orElseThrow().archived(),
                 "Approving from the candidates screen must archive the folder.");
+        var archiveTransaction = storage.readList(Storage.TRANSACTIONS, com.locaris.models.Transaction.class).stream()
+                .filter(t -> "ARCHIVE".equals(t.action()) && "F-OLD".equals(t.folderNumber()))
+                .findFirst().orElseThrow();
+        assertTrue(archiveTransaction.fromLocation().contains("A-01"),
+                "Movement log FROM should be the shelf, was: " + archiveTransaction.fromLocation());
         assertTrue(tui.view().contains("approved and moved"), tui.view());
     }
 

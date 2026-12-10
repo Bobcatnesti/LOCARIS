@@ -153,6 +153,57 @@ class IdentityRoleAcceptanceTest {
     }
 
     @Test
+    void demotedOrDeactivatedAdminSnapshotLosesManagementRights() throws Exception {
+        try (TestWorld world = new TestWorld(dataDir)) {
+            Employee admin = world.bootstrapAdmin();
+            Employee secondAdmin = world.employees.create(admin, "admin.two", "Admin Two",
+                    Roles.ADMIN, "H-8001", "", "", "admin21234", "recover123");
+
+            // Demote in storage; the stale login-time snapshot still says Admin.
+            world.employees.update(admin, secondAdmin.id(), "Admin Two", Roles.CLERK,
+                    "H-8001", "", "", true);
+            assertThrows(SecurityException.class,
+                    () -> world.employees.create(secondAdmin, "dr.bad3", "Dr. Bad", Roles.DOCTOR,
+                            "H-8002", "", "Mon-Fri", "doctor123", "recover123"));
+
+            // Deactivation also revokes rights for a stale snapshot.
+            Employee thirdAdmin = world.employees.create(admin, "admin.three", "Admin Three",
+                    Roles.ADMIN, "H-8003", "", "", "admin31234", "recover123");
+            world.employees.setActive(admin, thirdAdmin.id(), false);
+            assertThrows(SecurityException.class,
+                    () -> world.employees.create(thirdAdmin, "dr.bad4", "Dr. Bad", Roles.DOCTOR,
+                            "H-8004", "", "Mon-Fri", "doctor123", "recover123"));
+        }
+    }
+
+    @Test
+    void bootstrapCreatesAdminWhenFirstRecordIsNotAdmin() throws Exception {
+        try (TestWorld world = new TestWorld(dataDir)) {
+            String legacyClerk = """
+                    [{
+                      "id": "legacy-clerk",
+                      "username": "old.clerk",
+                      "displayName": "Old Clerk",
+                      "role": "Clerk",
+                      "passwordHash": "unused",
+                      "recoveryHash": "unused",
+                      "createdAt": "2025-01-01T00:00:00Z",
+                      "active": true
+                    }]
+                    """;
+            Files.writeString(world.storage.recordPath(Storage.EMPLOYEES), legacyClerk);
+
+            Employee admin = world.employees.ensureBootstrapAdmin("admin", "Records Administrator",
+                    "admin123", "LOCARIS1");
+
+            assertEquals(Roles.ADMIN, admin.role());
+            assertEquals(2, world.employees.list().size());
+            assertTrue(world.employees.findByUsername("admin").isPresent());
+            assertTrue(world.employees.findByUsername("old.clerk").isPresent());
+        }
+    }
+
+    @Test
     void legacyEmployeeRecordLoadsWithSafeDefaults() throws Exception {
         try (TestWorld world = new TestWorld(dataDir)) {
             String legacy = """

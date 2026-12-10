@@ -110,9 +110,17 @@ public final class PolicyService {
      * value individually so the history can be reconstructed.
      */
     public Policies update(Employee actor, Policies requested) throws IOException {
-        if (!Roles.canManageOperationalPolicies(actor)) {
+        // Re-read the actor from storage: a login-time snapshot must not keep
+        // policy rights after the account was demoted or deactivated.
+        String actorName = actor == null ? null : actor.username();
+        Employee fresh = actorName == null ? null : storage.readList(Storage.EMPLOYEES, Employee.class).stream()
+                .filter(Employee::active)
+                .filter(employee -> employee.username().equalsIgnoreCase(actorName))
+                .findFirst().orElse(null);
+        if (fresh == null || !Roles.canManageOperationalPolicies(fresh)) {
             throw new SecurityException("Only an administrator or Records Officer may change policies.");
         }
+        actor = fresh;
         validate(requested);
         Policies current = load();
         if (current.equals(requested)) {

@@ -48,12 +48,12 @@ Shared infrastructure:
   no real terminal needed. Style assertions compare ANSI opening codes
   (`TuiStyles.openingCode(...)`) when colours are emitted.
 
-88 tests total across 15 suites:
+93 tests total across 15 suites:
 
 | Suite | Tests | Area |
 |---|---:|---|
-| `IdentityRoleAcceptanceTest` | 9 | Accounts, hospital IDs, doctor verification |
-| `PolicyServiceAcceptanceTest` | 4 | `config/policies.json` |
+| `IdentityRoleAcceptanceTest` | 11 | Accounts, hospital IDs, doctor verification |
+| `PolicyServiceAcceptanceTest` | 5 | `config/policies.json` |
 | `MissingLifecycleAcceptanceTest` | 7 | Overdue → awaiting → missing, claims, reminders |
 | `QueueReservationAcceptanceTest` | 9 | Request queue + reservation holds |
 | `BarcodeAcceptanceTest` | 7 | Code 128 labels + scanner input |
@@ -62,8 +62,8 @@ Shared infrastructure:
 | `ServiceAuthorizationAcceptanceTest` | 3 | Role matrix enforced in services |
 | `LegacyRecordCompatibilityTest` | 1 | Old JSON shapes still load |
 | `DemoDataSeederAcceptanceTest` | 1 | Demo dataset + every demo login |
-| `SingleModePersistenceTest` | 5 | Storage, hashing, backups |
-| `LocarisTuiSmokeTest` | 21 | TUI model: rendering, keys, forms, overlays |
+| `SingleModePersistenceTest` | 6 | Storage, hashing, backups |
+| `LocarisTuiSmokeTest` | 22 | TUI model: rendering, keys, forms, overlays |
 | `ShutdownRaceGuardTest` | 5 | tui4j shutdown-race suppression |
 | `SingleInstanceLockTest` | 2 | One running instance per data directory |
 | `ConfigDataModeTest` | 4 | `LOCARIS_DATA_MODE` (production vs demo) parsing |
@@ -81,6 +81,8 @@ Shared infrastructure:
 7. `inactiveAccountCannotBorrow` — deactivated accounts cannot check folders out.
 8. `legacyEmployeeRecordLoadsWithSafeDefaults` — an old employee JSON record (no hospital ID/verification fields) loads with defaults.
 9. `selfRegistrationCannotClaimPrivilegedOrUnknownRoles` — public self-registration as Administrator/Records Officer is rejected (`SecurityException`), garbage roles are rejected (`IllegalArgumentException`), and no account is created.
+10. `demotedOrDeactivatedAdminSnapshotLosesManagementRights` — a stale login-time admin snapshot whose stored account was demoted to Clerk or deactivated can no longer create employees (actor is re-read from storage).
+11. `bootstrapCreatesAdminWhenFirstRecordIsNotAdmin` — with only a legacy clerk record present, `ensureBootstrapAdmin` creates a real administrator instead of returning the clerk.
 
 ### Policies — `PolicyServiceAcceptanceTest` (4)
 
@@ -88,6 +90,7 @@ Shared infrastructure:
 2. `invalidOrPartialPolicyFileIsRepairedInsteadOfBlockingStartup` — corrupt/partial values fall back per-field instead of crashing.
 3. `adminAndRecordsOfficerCanUpdateAndEveryChangeIsAudited` — edits persist and each changed value writes a `POLICY_UPDATED` audit event (actor, old, new).
 4. `clerkCannotChangePoliciesAndInvalidValuesAreRejected` — role restriction + validation (e.g. missing-after must exceed awaiting days).
+5. `demotedOfficerSnapshotCanNoLongerUpdatePolicies` — a stale Records Officer snapshot whose stored account was demoted to Clerk can no longer update policies (actor re-read from storage).
 
 ### Missing lifecycle — `MissingLifecycleAcceptanceTest` (7)
 
@@ -160,6 +163,7 @@ Shared infrastructure:
 3. `authenticationHashesPasswordsAndSupportsRecovery` — passwords are PBKDF2-hashed (never stored in plain text), wrong passwords fail, recovery-code reset works.
 4. `emptyRecordFileFailsClearlyInsteadOfLookingLikeAnEmptyStore` — a zero-byte JSON record fails loudly instead of masquerading as an empty database.
 5. `shutdownBackupIncludesRecordsAuditAndConfiguration` — shutdown backup copies the 7 record JSONs + audit log + both config files (10 files).
+6. `circulationUsesInjectedClock` — with a fixed clock, checkout's last-activity date, default due date (+3 days), and transaction timestamp all come from the injected clock.
 
 ### TUI smoke tests — `LocarisTuiSmokeTest` (13)
 
@@ -175,7 +179,7 @@ These drive the real `LocarisTui` model with window-size and key events:
 8. `adminEditsOperationalPoliciesFromKeyboardShortcut` — `Alt+P` opens the policy form; editing and submitting persists the new value.
 9. `missingDashboardAndInboxOpenFromShortcuts` — `Alt+M` shows awaiting/missing tabs; `Alt+I` opens the inbox.
 10. `requestQueueOpensFromShortcutAndShowsRequestForm` — `b` exports a label PNG for the selected folder; `Alt+Q` opens the queue; `n` opens the new-request form.
-11. `archiveCandidatesScreenApprovesSelectedFolder` — `Alt+A` lists an inactive folder; `a` approves/archives it with a success notice.
+11. `archiveCandidatesScreenApprovesSelectedFolder` — `Alt+A` lists an inactive folder; `a` approves/archives it with a success notice, and the ARCHIVE transaction logs FROM the shelf it came from.
 12. `archiveCandidatesSpaceSelectsThenApprovesSelectedAndAll` — real Space (`KeySpace`) toggles `[x]` selection; `a` archives only the selected folder; `p` archives the rest.
 13. `rendersAtSmallAndLargeReferenceLayouts` — at both 80×24 and 120×34 the view renders the shell with no line wider than the terminal.
 14. `findFolderRowHighlightFollowsTableFocus` — the folder row is highlighted only while the table itself has focus (not at the menu, not while the search box has focus); ↑ back to the menu clears it. (Verified with forced ANSI colour; assertions are conditional where no colour profile is emitted.)
@@ -186,6 +190,7 @@ These drive the real `LocarisTui` model with window-size and key events:
 19. `qLogsOutToLoginInsteadOfQuitting` — after sign-in, `q` returns to the sign-in screen (from the menu and from an overlay); signing back in works. Exiting the program is `Esc` at sign-in or Ctrl+C.
 20. `focusedInputCursorBlinks` — the focused input's library block cursor blinks: driving the blink loop (initial blink message → execute returned command → feed tick back, unwrapping batches like the Program runtime) toggles the reverse-video cursor off and on, the loop sustains itself via commands returned through `LocarisTui.update()` forwarding, and moving focus (Tab) restarts the loop for the newly focused field. No literal pipe is drawn.
 21. `requestQueueScreenRefreshesHoldsOnEntry` — with a 24h hold expired in storage (mutable clock advanced, no refresh yet), opening the queue via menu digit 5 refreshes first: the expired hold disappears instead of showing stale RESERVED.
+22. `logoutClearsFindSearch` — typing a Find query, logging out with `q`, and signing back in shows the empty search placeholder again, not the previous user's query.
 21. `SingleInstanceLockTest` (suite sort order aside) — a second acquire of the per-data-directory lock fails with an "already running" message, and the lock can be reacquired after release. The companion no-terminal guard in `LocarisApplication.run()` (refuses to start the TUI when `System.console()` is null) is verified live rather than unit-tested, since test JVMs have no console.
 
 ### Shutdown race guard — `ShutdownRaceGuardTest` (5)

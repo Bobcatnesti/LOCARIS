@@ -70,6 +70,10 @@ public class Main {
 
     /** Best-effort desktop dialog for failures that happen with no terminal. */
     private static void showWarningDialog(String message) {
+        String optOut = System.getenv("LOCARIS_NO_DIALOG");
+        if ("1".equals(optOut) || "true".equalsIgnoreCase(optOut)) {
+            return;
+        }
         if (GraphicsEnvironment.isHeadless()) {
             return;
         }

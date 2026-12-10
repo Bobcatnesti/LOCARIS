@@ -110,4 +110,28 @@ class SingleModePersistenceTest {
                     "Records (7), audit (1), and config (2) are all backed up.");
         }
     }
+
+    @Test
+    void circulationUsesInjectedClock() throws Exception {
+        Storage storage = new Storage(dataDir);
+        storage.initialize();
+        new EmployeeService(storage).ensureBootstrapAdmin("admin", "Records Administrator", "admin123", "LOCARIS1");
+        PatientService patients = new PatientService(storage);
+        ShelfService shelves = new ShelfService(storage);
+        ArchiveService archive = new ArchiveService(storage, patients, shelves);
+        var clock = new com.locaris.acceptance.MutableClock(java.time.Instant.parse("2026-01-05T09:00:00Z"));
+        CirculationService circulation = new CirculationService(storage, archive, clock);
+        shelves.create("B-01", 50, 60, "admin");
+        Patient patient = patients.create("P-00002", "Grace Hopper", null, "", "", "admin");
+        archive.create(patient.id(), "F-00002", "B-01", "admin");
+
+        var checkedOut = circulation.checkout("F-00002", "Dr. Reed", "Ward A", "", null, "admin");
+
+        assertEquals(java.time.LocalDate.of(2026, 1, 5), checkedOut.lastActivity());
+        assertEquals(java.time.LocalDate.of(2026, 1, 8), checkedOut.dueDate(),
+                "Default due date is clock-date + 3 days.");
+        var transaction = storage.readList(Storage.TRANSACTIONS, com.locaris.models.Transaction.class).stream()
+                .filter(t -> "CHECKOUT".equals(t.action())).findFirst().orElseThrow();
+        assertEquals(java.time.Instant.parse("2026-01-05T09:00:00Z"), transaction.timestamp());
+    }
 }

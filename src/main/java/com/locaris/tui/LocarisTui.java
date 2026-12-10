@@ -610,8 +610,10 @@ public final class LocarisTui implements Model {
             return;
         }
         var approved = archive.approveCandidates(user, ids);
+        Map<String, FolderRecord> beforeById = new HashMap<>();
+        rows.forEach(folder -> beforeById.put(folder.id(), folder));
         for (FolderRecord folder : approved) {
-            circulation.archiveEvent(folder, user.username());
+            circulation.archiveEvent(beforeById.getOrDefault(folder.id(), folder), folder, user.username());
         }
         candidateSelection.clear();
         tableCursor = 0;
@@ -738,6 +740,7 @@ public final class LocarisTui implements Model {
         contentZone = false;
         queryFocused = false;
         tableFocused = false;
+        queryInput.setValue("");
         queryInput.blur();
     }
 

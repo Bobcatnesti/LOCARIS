@@ -102,4 +102,22 @@ class PolicyServiceAcceptanceTest {
             assertFalse(current.equals(new Policies(3, 8, 7, 6, 24, 24, 50, 60)));
         }
     }
+
+    @Test
+    void demotedOfficerSnapshotCanNoLongerUpdatePolicies() throws Exception {
+        try (TestWorld world = new TestWorld(dataDir)) {
+            Employee admin = world.bootstrapAdmin();
+            Employee officer = world.employees.create(admin, "officer.two", "Officer Two",
+                    Roles.RECORDS_OFFICER, "H-7101", "Records", "", "officer123", "recover123");
+            world.employees.update(admin, officer.id(), "Officer Two", Roles.CLERK,
+                    "H-7101", "Records", "", true);
+            PolicyService policies = new PolicyService(world.storage, world.clock);
+
+            // The officer snapshot still says Records Officer, but the stored
+            // account is now a clerk, so policy edits must be refused.
+            assertThrows(SecurityException.class,
+                    () -> policies.update(officer, new Policies(3, 8, 7, 6, 24, 24, 50, 60)));
+            assertEquals(policies.defaults(), policies.load());
+        }
+    }
 }

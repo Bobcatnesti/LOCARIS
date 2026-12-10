@@ -173,9 +173,10 @@ public class EmployeeService {
     /** Creates the first administrator for a brand-new data directory. */
     public Employee ensureBootstrapAdmin(String username, String displayName, String password,
                                          String recoveryCode) throws IOException {
-        List<Employee> existing = list();
-        if (!existing.isEmpty()) {
-            return existing.get(0);
+        for (Employee existing : list()) {
+            if (Roles.isAdmin(existing)) {
+                return existing;
+            }
         }
         return insert(username, displayName, Roles.ADMIN, "ADMIN-0001", "Records", "",
                 password, recoveryCode, "bootstrap", clock.instant());
@@ -240,8 +241,16 @@ public class EmployeeService {
         }
     }
 
-    private void requireAdmin(Employee actor, String action) {
-        if (!Roles.canManageEmployees(actor)) {
+    private void requireAdmin(Employee actor, String action) throws IOException {
+        if (actor == null) {
+            throw new SecurityException("Only an administrator may " + action + ".");
+        }
+        // Re-read the actor from storage: a login-time snapshot must not keep
+        // admin rights after the account was demoted or deactivated.
+        Employee fresh = findByUsername(actor.username())
+                .filter(Employee::active)
+                .orElseThrow(() -> new SecurityException("Unknown or inactive account: " + actor.username()));
+        if (!Roles.canManageEmployees(fresh)) {
             throw new SecurityException("Only an administrator may " + action + ".");
         }
     }

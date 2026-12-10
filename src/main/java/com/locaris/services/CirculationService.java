@@ -8,6 +8,7 @@ import com.locaris.modules.Storage;
 import com.locaris.storage.RecordStore;
 import com.locaris.utils.Validation;
 
+import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
@@ -27,12 +28,18 @@ public final class CirculationService {
     private final RecordStore storage;
     private final ArchiveService archive;
     private final AuthorizationService authorization;
+    private final Clock clock;
     private RequestHook requestHook;
 
     public CirculationService(RecordStore storage, ArchiveService archive) {
+        this(storage, archive, Clock.systemDefaultZone());
+    }
+
+    public CirculationService(RecordStore storage, ArchiveService archive, Clock clock) {
         this.storage = storage;
         this.archive = archive;
         this.authorization = new AuthorizationService(storage);
+        this.clock = clock == null ? Clock.systemDefaultZone() : clock;
     }
 
     public void setRequestHook(RequestHook requestHook) {
@@ -50,9 +57,9 @@ public final class CirculationService {
         String who = Validation.required(borrower, "Borrower");
         String dept = Validation.required(department, "Ward / department");
         if (requestHook != null) requestHook.beforeCheckout(folder, who, actor);
-        LocalDate due = dueDate == null ? LocalDate.now().plusDays(3) : dueDate;
+        LocalDate due = dueDate == null ? LocalDate.now(clock).plusDays(3) : dueDate;
         FolderRecord updated = folder.clearMissingLifecycle().clearReservation().withState(folder.archived(), folder.archiveBox(),
-                FolderStatus.BORROWED, who, dept, Validation.optional(runner), due, LocalDate.now());
+                FolderStatus.BORROWED, who, dept, Validation.optional(runner), due, LocalDate.now(clock));
         archive.save(updated);
         record("CHECKOUT", updated, actor, who, dept, runner,
                 location(folder), "borrowed", "Checked out until " + due);
@@ -68,7 +75,7 @@ public final class CirculationService {
         }
         String by = Validation.optional(returnedBy);
         FolderRecord updated = folder.clearMissingLifecycle().clearReservation().withState(folder.archived(), folder.archiveBox(),
-                FolderStatus.ON_SHELF, "", "", "", null, LocalDate.now());
+                FolderStatus.ON_SHELF, "", "", "", null, LocalDate.now(clock));
         archive.save(updated);
         record("RETURN", updated, actor, by, "", "", location(folder), location(updated),
                 "Returned by " + (by.isBlank() ? "unspecified" : by));
@@ -88,7 +95,7 @@ public final class CirculationService {
         String nextRunner = Validation.optional(runner);
         FolderRecord updated = folder.withState(folder.archived(), folder.archiveBox(), folder.status(),
                 folder.borrower(), destination, nextRunner.isBlank() ? folder.runner() : nextRunner,
-                folder.dueDate(), LocalDate.now());
+                folder.dueDate(), LocalDate.now(clock));
         archive.save(updated);
         record("TRANSFER", updated, actor, folder.borrower(), destination, updated.runner(),
                 from.isBlank() ? folder.department() : from, destination, "Ward transfer");
@@ -102,7 +109,7 @@ public final class CirculationService {
             throw new IllegalArgumentException("A borrowed folder cannot be marked missing.");
         }
         FolderRecord updated = folder.clearClaim().clearReservation().withState(folder.archived(), folder.archiveBox(),
-                FolderStatus.MISSING, "", "", "", null, LocalDate.now()).withMissingSince(LocalDate.now());
+                FolderStatus.MISSING, "", "", "", null, LocalDate.now(clock)).withMissingSince(LocalDate.now(clock));
         archive.save(updated);
         record("MISSING", updated, actor, "", "", "", location(folder), "missing", "Marked missing");
         return updated;
@@ -148,7 +155,7 @@ public final class CirculationService {
             throws java.io.IOException {
         Transaction transaction = new Transaction(UuidGenerator.generateV7().toString(), action,
                 folder.folderNumber(), Validation.optional(actor), Validation.optional(borrower),
-                Validation.optional(department), Validation.optional(runner), from, to, Instant.now(), note);
+                Validation.optional(department), Validation.optional(runner), from, to, Instant.now(clock), note);
         List<Transaction> transactions = new ArrayList<>(storage.readList(Storage.TRANSACTIONS, Transaction.class));
         transactions.add(transaction);
         storage.writeList(Storage.TRANSACTIONS, transactions);
