@@ -2,7 +2,7 @@
 
 **Saved:** 2026-12-10  
 **Project:** `C:\Users\ascen\Documents\LOCARIS`  
-**Status:** All phases (0–9) complete and verified. `mvn clean verify`: 66 tests, 0 failures. See `docs/TEST_REPORT.md`.  
+**Status:** All phases (0–9) complete and verified. `mvn clean verify`: 67 tests, 0 failures. See `docs/TEST_REPORT.md`.  
 **Delivery mode:** Single Mode. Centralized/Decentralized, if built later, change only storage and communication — no TUI changes.
 
 ---
@@ -26,7 +26,7 @@ Use TUI4J for the Java implementation, and follow Bubble Tea/Bubbles/Lip Gloss p
 **Rule:** only tick a box after the change compiles and the relevant test or manual check passes.  
 **Resume protocol:** read this checklist top to bottom, find the first `[ ]`, confirm its dependencies are `[x]`, then continue there. Update this checklist at the end of every work session.
 
-**Last updated:** 2026-12-10 after Phases 5–9 plus functional audit (`mvn -o clean verify`: 66 tests, 0 failures, BUILD SUCCESS; shade plugin 3.6.1 → 3.6.0 for offline cache). Audit also live-verified the demo dataset (20 accounts/4 shelves/153 folders, all logins) and TUI form-submit flows.
+**Last updated:** 2026-12-10 after Phases 5–9 plus functional audit (`mvn -o clean verify`: 67 tests, 0 failures, BUILD SUCCESS; shade plugin 3.6.1 → 3.6.0 for offline cache). Audit also live-verified the demo dataset (20 accounts/4 shelves/153 folders, all logins), TUI form-submit flows, and the startup cursor-reply `R` leak guard.
 
 ### Phase 0 — Baseline and safety
 

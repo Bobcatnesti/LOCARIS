@@ -113,6 +113,7 @@ public final class LocarisTui implements Model {
     private Style noticeStyle = TuiStyles.HELP;
     private Overlay overlay = Overlay.NONE;
     private int missingTab;
+    private boolean startupKeySeen;
     private final Set<String> candidateSelection = new LinkedHashSet<>();
 
     public LocarisTui(Config config, RecordStore storage, AuthenticationService authentication, PatientService patients,
@@ -155,6 +156,14 @@ public final class LocarisTui implements Model {
             return UpdateResult.from(this);
         }
         String key = keyMessage.key();
+        if (!startupKeySeen) {
+            startupKeySeen = true;
+            if (isSpuriousStartupRune(keyMessage)) {
+                // The terminal's reply to the startup cursor-position query
+                // (ESC[row;colR) can leak its final 'R' as a typed rune.
+                return UpdateResult.from(this);
+            }
+        }
         if ("ctrl+c".equals(key)) {
             return UpdateResult.from(this, QuitMessage::new);
         }
@@ -162,6 +171,12 @@ public final class LocarisTui implements Model {
             return updateAuth(keyMessage, key);
         }
         return updateApplication(keyMessage, key);
+    }
+
+    /** True for a lone unmodified 'R' rune, as leaked by a cursor-position reply. */
+    private static boolean isSpuriousStartupRune(KeyPressMessage message) {
+        char[] runes = message.runes();
+        return !message.alt() && runes != null && runes.length == 1 && runes[0] == 'R';
     }
 
     private UpdateResult<? extends Model> updateAuth(KeyPressMessage message, String key) {

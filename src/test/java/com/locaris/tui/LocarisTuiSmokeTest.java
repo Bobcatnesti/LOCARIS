@@ -66,6 +66,41 @@ class LocarisTuiSmokeTest {
     }
 
     @Test
+    void spuriousStartupCursorReplyRIsIgnored() throws Exception {
+        Storage storage = new Storage(dataDir);
+        storage.initialize();
+        AuthenticationService auth = new AuthenticationService(storage);
+        PatientService patients = new PatientService(storage);
+        ShelfService shelves = new ShelfService(storage);
+        ArchiveService archive = new ArchiveService(storage, patients, shelves);
+        CirculationService circulation = new CirculationService(storage, archive);
+        DashboardService dashboard = new DashboardService(storage, shelves);
+        EmployeeService employees = new EmployeeService(storage);
+        PolicyService policies = new PolicyService(storage);
+        NotificationService notifications = new NotificationService(storage);
+        MissingService missing = new MissingService(storage, archive, notifications, policies,
+                java.time.Clock.systemDefaultZone());
+        RequestService requests = new RequestService(storage, archive, policies, notifications,
+                java.time.Clock.systemDefaultZone());
+        circulation.setRequestHook(requests);
+        BarcodeService barcodes = new BarcodeService(dataDir, archive);
+        LocarisTui tui = new LocarisTui(new Config(), storage, auth, patients, shelves, archive,
+                circulation, dashboard, employees, policies, notifications, missing, requests, barcodes);
+
+        tui.update(new WindowSizeMessage(100, 30));
+        // The terminal's cursor-position reply can leak a lone 'R' as the first key event.
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'R'})));
+        String afterLeak = tui.view();
+        assertTrue(afterLeak.contains("username"),
+                "A lone startup 'R' must not be typed into the username field: " + afterLeak);
+
+        // A genuine 'R' typed afterwards still reaches the field.
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'R'})));
+        assertTrue(!tui.view().contains("username"),
+                "The second 'R' is real user input and must replace the placeholder.");
+    }
+
+    @Test
     void signsInAndOpensFindScreenThroughModelUpdates() throws Exception {
         Storage storage = new Storage(dataDir);
         storage.initialize();

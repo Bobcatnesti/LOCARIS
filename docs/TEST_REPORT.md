@@ -6,7 +6,7 @@
 
 ## Result
 
-`BUILD SUCCESS` — **66 tests run, 0 failures, 0 errors, 0 skipped**. The shaded
+`BUILD SUCCESS` — **67 tests run, 0 failures, 0 errors, 0 skipped**. The shaded
 package `target/locaris-1.0-SNAPSHOT.jar` is produced with
 `com.locaris.Main` as the manifest main class.
 
@@ -31,8 +31,8 @@ package `target/locaris-1.0-SNAPSHOT.jar` is produced with
 | `LegacyRecordCompatibilityTest` | 1 | Pre-existing JSON shapes load with safe defaults |
 | `SingleModePersistenceTest` | 5 | JSON persistence across reopen, checkout/return/overdue, hashing/auth, corrupt-file failures, shutdown backup set |
 | `DemoDataSeederAcceptanceTest` | 1 | Deterministic demo dataset (20 employees, 4 shelves, 153 folders), idempotent rerun |
-| `LocarisTuiSmokeTest` | 9 | Login frame, sign-in/navigation, patient rollback on bad folder, delete confirmation, employee creation, policy form shortcut (`Alt+P`), missing dashboard/inbox shortcuts, request queue + label export (`b`, `Alt+Q`), archive candidates approval (`Alt+A`, Space-select, approve selected/all), rendering at 80×24 and 120×34 with no line wider than the terminal |
-| **Total** | **66** | |
+| `LocarisTuiSmokeTest` | 10 | Login frame, sign-in/navigation, patient rollback on bad folder, delete confirmation, employee creation, policy form shortcut (`Alt+P`), missing dashboard/inbox shortcuts, request queue + label export (`b`, `Alt+Q`), archive candidates approval (`Alt+A`, Space-select, approve selected/all), rendering at 80×24 and 120×34 with no line wider than the terminal |
+| **Total** | **67** | |
 
 ## Manual acceptance script mapping
 
@@ -69,6 +69,8 @@ For live screenshots during the defense, run `mvn exec:java
 with `com.locaris.core.DemoDataSeeder` first.
 
 ## Known limitations
+
+- The real-terminal startup can leak the trailing `R` of the cursor-position reply (`ESC[row;colR`, sent because tui4j's `JLineTerminalInfoProvider` issues `ESC[6n`) into the first text field as a typed rune. The TUI swallows a lone `R` arriving as the very first key event of a session (see `LocarisTui.isSpuriousStartupRune` and its smoke test), so the login username field starts empty; a genuine `R` typed afterwards still works.
 
 - Single running instance; concurrent multi-user access is a documented limitation.
 - Reminders and lifecycle scans run on startup and daily while the app is open; if the app is closed they run at next startup. Notifications are in-app only (no email/SMS).
