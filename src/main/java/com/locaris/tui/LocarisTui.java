@@ -1537,8 +1537,15 @@ public final class LocarisTui implements Model {
         String selected = TuiStyles.openingCode(TuiStyles.SELECTED);
         String[] lines = table.view().split("\n", -1);
         for (int i = 0; i < lines.length; i++) {
-            // The selected row keeps one solid highlight.
-            if (!selected.isEmpty() && lines[i].contains(selected)) continue;
+            if (!selected.isEmpty() && lines[i].contains(selected)) {
+                if (tableFocused) {
+                    // The selected row keeps one solid highlight.
+                    continue;
+                }
+                // The table styles its cursor row even when unfocused; drop
+                // the selection style so only a focused table highlights a row.
+                lines[i] = lines[i].replace(selected, "");
+            }
             lines[i] = switch (screen) {
                 case 0, 6 -> colorFolderStatus(lines[i]);
                 case 4 -> lines[i].replaceAll("\\b\\d+ d\\b", TuiStyles.CRIT_STYLE.render("$0"));
@@ -1683,7 +1690,7 @@ public final class LocarisTui implements Model {
     private String movementBody() throws IOException {
         refreshTable();
         List<Transaction> rows = transactions();
-        return (rows.isEmpty() ? TuiStyles.HELP.render("No movements recorded yet.") : table.view())
+        return (rows.isEmpty() ? TuiStyles.HELP.render("No movements recorded yet.") : tableView())
                 + "\n\n" + TuiStyles.keyHints("↑↓ scroll  l logout  Esc menu");
     }
 

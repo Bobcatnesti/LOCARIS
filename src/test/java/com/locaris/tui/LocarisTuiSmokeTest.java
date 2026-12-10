@@ -285,6 +285,70 @@ class LocarisTuiSmokeTest {
     }
 
     @Test
+    void findFolderRowHighlightFollowsTableFocus() throws Exception {
+        Storage storage = new Storage(dataDir);
+        storage.initialize();
+        AuthenticationService auth = new AuthenticationService(storage);
+        PatientService patients = new PatientService(storage);
+        ShelfService shelves = new ShelfService(storage);
+        EmployeeService employees = new EmployeeService(storage);
+        employees.ensureBootstrapAdmin("admin", "Records Administrator", "admin123", "LOCARIS1");
+        shelves.create("A-01", 50, 60, "admin");
+        patients.create("P-1", "Demo Patient", null, "", "", "admin");
+        ArchiveService archive = new ArchiveService(storage, patients, shelves);
+        CirculationService circulation = new CirculationService(storage, archive);
+        DashboardService dashboard = new DashboardService(storage, shelves);
+        var patient = patients.findByNumber("P-1").orElseThrow();
+        archive.create(patient.id(), "F-1", "A-01", "admin");
+        PolicyService policies = new PolicyService(storage);
+        NotificationService notifications = new NotificationService(storage);
+        MissingService missing = new MissingService(storage, archive, notifications, policies,
+                java.time.Clock.systemDefaultZone());
+        RequestService requests = new RequestService(storage, archive, policies, notifications,
+                java.time.Clock.systemDefaultZone());
+        circulation.setRequestHook(requests);
+        BarcodeService barcodes = new BarcodeService(dataDir, archive);
+        LocarisTui tui = new LocarisTui(new Config(), storage, auth, patients, shelves, archive,
+                circulation, dashboard, employees, policies, notifications, missing, requests, barcodes);
+
+        String selectedCode = TuiStyles.openingCode(TuiStyles.SELECTED);
+        java.util.function.Supplier<String> folderLine = () -> tui.view().lines()
+                .filter(line -> line.contains("F-1")).findFirst().orElse("");
+
+        tui.update(new WindowSizeMessage(120, 34));
+        type(tui, "admin");
+        tui.update(new KeyPressMessage(new Key(KeyType.keyHT)));
+        type(tui, "admin123");
+        tui.update(new KeyPressMessage(new Key(KeyType.keyCR)));
+        assertTrue(folderLine.get().contains("F-1"), "Folder row should render at the menu.");
+        if (!selectedCode.isEmpty()) {
+            assertTrue(!folderLine.get().contains(selectedCode),
+                    "Row must not be highlighted while the menu has focus.");
+        }
+
+        // Into the search box: the table is still unfocused, so no highlight.
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyDown)));
+        if (!selectedCode.isEmpty()) {
+            assertTrue(!folderLine.get().contains(selectedCode),
+                    "Row must not be highlighted while the search box has focus.");
+        }
+
+        // Into the table: the cursor row highlights.
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyDown)));
+        if (!selectedCode.isEmpty()) {
+            assertTrue(folderLine.get().contains(selectedCode),
+                    "Row should be highlighted while the table has focus.");
+        }
+
+        // Back up to the menu: the highlight clears again.
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyUp)));
+        if (!selectedCode.isEmpty()) {
+            assertTrue(!folderLine.get().contains(selectedCode),
+                    "Row must lose its highlight after returning to the menu.");
+        }
+    }
+
+    @Test
     void enteredTextStaysReadableAfterTabAndFieldChange() throws Exception {
         Storage storage = new Storage(dataDir);
         storage.initialize();

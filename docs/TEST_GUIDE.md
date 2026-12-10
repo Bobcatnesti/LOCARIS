@@ -48,7 +48,7 @@ Shared infrastructure:
   no real terminal needed. Style assertions compare ANSI opening codes
   (`TuiStyles.openingCode(...)`) when colours are emitted.
 
-79 tests total across 14 suites:
+80 tests total across 14 suites:
 
 | Suite | Tests | Area |
 |---|---:|---|
@@ -63,7 +63,7 @@ Shared infrastructure:
 | `LegacyRecordCompatibilityTest` | 1 | Old JSON shapes still load |
 | `DemoDataSeederAcceptanceTest` | 1 | Demo dataset + every demo login |
 | `SingleModePersistenceTest` | 5 | Storage, hashing, backups |
-| `LocarisTuiSmokeTest` | 13 | TUI model: rendering, keys, forms, overlays |
+| `LocarisTuiSmokeTest` | 14 | TUI model: rendering, keys, forms, overlays |
 | `ShutdownRaceGuardTest` | 5 | tui4j shutdown-race suppression |
 | `ConfigDataModeTest` | 4 | `LOCARIS_DATA_MODE` (production vs demo) parsing |
 
@@ -176,6 +176,7 @@ These drive the real `LocarisTui` model with window-size and key events:
 11. `archiveCandidatesScreenApprovesSelectedFolder` — `Alt+A` lists an inactive folder; `a` approves/archives it with a success notice.
 12. `archiveCandidatesSpaceSelectsThenApprovesSelectedAndAll` — real Space (`KeySpace`) toggles `[x]` selection; `a` archives only the selected folder; `p` archives the rest.
 13. `rendersAtSmallAndLargeReferenceLayouts` — at both 80×24 and 120×34 the view renders the shell with no line wider than the terminal.
+14. `findFolderRowHighlightFollowsTableFocus` — the folder row is highlighted only while the table itself has focus (not at the menu, not while the search box has focus); ↑ back to the menu clears it. (Verified with forced ANSI colour; assertions are conditional where no colour profile is emitted.)
 
 ### Shutdown race guard — `ShutdownRaceGuardTest` (5)
 
