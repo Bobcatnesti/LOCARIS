@@ -48,7 +48,7 @@ Shared infrastructure:
   no real terminal needed. Style assertions compare ANSI opening codes
   (`TuiStyles.openingCode(...)`) when colours are emitted.
 
-85 tests total across 14 suites:
+86 tests total across 14 suites:
 
 | Suite | Tests | Area |
 |---|---:|---|
@@ -63,7 +63,7 @@ Shared infrastructure:
 | `LegacyRecordCompatibilityTest` | 1 | Old JSON shapes still load |
 | `DemoDataSeederAcceptanceTest` | 1 | Demo dataset + every demo login |
 | `SingleModePersistenceTest` | 5 | Storage, hashing, backups |
-| `LocarisTuiSmokeTest` | 19 | TUI model: rendering, keys, forms, overlays |
+| `LocarisTuiSmokeTest` | 20 | TUI model: rendering, keys, forms, overlays |
 | `ShutdownRaceGuardTest` | 5 | tui4j shutdown-race suppression |
 | `ConfigDataModeTest` | 4 | `LOCARIS_DATA_MODE` (production vs demo) parsing |
 
@@ -182,6 +182,7 @@ These drive the real `LocarisTui` model with window-size and key events:
 17. `footerHintsColorShortcutKeysAccent` — every shortcut in the footer (↑↓, ←→, 1-9/0, Alt+N…Alt+A, q) renders in the accent key color with descriptions in dim help color. (The footer text is single-spaced, so groups are colorized explicitly; verified with forced ANSI colour.)
 18. `requestQueueOpensFromMenuDigit5` — menu item 5 opens the Request Queue screen (replacing the former Overdue screen) and `n` opens the new-request form there; the `Alt+Q` overlay path is covered by test 10.
 19. `qLogsOutToLoginInsteadOfQuitting` — after sign-in, `q` returns to the sign-in screen (from the menu and from an overlay); signing back in works. Exiting the program is `Esc` at sign-in or Ctrl+C.
+20. `focusedInputShowsPipeCursor` — the focused input (sign-in fields, forms, Find search) shows a steady `|` at the insertion point, including on empty fields (`|username`) and after typed text (`admin|`); unfocused fields show no pipe.
 
 ### Shutdown race guard — `ShutdownRaceGuardTest` (5)
 

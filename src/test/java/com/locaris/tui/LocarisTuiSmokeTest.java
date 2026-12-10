@@ -445,6 +445,41 @@ class LocarisTuiSmokeTest {
     }
 
     @Test
+    void focusedInputShowsPipeCursor() throws Exception {
+        Storage storage = new Storage(dataDir);
+        storage.initialize();
+        AuthenticationService auth = new AuthenticationService(storage);
+        PatientService patients = new PatientService(storage);
+        ShelfService shelves = new ShelfService(storage);
+        ArchiveService archive = new ArchiveService(storage, patients, shelves);
+        CirculationService circulation = new CirculationService(storage, archive);
+        DashboardService dashboard = new DashboardService(storage, shelves);
+        PolicyService policies = new PolicyService(storage);
+        NotificationService notifications = new NotificationService(storage);
+        MissingService missing = new MissingService(storage, archive, notifications, policies,
+                java.time.Clock.systemDefaultZone());
+        RequestService requests = new RequestService(storage, archive, policies, notifications,
+                java.time.Clock.systemDefaultZone());
+        circulation.setRequestHook(requests);
+        BarcodeService barcodes = new BarcodeService(dataDir, archive);
+        LocarisTui tui = new LocarisTui(new Config(), storage, auth, patients, shelves, archive,
+                circulation, dashboard, new EmployeeService(storage), policies, notifications, missing,
+                requests, barcodes);
+
+        tui.update(new WindowSizeMessage(120, 34));
+        String initialLine = tui.view().lines()
+                .filter(line -> line.contains("›")).findFirst().orElse("");
+        assertTrue(stripAnsi(initialLine).contains("|"),
+                "Focused empty field should show the pipe cursor: " + initialLine);
+
+        type(tui, "admin");
+        String typedLine = tui.view().lines()
+                .filter(line -> line.contains("admin")).findFirst().orElse("");
+        assertTrue(stripAnsi(typedLine).contains("admin|"),
+                "Pipe cursor should sit at the end of the typed text: " + typedLine);
+    }
+
+    @Test
     void qLogsOutToLoginInsteadOfQuitting() throws Exception {
         Storage storage = new Storage(dataDir);
         storage.initialize();
