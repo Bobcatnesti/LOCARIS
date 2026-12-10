@@ -66,7 +66,7 @@ import java.util.Set;
 public final class LocarisTui implements Model {
     private static final DateTimeFormatter DATE = DateTimeFormatter.ISO_LOCAL_DATE;
     private static final List<String> MENU = List.of(
-            "Find folder", "Check out", "Return", "Ward transfer", "Overdue",
+            "Find folder", "Check out", "Return", "Ward transfer", "Request queue",
             "Shelf capacity", "Archive", "Movement log", "Patients", "Employees");
 
     private enum AuthView { LOGIN, REGISTER, RECOVER }
@@ -414,9 +414,7 @@ public final class LocarisTui implements Model {
                     if ("r".equals(key)) restoreSelected();
                     else if ("b".equals(key)) printSelectedLabel();
                 }
-                case 4 -> {
-                    if ("r".equals(key)) remindSelected();
-                }
+                case 4 -> handleRequestKey(key);
                 case 7 -> {
                     if ("l".equals(key)) {
                         user = null;
@@ -1267,7 +1265,7 @@ public final class LocarisTui implements Model {
             case 0 -> findFolders();
             case 5 -> shelves.views();
             case 6 -> archive.list().stream().filter(FolderRecord::archived).toList();
-            case 4 -> archive.list().stream().filter(this::isOverdue).toList();
+            case 4 -> requestRows();
             case 7 -> transactions();
             case 8 -> patients.list();
             case 9 -> employees.list();
@@ -1287,7 +1285,7 @@ public final class LocarisTui implements Model {
             List<Row> tableRows = rows.stream().map(this::notificationRow).toList();
             table = makeTable(fitColumns(List.of("WHEN", " TYPE", " FOLDER", " MESSAGE", " STATE"),
                     tableRows, new int[]{16, 16, 9, 28, 7}), tableRows);
-        } else if (overlay == Overlay.REQUESTS) {
+        } else if (overlay == Overlay.REQUESTS || screen == 4) {
             List<FolderRequest> rows = requestRows();
             List<Row> tableRows = rows.stream().map(this::requestRow).toList();
             table = makeTable(fitColumns(List.of("PRIORITY", " FOLDER", " REQUESTER", " WARD", " STATUS", " HOLD", " CREATED"),
@@ -1322,10 +1320,6 @@ public final class LocarisTui implements Model {
                     " " + folderCounts.getOrDefault(patient.id(), 0L))).toList();
             table = makeTable(fitColumns(List.of("PATIENT NO", " FULL NAME", " DOB", " PHONE", " FOLDERS"),
                     tableRows, new int[]{12, 14, 8, 10, 9}), tableRows);
-        } else if (screen == 4) {
-            List<FolderRecord> rows = archive.list().stream().filter(this::isOverdue).toList();
-            table = makeTable(List.of(new Column("FOLDER", 12), new Column("PATIENT", 24), new Column("HOLDER", 20), new Column("DUE", 12), new Column("LATE", 8)),
-                    rows.stream().map(this::overdueRow).toList());
         } else if (screen == 7) {
             List<Transaction> rows = transactions();
             table = makeTable(List.of(new Column("WHEN", 20), new Column("ACTION", 12), new Column("FOLDER", 12), new Column("DETAIL", 48)),
@@ -1511,11 +1505,6 @@ public final class LocarisTui implements Model {
         };
     }
 
-    private Row overdueRow(FolderRecord folder) {
-        long days = java.time.temporal.ChronoUnit.DAYS.between(folder.dueDate(), LocalDate.now());
-        return new Row(folder.folderNumber(), patientName(folder), folder.borrower(), date(folder.dueDate()), days + " d");
-    }
-
     private String screenBody() throws IOException {
         String body;
         if (formKind != FormKind.NONE) {
@@ -1536,7 +1525,7 @@ public final class LocarisTui implements Model {
             case 3 -> formBody();
             case 5 -> shelvesBody();
             case 6 -> archiveBody();
-            case 4 -> overdueBody();
+            case 4 -> requestsBody();
             case 7 -> movementBody();
             case 8 -> patientsBody();
             case 9 -> employeesBody();
@@ -1572,7 +1561,6 @@ public final class LocarisTui implements Model {
             }
             lines[i] = switch (screen) {
                 case 0, 6 -> colorFolderStatus(lines[i]);
-                case 4 -> lines[i].replaceAll("\\b\\d+ d\\b", TuiStyles.CRIT_STYLE.render("$0"));
                 case 5 -> colorShelfStatus(lines[i]);
                 default -> lines[i];
             };
@@ -1702,13 +1690,6 @@ public final class LocarisTui implements Model {
         return (rows.isEmpty() ? TuiStyles.HELP.render("No folders in long-term archive.") : tableView())
                 + "\n\n" + TuiStyles.keyHints("↑↓ select  r restore to original shelf  b label  Alt+A candidates  Esc menu")
                 + "\n" + TuiStyles.ARCHIVE_STYLE.render("* archived: searchable and can still be checked out");
-    }
-
-    private String overdueBody() throws IOException {
-        refreshTable();
-        List<FolderRecord> rows = archive.list().stream().filter(this::isOverdue).toList();
-        return (rows.isEmpty() ? TuiStyles.OK_STYLE.render("Nothing here. No overdue folders.") : tableView())
-                + "\n\n" + TuiStyles.keyHints("↑↓ select  r send reminder  Esc menu");
     }
 
     private String movementBody() throws IOException {
@@ -1985,11 +1966,6 @@ public final class LocarisTui implements Model {
         return rows.isEmpty() ? null : rows.get(Math.min(tableCursor, rows.size() - 1));
     }
 
-    private FolderRecord selectedOverdue() throws IOException {
-        List<FolderRecord> rows = archive.list().stream().filter(this::isOverdue).toList();
-        return rows.isEmpty() ? null : rows.get(Math.min(tableCursor, rows.size() - 1));
-    }
-
     private void toggleArchiveSelected() throws IOException {
         FolderRecord folder = selectedFolderForFind();
         if (folder == null) return;
@@ -2017,13 +1993,6 @@ public final class LocarisTui implements Model {
         if (folder == null) return;
         circulation.markMissing(folder.folderNumber(), user.username());
         showSuccess(folder.folderNumber() + " marked missing.");
-    }
-
-    private void remindSelected() throws IOException {
-        FolderRecord folder = selectedOverdue();
-        if (folder == null) { showError("No overdue folder selected."); return; }
-        circulation.reminder(folder, user.username());
-        showSuccess("Reminder sent to " + folder.borrower() + " for " + folder.folderNumber() + ".");
     }
 
     private void deleteSelectedPatient() throws IOException {
@@ -2069,10 +2038,6 @@ public final class LocarisTui implements Model {
         pendingAction = PendingAction.DELETE_SHELF;
         notice = "Press y to delete the selected shelf or n to cancel.";
         noticeStyle = TuiStyles.WARN_STYLE;
-    }
-
-    private boolean isOverdue(FolderRecord folder) {
-        return dashboard.isOverdue(folder);
     }
 
     private String patientName(FolderRecord folder) {

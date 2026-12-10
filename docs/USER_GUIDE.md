@@ -118,7 +118,7 @@ Only one reminder per folder is allowed each day. If the app is closed, the life
 
 ### Request queue and reservations
 
-Press **Alt+Q** to open the request queue. Press `n` to request a folder, choose a priority (Emergency, Urgent, or Routine), and optionally tick **Reserve when returned**. Requests are ordered by priority and then oldest first.
+Press **5** in the menu (or **Alt+Q**) to open the request queue. Press `n` to request a folder, choose a priority (Emergency, Urgent, or Routine), and optionally tick **Reserve when returned**. Requests are ordered by priority and then oldest first.
 
 - **Fulfill**: press `f` to check the folder out to the requester; the borrower and runner are recorded in the movement log.
 - **Reserve when returned**: if the folder is borrowed, the first matching request gets a hold when it is returned. The hold lasts 24 hours by default (editable with **Alt+P**). Only the holder can check the folder out during the hold.

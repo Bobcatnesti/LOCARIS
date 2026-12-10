@@ -181,12 +181,11 @@ The TUI follows the dark terminal reference in `latestUIReference.html`: teal fo
 | Policies | `Alt+P` opens the operational policy form for administrators and Records Officers |
 | Missing | `Alt+M` opens the missing dashboard; `←`/`→` or `1`/`2` tab, `b` remind borrower, `r` remind runner, `c` claim, `m` mark missing, `f` mark found |
 | Inbox | `Alt+I` opens in-app notifications; `r`/`Enter` mark read, `a` mark all read |
-| Requests | `Alt+Q` opens the request queue; `n` new request, `f` fulfill, `c` cancel, `x` release a reservation hold with a reason |
+| Requests | MENU item 5 (or `Alt+Q`) opens the request queue; `n` new request, `f` fulfill, `c` cancel, `x` release a reservation hold with a reason |
 | Archive candidates | `Alt+A` (Records Officer/Admin); `space` select, `a` approve selected, `p` approve all |
 | Shelves | `n` add, `Enter` edit thresholds, `d` delete |
 | Find folder | `c` check out, `r` return, `t` transfer, `a` archive/restore, `m` mark missing, `b` export barcode label |
 | Archive | `a` archive, `r` restore, `b` export barcode label, `Alt+A` candidates |
-| Overdue | `r` send reminder |
 | Authentication | `Ctrl+R` register, `Ctrl+F` recover, `Ctrl+L` login, `Esc` back/quit |
 
 ### Data layout
@@ -222,7 +221,7 @@ Centralized and decentralized modes remain intentionally unimplemented. Their ex
 
 ### Verification
 
-The test suite (83 tests) covers JSON persistence after reopening storage, identity/roles and doctor verification, policy configuration, the missing-folder lifecycle and reminders, the request queue and reservations, Code 128 barcode labels, the six-month archive schedule, shelf capacity boundaries and dashboard counts, authorization, legacy migration, and TUI model interaction. `mvn clean verify` passes on Java 21 (see [docs/TEST_REPORT.md](docs/TEST_REPORT.md)).
+The test suite (84 tests) covers JSON persistence after reopening storage, identity/roles and doctor verification, policy configuration, the missing-folder lifecycle and reminders, the request queue and reservations, Code 128 barcode labels, the six-month archive schedule, shelf capacity boundaries and dashboard counts, authorization, legacy migration, and TUI model interaction. `mvn clean verify` passes on Java 21 (see [docs/TEST_REPORT.md](docs/TEST_REPORT.md)).
 
 ## Documentation
 

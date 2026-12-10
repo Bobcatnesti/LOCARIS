@@ -445,6 +445,47 @@ class LocarisTuiSmokeTest {
     }
 
     @Test
+    void requestQueueOpensFromMenuDigit5() throws Exception {
+        Storage storage = new Storage(dataDir);
+        storage.initialize();
+        AuthenticationService auth = new AuthenticationService(storage);
+        PatientService patients = new PatientService(storage);
+        ShelfService shelves = new ShelfService(storage);
+        ArchiveService archive = new ArchiveService(storage, patients, shelves);
+        CirculationService circulation = new CirculationService(storage, archive);
+        DashboardService dashboard = new DashboardService(storage, shelves);
+        EmployeeService employees = new EmployeeService(storage);
+        employees.ensureBootstrapAdmin("admin", "Records Administrator", "admin123", "LOCARIS1");
+        PolicyService policies = new PolicyService(storage);
+        NotificationService notifications = new NotificationService(storage);
+        MissingService missing = new MissingService(storage, archive, notifications, policies,
+                java.time.Clock.systemDefaultZone());
+        RequestService requests = new RequestService(storage, archive, policies, notifications,
+                java.time.Clock.systemDefaultZone());
+        circulation.setRequestHook(requests);
+        BarcodeService barcodes = new BarcodeService(dataDir, archive);
+        LocarisTui tui = new LocarisTui(new Config(), storage, auth, patients, shelves, archive,
+                circulation, dashboard, employees, policies, notifications, missing, requests, barcodes);
+
+        tui.update(new WindowSizeMessage(120, 34));
+        type(tui, "admin");
+        tui.update(new KeyPressMessage(new Key(KeyType.keyHT)));
+        type(tui, "admin123");
+        tui.update(new KeyPressMessage(new Key(KeyType.keyCR)));
+
+        // Menu item 5 is the request queue (it replaced the old Overdue screen;
+        // Alt+Q still opens the same queue as an overlay).
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'5'})));
+        String queueView = tui.view();
+        assertTrue(queueView.contains("REQUEST QUEUE"), queueView);
+        assertTrue(queueView.contains("Active requests"), queueView);
+        assertTrue(queueView.contains("5 Request queue"), queueView);
+
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'n'})));
+        assertTrue(tui.view().contains("New folder request"), tui.view());
+    }
+
+    @Test
     void footerHintsColorShortcutKeysAccent() throws Exception {
         Storage storage = new Storage(dataDir);
         storage.initialize();
