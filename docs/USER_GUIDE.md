@@ -59,7 +59,7 @@ Left / Right inside a text box move the text cursor. Up / Down move between fiel
 3. Open **9 Patients**, or press **Alt+N** from any signed-in screen, to add a patient and their folder together.
 4. Use **1 Find folder** to locate folders by folder number, patient name, shelf, holder, runner, ward, or status.
 
-For a quick UI walkthrough, run the fictional-data seeder from the project directory:
+By default the program starts empty (production mode — only the bootstrap `admin` account exists; add real records manually). To generate the fictional dataset automatically on startup instead, set `LOCARIS_DATA_MODE=demo` in the environment before launching. For a quick UI walkthrough on demand, run the fictional-data seeder from the project directory:
 
 ```powershell
 mvn compile exec:java "-Dexec.mainClass=com.locaris.core.DemoDataSeeder"

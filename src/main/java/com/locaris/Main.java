@@ -18,6 +18,7 @@ public class Main {
             Logs.initialize(logPath);
             Logs.log("Node ID: " + config.nodeId);
             Logs.log("Operating mode: " + config.mode);
+            Logs.log("Data mode: " + config.dataMode);
             switch (config.mode) {
                 case "single":
                     Single.start(config);

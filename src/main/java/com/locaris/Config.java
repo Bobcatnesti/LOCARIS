@@ -4,20 +4,32 @@ import java.nio.file.Path;
 import java.util.Locale;
 import java.util.Optional;
 
-/** Runtime configuration for a LOCARIS node. */
+/**
+ * Runtime configuration for a LOCARIS node.
+ *
+ * <p>Data mode is separate from operating mode: {@code production} (default)
+ * starts with an empty database (bootstrap administrator only; real records
+ * are added manually), while {@code demo} auto-generates the deterministic
+ * fictional demo dataset on startup via {@code DemoDataSeeder}.</p>
+ */
 public final class Config {
+
+    public static final String DATA_MODE_PRODUCTION = "production";
+    public static final String DATA_MODE_DEMO = "demo";
 
     public final String mode;
     public final String nodeId;
     public final String nodeIp;
     public final int nodePort;
     public final String nodeDir;
+    public final String dataMode;
     public final boolean debug;
 
     public Config() {
         this.mode = Optional.ofNullable(System.getenv("LOCARIS_MODE"))
                 .orElse("single")
                 .toLowerCase(Locale.ROOT);
+        this.dataMode = parseDataMode(System.getenv("LOCARIS_DATA_MODE"));
 
         this.nodeId = Optional.ofNullable(System.getenv("LOCARIS_NODE_ID"))
                 .orElse("unknown-node")
@@ -45,6 +57,29 @@ public final class Config {
 
     public boolean isSingleMode() {
         return "single".equals(mode);
+    }
+
+    /** Demo mode auto-generates the fictional demo dataset on startup. */
+    public boolean isDemoMode() {
+        return DATA_MODE_DEMO.equals(dataMode);
+    }
+
+    /** Production mode starts empty; records are added manually. */
+    public boolean isProductionMode() {
+        return DATA_MODE_PRODUCTION.equals(dataMode);
+    }
+
+    /** Parses {@code LOCARIS_DATA_MODE}; unset/blank means production. */
+    public static String parseDataMode(String value) {
+        if (value == null || value.isBlank()) {
+            return DATA_MODE_PRODUCTION;
+        }
+        String normalized = value.trim().toLowerCase(Locale.ROOT);
+        if (DATA_MODE_PRODUCTION.equals(normalized) || DATA_MODE_DEMO.equals(normalized)) {
+            return normalized;
+        }
+        throw new IllegalArgumentException(
+                "LOCARIS_DATA_MODE must be 'production' or 'demo', was: " + value);
     }
 
     private static int parsePort(String value) {

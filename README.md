@@ -135,6 +135,7 @@ The normal Maven workflow is the recommended way to compile and test the project
 | Variable | Default | Purpose |
 |---|---|---|
 | `LOCARIS_MODE` | `single` | Operating mode; only `single` is active |
+| `LOCARIS_DATA_MODE` | `production` | Data mode: `production` = empty database (bootstrap admin only; add records manually), `demo` = auto-generate the fictional demo dataset on startup |
 | `LOCARIS_DATA_DIR` | `./data` | Local data directory |
 | `LOCARIS_NODE_ID` | `unknown-node` | Node label shown in the TUI |
 | `LOCARIS_NODE_IP` | `127.0.0.1` | Reserved for future network modes |
@@ -143,7 +144,9 @@ The normal Maven workflow is the recommended way to compile and test the project
 
 On a new data directory the bootstrap account is `admin` / `admin123`, with recovery code `LOCARIS1`. Create a personal account immediately through `Ctrl+R` after signing in.
 
-To add clearly fictional records for trying the TUI, run this once from the project directory:
+Two data modes are available. In the default **production** mode the program starts with an empty database — only the bootstrap `admin` account exists, and real patients, folders, and shelves are added manually through the TUI, as in real life. In **demo** mode (`LOCARIS_DATA_MODE=demo`) startup automatically generates the full fictional dataset below, so the app is explorable immediately. Seeding is idempotent: rerunning it only fills missing records and never overwrites existing data.
+
+To add clearly fictional records for trying the TUI on demand instead, run this once from the project directory:
 
 ```text
 mvn compile exec:java -Dexec.mainClass=com.locaris.core.DemoDataSeeder
@@ -219,7 +222,7 @@ Centralized and decentralized modes remain intentionally unimplemented. Their ex
 
 ### Verification
 
-The test suite (75 tests) covers JSON persistence after reopening storage, identity/roles and doctor verification, policy configuration, the missing-folder lifecycle and reminders, the request queue and reservations, Code 128 barcode labels, the six-month archive schedule, shelf capacity boundaries and dashboard counts, authorization, legacy migration, and TUI model interaction. `mvn clean verify` passes on Java 21 (see [docs/TEST_REPORT.md](docs/TEST_REPORT.md)).
+The test suite (79 tests) covers JSON persistence after reopening storage, identity/roles and doctor verification, policy configuration, the missing-folder lifecycle and reminders, the request queue and reservations, Code 128 barcode labels, the six-month archive schedule, shelf capacity boundaries and dashboard counts, authorization, legacy migration, and TUI model interaction. `mvn clean verify` passes on Java 21 (see [docs/TEST_REPORT.md](docs/TEST_REPORT.md)).
 
 ## Documentation
 

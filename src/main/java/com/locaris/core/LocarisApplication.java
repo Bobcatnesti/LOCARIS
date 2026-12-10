@@ -77,6 +77,19 @@ public final class LocarisApplication implements AutoCloseable {
         }
         Storage storage = new Storage(config.dataDirectory());
         storage.initialize();
+        if (config.isDemoMode()) {
+            // Demo mode: generate the deterministic fictional dataset so the
+            // app is explorable immediately. Production mode starts empty
+            // (bootstrap administrator only) and real records are added
+            // manually through the TUI. Seeding is idempotent.
+            try {
+                DemoDataSeeder.seed(config.dataDirectory());
+            } catch (IOException failure) {
+                throw failure;
+            } catch (Exception failure) {
+                throw new IOException("Demo data seeding failed", failure);
+            }
+        }
         AuthenticationService authentication = new AuthenticationService(storage);
         EmployeeService employees = new EmployeeService(storage);
         EmployeeInitializer.ensureDefaultEmployee(employees);

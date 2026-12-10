@@ -48,7 +48,7 @@ Shared infrastructure:
   no real terminal needed. Style assertions compare ANSI opening codes
   (`TuiStyles.openingCode(...)`) when colours are emitted.
 
-75 tests total across 13 suites:
+79 tests total across 14 suites:
 
 | Suite | Tests | Area |
 |---|---:|---|
@@ -65,6 +65,7 @@ Shared infrastructure:
 | `SingleModePersistenceTest` | 5 | Storage, hashing, backups |
 | `LocarisTuiSmokeTest` | 13 | TUI model: rendering, keys, forms, overlays |
 | `ShutdownRaceGuardTest` | 5 | tui4j shutdown-race suppression |
+| `ConfigDataModeTest` | 4 | `LOCARIS_DATA_MODE` (production vs demo) parsing |
 
 ## Suite-by-suite: what each test proves
 
@@ -194,6 +195,12 @@ $env:LOCARIS_DATA_DIR = "$env:TEMP\locaris-qa"
 mvn compile exec:java "-Dexec.mainClass=com.locaris.core.DemoDataSeeder"
 mvn exec:java "-Dexec.mainClass=com.locaris.Main"
 ```
+
+Equivalently, set `LOCARIS_DATA_MODE=demo` (with `LOCARIS_DATA_DIR`
+pointing at the target directory) and simply launching the app seeds the
+same dataset during startup; production mode (the default) leaves the
+database empty apart from the bootstrap admin (`ConfigDataModeTest` covers
+the parsing, and live startup checks confirm both modes).
 
 Expected: seeder reports 20 employees / 4 shelves / 153 folders (153 added
 first time, 0 added on rerun). Sign in as `admin`/`admin123`,
