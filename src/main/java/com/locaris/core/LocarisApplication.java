@@ -101,9 +101,49 @@ public final class LocarisApplication implements AutoCloseable {
     }
 
     public void run() {
+        installShutdownRaceGuard();
         LocarisTui tui = new LocarisTui(config, storage, authentication, patients, shelves, archive, circulation,
                 dashboard, employees, policies, notifications, missing, requests, barcodes);
         new Program(tui).withAltScreen().run();
+    }
+
+    /**
+     * Guards against a tui4j shutdown race: while the program is exiting, the
+     * JLine console pump can still deliver a resize event, and tui4j's
+     * {@code CommandExecutor} then rejects it because its executor is already
+     * shut down. That {@code RejectedExecutionException} dies uncaught in the
+     * pump thread and prints a stack trace after the UI has already closed.
+     * Only that exact failure is suppressed (and logged); everything else
+     * keeps the default uncaught-exception behavior.
+     */
+    static void installShutdownRaceGuard() {
+        Thread.setDefaultUncaughtExceptionHandler((thread, error) -> {
+            if (isBenignCommandExecutorShutdownRace(error)) {
+                try {
+                    Logs.log("Suppressed tui4j command-executor shutdown race in "
+                            + thread.getName() + ": " + error);
+                } catch (RuntimeException ignored) {
+                    // Logging must never break thread teardown.
+                }
+                return;
+            }
+            error.printStackTrace();
+        });
+    }
+
+    /** True only for a rejected command execution from tui4j's CommandExecutor. */
+    public static boolean isBenignCommandExecutorShutdownRace(Throwable error) {
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            if (!(cause instanceof java.util.concurrent.RejectedExecutionException)) {
+                continue;
+            }
+            for (StackTraceElement frame : cause.getStackTrace()) {
+                if (frame.getClassName().equals("com.williamcallahan.tui4j.runtime.CommandExecutor")) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private void runLifecycle() {
