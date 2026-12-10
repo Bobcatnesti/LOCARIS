@@ -135,6 +135,24 @@ class IdentityRoleAcceptanceTest {
     }
 
     @Test
+    void selfRegistrationCannotClaimPrivilegedOrUnknownRoles() throws Exception {
+        try (TestWorld world = new TestWorld(dataDir)) {
+            world.bootstrapAdmin();
+
+            assertThrows(SecurityException.class,
+                    () -> world.signUp("evil.admin", "Evil", Roles.ADMIN, "evil12345", "recover123"));
+            assertThrows(SecurityException.class,
+                    () -> world.signUp("evil.records", "Evil", Roles.RECORDS_OFFICER, "evil12345", "recover123"));
+            assertThrows(IllegalArgumentException.class,
+                    () -> world.signUp("garbage.user", "Garbage", "banana", "garbage123", "recover123"));
+
+            assertTrue(world.employees.findByUsername("evil.admin").isEmpty());
+            assertTrue(world.employees.findByUsername("evil.records").isEmpty());
+            assertTrue(world.employees.findByUsername("garbage.user").isEmpty());
+        }
+    }
+
+    @Test
     void legacyEmployeeRecordLoadsWithSafeDefaults() throws Exception {
         try (TestWorld world = new TestWorld(dataDir)) {
             String legacy = """

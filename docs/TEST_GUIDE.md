@@ -52,7 +52,7 @@ Shared infrastructure:
 
 | Suite | Tests | Area |
 |---|---:|---|
-| `IdentityRoleAcceptanceTest` | 8 | Accounts, hospital IDs, doctor verification |
+| `IdentityRoleAcceptanceTest` | 9 | Accounts, hospital IDs, doctor verification |
 | `PolicyServiceAcceptanceTest` | 4 | `config/policies.json` |
 | `MissingLifecycleAcceptanceTest` | 7 | Overdue → awaiting → missing, claims, reminders |
 | `QueueReservationAcceptanceTest` | 9 | Request queue + reservation holds |
@@ -63,7 +63,7 @@ Shared infrastructure:
 | `LegacyRecordCompatibilityTest` | 1 | Old JSON shapes still load |
 | `DemoDataSeederAcceptanceTest` | 1 | Demo dataset + every demo login |
 | `SingleModePersistenceTest` | 5 | Storage, hashing, backups |
-| `LocarisTuiSmokeTest` | 20 | TUI model: rendering, keys, forms, overlays |
+| `LocarisTuiSmokeTest` | 21 | TUI model: rendering, keys, forms, overlays |
 | `ShutdownRaceGuardTest` | 5 | tui4j shutdown-race suppression |
 | `SingleInstanceLockTest` | 2 | One running instance per data directory |
 | `ConfigDataModeTest` | 4 | `LOCARIS_DATA_MODE` (production vs demo) parsing |
@@ -80,6 +80,7 @@ Shared infrastructure:
 6. `unverifiedClinicalAccountIsBlockedUntilAdminVerifiesIt` — unverified doctor cannot borrow/check out until admin verification.
 7. `inactiveAccountCannotBorrow` — deactivated accounts cannot check folders out.
 8. `legacyEmployeeRecordLoadsWithSafeDefaults` — an old employee JSON record (no hospital ID/verification fields) loads with defaults.
+9. `selfRegistrationCannotClaimPrivilegedOrUnknownRoles` — public self-registration as Administrator/Records Officer is rejected (`SecurityException`), garbage roles are rejected (`IllegalArgumentException`), and no account is created.
 
 ### Policies — `PolicyServiceAcceptanceTest` (4)
 
@@ -184,6 +185,7 @@ These drive the real `LocarisTui` model with window-size and key events:
 18. `requestQueueOpensFromMenuDigit5` — menu item 5 opens the Request Queue screen (replacing the former Overdue screen) and `n` opens the new-request form there; the `Alt+Q` overlay path is covered by test 10.
 19. `qLogsOutToLoginInsteadOfQuitting` — after sign-in, `q` returns to the sign-in screen (from the menu and from an overlay); signing back in works. Exiting the program is `Esc` at sign-in or Ctrl+C.
 20. `focusedInputCursorBlinks` — the focused input's library block cursor blinks: driving the blink loop (initial blink message → execute returned command → feed tick back, unwrapping batches like the Program runtime) toggles the reverse-video cursor off and on, the loop sustains itself via commands returned through `LocarisTui.update()` forwarding, and moving focus (Tab) restarts the loop for the newly focused field. No literal pipe is drawn.
+21. `requestQueueScreenRefreshesHoldsOnEntry` — with a 24h hold expired in storage (mutable clock advanced, no refresh yet), opening the queue via menu digit 5 refreshes first: the expired hold disappears instead of showing stale RESERVED.
 21. `SingleInstanceLockTest` (suite sort order aside) — a second acquire of the per-data-directory lock fails with an "already running" message, and the lock can be reacquired after release. The companion no-terminal guard in `LocarisApplication.run()` (refuses to start the TUI when `System.console()` is null) is verified live rather than unit-tested, since test JVMs have no console.
 
 ### Shutdown race guard — `ShutdownRaceGuardTest` (5)

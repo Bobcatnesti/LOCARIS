@@ -39,7 +39,10 @@ public class AuthenticationService {
     /**
      * Self-registration path kept for front-desk clerks and legacy callers.
      * New clinical accounts created here stay unverified until an
-     * administrator records their hospital ID.
+     * administrator records their hospital ID. Privileged roles
+     * (Administrator, Records Officer) can never be self-registered — an
+     * administrator must create them via {@code EmployeeService} — and
+     * unknown roles are rejected outright.
      */
     public Employee register(String username, String displayName, String role, String password,
                              String recoveryCode) throws IOException {
@@ -47,6 +50,12 @@ public class AuthenticationService {
         Validation.required(displayName, "Display name");
         String normalizedRole = Roles.normalize(role);
         Validation.required(normalizedRole, "Role");
+        if (!Roles.isValid(normalizedRole)) {
+            throw new IllegalArgumentException("Role must be one of: " + String.join(", ", Roles.ALL) + ".");
+        }
+        if (Roles.ADMIN.equals(normalizedRole) || Roles.RECORDS_OFFICER.equals(normalizedRole)) {
+            throw new SecurityException("Administrator and Records Officer accounts must be created by an administrator.");
+        }
         String recovery = Validation.required(recoveryCode, "Recovery code");
         if (storage.readList(Storage.EMPLOYEES, Employee.class).stream()
                 .anyMatch(employee -> employee.username().equalsIgnoreCase(normalized))) {

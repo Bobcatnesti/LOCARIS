@@ -1275,6 +1275,16 @@ public final class LocarisTui implements Model {
     private void setScreen(int next, boolean enterContent) {
         overlay = Overlay.NONE;
         screen = Math.max(0, Math.min(MENU.size() - 1, next));
+        if (screen == 4) {
+            // Menu-item queue entry refreshes like the Alt+Q overlay does,
+            // so expired holds/promotions are never shown stale.
+            try {
+                requests.refresh();
+            } catch (Exception error) {
+                showError(error.getMessage());
+                Logs.error("Request queue refresh failed", error);
+            }
+        }
         contentZone = enterContent;
         tableCursor = 0;
         clearForm();

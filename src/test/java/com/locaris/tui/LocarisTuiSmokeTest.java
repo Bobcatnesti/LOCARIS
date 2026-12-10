@@ -1,6 +1,7 @@
 package com.locaris.tui;
 
 import com.locaris.Config;
+import com.locaris.identity.Roles;
 import com.locaris.models.Employee;
 import com.locaris.models.FolderRecord;
 import com.locaris.modules.Storage;
@@ -153,7 +154,7 @@ class LocarisTuiSmokeTest {
         Storage storage = new Storage(dataDir);
         storage.initialize();
         AuthenticationService auth = new AuthenticationService(storage);
-        auth.register("admin", "Records Administrator", "Administrator", "admin123", "LOCARIS1");
+        new EmployeeService(storage).ensureBootstrapAdmin("admin", "Records Administrator", "admin123", "LOCARIS1");
         PatientService patients = new PatientService(storage);
         ShelfService shelves = new ShelfService(storage);
         shelves.create("A-01", 50, 60, "admin");
@@ -615,6 +616,57 @@ class LocarisTuiSmokeTest {
 
         tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'n'})));
         assertTrue(tui.view().contains("New folder request"), tui.view());
+    }
+
+    @Test
+    void requestQueueScreenRefreshesHoldsOnEntry() throws Exception {
+        Storage storage = new Storage(dataDir);
+        storage.initialize();
+        AuthenticationService auth = new AuthenticationService(storage);
+        PatientService patients = new PatientService(storage);
+        ShelfService shelves = new ShelfService(storage);
+        EmployeeService employees = new EmployeeService(storage);
+        Employee admin = employees.ensureBootstrapAdmin("admin", "Records Administrator", "admin123", "LOCARIS1");
+        Employee doctor = employees.create(admin, "dr.who", "Dr. Who", Roles.DOCTOR, "H-77", "Ward A",
+                "Mon-Fri", "doctor123", "recover123");
+        shelves.create("A-01", 50, 60, "admin");
+        patients.create("P-1", "Demo Patient", null, "", "", "admin");
+        ArchiveService archive = new ArchiveService(storage, patients, shelves);
+        CirculationService circulation = new CirculationService(storage, archive);
+        DashboardService dashboard = new DashboardService(storage, shelves);
+        var patient = patients.findByNumber("P-1").orElseThrow();
+        archive.create(patient.id(), "F-1", "A-01", "admin");
+        var clock = new com.locaris.acceptance.MutableClock(java.time.Instant.parse("2026-12-10T09:00:00Z"));
+        PolicyService policies = new PolicyService(storage, clock);
+        NotificationService notifications = new NotificationService(storage, clock);
+        MissingService missing = new MissingService(storage, archive, notifications, policies, clock);
+        RequestService requests = new RequestService(storage, archive, policies, notifications, clock);
+        circulation.setRequestHook(requests);
+        BarcodeService barcodes = new BarcodeService(dataDir, archive);
+
+        circulation.checkout("F-1", doctor.displayName(), "Ward A", "", LocalDate.now().plusDays(3), "admin");
+        var request = requests.create(doctor, "F-1", "", "Routine", true, "", "");
+        circulation.returnFolder("F-1", doctor.displayName(), "admin");
+        assertEquals(com.locaris.models.RequestStatus.RESERVED,
+                requests.findById(request.id()).orElseThrow().status());
+        // Move past the 24-hour hold without refreshing: the stored queue
+        // state is now stale until something calls refresh().
+        clock.advance(java.time.Duration.ofHours(25));
+
+        LocarisTui tui = new LocarisTui(new Config(), storage, auth, patients, shelves, archive,
+                circulation, dashboard, employees, policies, notifications, missing, requests, barcodes);
+        tui.update(new WindowSizeMessage(120, 34));
+        type(tui, "admin");
+        tui.update(new KeyPressMessage(new Key(KeyType.keyHT)));
+        type(tui, "admin123");
+        tui.update(new KeyPressMessage(new Key(KeyType.keyCR)));
+
+        // Opening the queue via menu digit 5 must refresh first: the expired
+        // hold is gone instead of being displayed as RESERVED.
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'5'})));
+        String queueView = tui.view();
+        assertTrue(queueView.contains("REQUEST QUEUE"), queueView);
+        assertTrue(queueView.contains("No active requests"), queueView);
     }
 
     @Test
