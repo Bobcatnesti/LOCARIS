@@ -1842,14 +1842,21 @@ public final class LocarisTui implements Model {
             } else {
                 title = formKind == FormKind.NONE ? MENU.get(screen) : formTitle();
             }
-            String content = panel(title, screenBody(), contentZone, width);
-            String top = header() + "\n\n" + statsCards() + "\n\n" + menuBar() + "\n\n" + content;
+            String body = screenBody();
+            String chrome = header() + "\n\n" + statsCards() + "\n\n" + menuBar() + "\n\n";
+            String content = panel(title, body, contentZone, width);
+            String top = chrome + content;
             String footer = footer();
             int topLines = top.split("\\R", -1).length;
             int footerLines = footer.split("\\R", -1).length;
             int fillerRows = Math.max(0, height - topLines - footerLines - 1);
-            String filler = (" ".repeat(width) + "\n").repeat(fillerRows);
-            return top + "\n\n" + filler + footer;
+            if (fillerRows > 0) {
+                // Stretch the content panel to the footer instead of leaving
+                // blank rows between panels.
+                String stretched = panel(title, body + "\n".repeat(fillerRows), contentZone, width);
+                return chrome + stretched + "\n\n" + footer;
+            }
+            return top + "\n\n" + footer;
         } catch (Exception e) {
             Logs.error("Unable to render TUI", e);
             return header() + "\n\n" + TuiStyles.CRIT_STYLE.render("Unable to render the current screen: " + e.getMessage())

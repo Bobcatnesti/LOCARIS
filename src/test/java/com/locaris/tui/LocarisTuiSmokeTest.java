@@ -25,6 +25,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Path;
 import java.time.LocalDate;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -282,6 +283,55 @@ class LocarisTuiSmokeTest {
         assertTrue(employees.findByUsername("dr.cruz").isPresent(), "The admin-created doctor should be saved.");
         assertTrue(employees.findByUsername("dr.cruz").orElseThrow().verified());
         assertTrue(tui.view().contains("dr.cruz"), "The employee table should list the new account.");
+    }
+
+    @Test
+    void contentPanelStretchesToFooterWithoutFillerGap() throws Exception {
+        Storage storage = new Storage(dataDir);
+        storage.initialize();
+        AuthenticationService auth = new AuthenticationService(storage);
+        PatientService patients = new PatientService(storage);
+        ShelfService shelves = new ShelfService(storage);
+        ArchiveService archive = new ArchiveService(storage, patients, shelves);
+        CirculationService circulation = new CirculationService(storage, archive);
+        DashboardService dashboard = new DashboardService(storage, shelves);
+        EmployeeService employees = new EmployeeService(storage);
+        employees.ensureBootstrapAdmin("admin", "Records Administrator", "admin123", "LOCARIS1");
+        PolicyService policies = new PolicyService(storage);
+        NotificationService notifications = new NotificationService(storage);
+        MissingService missing = new MissingService(storage, archive, notifications, policies,
+                java.time.Clock.systemDefaultZone());
+        RequestService requests = new RequestService(storage, archive, policies, notifications,
+                java.time.Clock.systemDefaultZone());
+        circulation.setRequestHook(requests);
+        BarcodeService barcodes = new BarcodeService(dataDir, archive);
+        LocarisTui tui = new LocarisTui(new Config(), storage, auth, patients, shelves, archive,
+                circulation, dashboard, employees, policies, notifications, missing, requests, barcodes);
+
+        tui.update(new WindowSizeMessage(120, 40));
+        type(tui, "admin");
+        tui.update(new KeyPressMessage(new Key(KeyType.keyHT)));
+        type(tui, "admin123");
+        tui.update(new KeyPressMessage(new Key(KeyType.keyCR)));
+
+        List<String> lines = tui.view().lines().toList();
+        assertEquals(40, lines.size(), "Tall view should still fill the terminal height exactly.");
+        int helpIndex = -1;
+        for (int i = 0; i < lines.size(); i++) {
+            if (lines.get(i).contains("Alt+N patient")) helpIndex = i;
+        }
+        assertTrue(helpIndex > 1, "Footer help line should be present.");
+        int footerTop = helpIndex - 1;
+        int contentBottom = -1;
+        for (int i = footerTop - 1; i >= 0; i--) {
+            if (lines.get(i).strip().startsWith("└")) {
+                contentBottom = i;
+                break;
+            }
+        }
+        assertTrue(contentBottom >= 0, "Content panel bottom border should be present.");
+        assertEquals(2, footerTop - contentBottom,
+                "Only the single blank separator should sit between the content panel and the footer.");
     }
 
     @Test
