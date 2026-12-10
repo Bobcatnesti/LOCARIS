@@ -226,3 +226,4 @@ The test suite (75 tests) covers JSON persistence after reopening storage, ident
 - [Single Mode User Guide](docs/USER_GUIDE.md) — setup, keyboard controls, and records-room workflows.
 - [Developer Guide](docs/DEVELOPER_GUIDE.md) — architecture, source map, services, storage, TUI internals, testing, Ubuntu/code-server setup, troubleshooting, and future extension points.
 - [Test Report](docs/TEST_REPORT.md) — verification results, acceptance coverage map, and screen captures for the defense.
+- [Test Guide](docs/TEST_GUIDE.md) — how to run the suite and what every test proves, suite by suite.

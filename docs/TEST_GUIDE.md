@@ -1,0 +1,227 @@
+# LOCARIS Test Guide — what every test proves
+
+This guide explains the automated test suite: how to run it, how it's built,
+and what each test checks. For the latest pass/fail numbers see
+[TEST_REPORT.md](TEST_REPORT.md); for day-to-day operation see the
+[User Guide](USER_GUIDE.md). The workbook checklist lives in
+[`LOCARIS_IMPLEMENTATION_PLAN.md`](../LOCARIS_IMPLEMENTATION_PLAN.md) — a box
+there is only ticked after the relevant tests pass.
+
+## How to run
+
+```powershell
+# Everything (compile + all tests + packaged shaded jar):
+mvn clean verify
+
+# Just the tests:
+mvn test
+
+# One suite, or one test method:
+mvn "-Dtest=QueueReservationAcceptanceTest" test
+mvn "-Dtest=LocarisTuiSmokeTest#loginFieldsNavigateWithArrowKeys" test
+```
+
+Requirements: Java 21+. The first online build downloads plugins/dependencies
+from Maven Central; afterwards `mvn -o ...` (offline) works from the local
+cache. Tests never touch your real `data/` directory — every suite runs in a
+JUnit `@TempDir` that is deleted afterwards.
+
+## How the tests are built
+
+Most suites are **acceptance tests**: they assemble the real services
+(`EmployeeService`, `ArchiveService`, `RequestService`, …) over a real
+`Storage` rooted in a temporary directory, seed fully-formed data (admin,
+doctor, receptionist, records officer, shelves, patients, folders), then call
+the same public service methods the TUI calls and assert on stored state,
+returned objects, audit events (`events/audit.jsonl`), and transaction logs.
+
+Shared infrastructure:
+
+- **`TestWorld`** (`src/test/java/com/locaris/acceptance/TestWorld.java`) —
+  owns the temp data dir, `Storage`, `AuthenticationService`, clock-bound
+  `EmployeeService`, and a `bootstrapAdmin()` helper.
+- **`MutableClock`** — a `java.time.Clock` tests can advance by days/hours,
+  making 3-day/7-day missing transitions, claim expiry, 24-hour reservation
+  holds, and 6-month archive boundaries deterministic without sleeping.
+- **TUI smoke tests** drive `LocarisTui` with synthetic `WindowSizeMessage`
+  and `KeyPressMessage` events and assert on the rendered `view()` string —
+  no real terminal needed. Style assertions compare ANSI opening codes
+  (`TuiStyles.openingCode(...)`) when colours are emitted.
+
+75 tests total across 13 suites:
+
+| Suite | Tests | Area |
+|---|---:|---|
+| `IdentityRoleAcceptanceTest` | 8 | Accounts, hospital IDs, doctor verification |
+| `PolicyServiceAcceptanceTest` | 4 | `config/policies.json` |
+| `MissingLifecycleAcceptanceTest` | 7 | Overdue → awaiting → missing, claims, reminders |
+| `QueueReservationAcceptanceTest` | 9 | Request queue + reservation holds |
+| `BarcodeAcceptanceTest` | 7 | Code 128 labels + scanner input |
+| `ArchivePolicyAcceptanceTest` | 5 | 6-month archive schedule + batch approval |
+| `ShelfCapacityAcceptanceTest` | 7 | Shelf classification, slots, dashboard |
+| `ServiceAuthorizationAcceptanceTest` | 3 | Role matrix enforced in services |
+| `LegacyRecordCompatibilityTest` | 1 | Old JSON shapes still load |
+| `DemoDataSeederAcceptanceTest` | 1 | Demo dataset + every demo login |
+| `SingleModePersistenceTest` | 5 | Storage, hashing, backups |
+| `LocarisTuiSmokeTest` | 13 | TUI model: rendering, keys, forms, overlays |
+| `ShutdownRaceGuardTest` | 5 | tui4j shutdown-race suppression |
+
+## Suite-by-suite: what each test proves
+
+### Identity and roles — `IdentityRoleAcceptanceTest` (8)
+
+1. `adminCreatesVerifiedDoctorWithHospitalIdAndSchedule` — admin-created doctor is stored verified with hospital ID + required schedule.
+2. `duplicateHospitalIdIsRejectedCaseInsensitively` — hospital IDs are unique even across letter case.
+3. `doctorScheduleIsRequiredButOptionalForOtherRoles` — blank schedule rejected for doctors, accepted for others.
+4. `invalidRoleIsRejected` — unknown roles are refused at creation.
+5. `nonAdminCannotCreateOrEditEmployees` — non-admins cannot manage accounts (service-level `SecurityException`).
+6. `unverifiedClinicalAccountIsBlockedUntilAdminVerifiesIt` — unverified doctor cannot borrow/check out until admin verification.
+7. `inactiveAccountCannotBorrow` — deactivated accounts cannot check folders out.
+8. `legacyEmployeeRecordLoadsWithSafeDefaults` — an old employee JSON record (no hospital ID/verification fields) loads with defaults.
+
+### Policies — `PolicyServiceAcceptanceTest` (4)
+
+1. `emptyPolicyFileIsRecreatedWithDocumentedDefaults` — empty `policies.json` is repaired to 3/7/7/6/24/24/50/60.
+2. `invalidOrPartialPolicyFileIsRepairedInsteadOfBlockingStartup` — corrupt/partial values fall back per-field instead of crashing.
+3. `adminAndRecordsOfficerCanUpdateAndEveryChangeIsAudited` — edits persist and each changed value writes a `POLICY_UPDATED` audit event (actor, old, new).
+4. `clerkCannotChangePoliciesAndInvalidValuesAreRejected` — role restriction + validation (e.g. missing-after must exceed awaiting days).
+
+### Missing lifecycle — `MissingLifecycleAcceptanceTest` (7)
+
+1. `threeDaysOverdueAwaitsConfirmationAndSevenDaysBecomesMissing` — at 3 days overdue the derived stage is awaiting-confirmation; at 7 days with no valid claim the folder becomes `MISSING` with `missingSince` set.
+2. `validClaimKeepsFolderFromGoingMissingAndReconfirmExtendsIt` — a "still have it" claim blocks the missing transition and re-confirmation extends validity.
+3. `stillHaveItRecordsClaimantRecorderAndTimestampForSevenDays` — claim stores claimant employee ID, recorder, and policy-based expiry; after expiry the folder can go missing.
+4. `receptionCanMarkMissingFolderFoundAndDoctorCannot` — reception/records/admin mark-found works and returns the folder to the shelf; a doctor is denied.
+5. `reminderIsInAppOncePerDayAndUnreadInRecipientInbox` — one reminder per folder per day (second attempt rejected), recipient sees it unread in the inbox.
+6. `selfServiceClaimAndReminderPermissionsAreEnforced` — holders can claim their own folder; others cannot claim/remind on their behalf without a staff role.
+7. `manualMissingAndFoundWorkflowRecordsAuditAndDashboardReminder` — manual missing + found recovery are transactional/audited and surface on the missing dashboard data.
+
+### Request queue and reservations — `QueueReservationAcceptanceTest` (9)
+
+1. `queueOrdersByPriorityThenOldestAndRejectsDuplicates` — Emergency → Urgent → Routine, oldest first; duplicate active request for same folder+requester rejected.
+2. `reserveOnReturnHoldBlocksOthersAndSeparatesFifoQueue` — reserve-when-returned creates a hold on return; non-holders are blocked from checkout; next request stays queued.
+3. `expiredHoldPromotesTheNextRequest` — after the hold window (policy hours) the hold expires and the next request is promoted to reserved.
+4. `recordsOfficerReleasesHoldWithReasonWhileOthersAreDenied` — clerk denied, blank reason rejected, records-officer release with reason succeeds, audited as `HOLD_OVERRIDE`, next request promoted.
+5. `fulfillmentChecksOutToRequesterAndRecordsRunner` — fulfilling performs the checkout to the requester with borrower + runner in the transaction log.
+6. `directCheckoutAutoClosesMatchingRequest` — plain checkout closes a matching open request as fulfilled.
+7. `borrowedMissingAndArchivedFoldersCannotBeFulfilled` — fulfillment blocked with reasons; missing/archived requests show `UNAVAILABLE`.
+8. `onlyReceptionOrAdminMayRequestForAnotherEmployee` — on-behalf requests restricted; requester resolvable by username as well as ID.
+9. `queuePersistsAcrossServiceInstances` — requests survive reopening storage; creation is audited.
+
+### Barcodes — `BarcodeAcceptanceTest` (7)
+
+1. `code128BHasStartDataChecksumAndStop` — known vector: `123456` encodes to start-B, data symbols, checksum 16, stop.
+2. `everyPatternUsesValidCode128ElementWidths` — all 107 Code 128 patterns have legal element widths totalling 11 modules (stop = 7 elements).
+3. `encodesTheExactFolderNumber` — encoder output matches an independent checksum computation for a real folder number.
+4. `rejectsCharactersOutsideCodeSetB` — non-ASCII/empty input rejected.
+5. `scannerInputActsLikeTypedTextAndResolvesFolder` — whitespace/CR/LF stripped, upper-cased; known numbers resolve, unknown ones don't.
+6. `labelPngContainsFolderNumberAndShelf` — exported PNG exists, is readable, and is sized for folder number + shelf text.
+7. `archivedFolderStillExportsALabel` — labels also work for archived folders (prints the folder number, not patient data).
+
+### Archive schedule — `ArchivePolicyAcceptanceTest` (5)
+
+1. `sixMonthBoundaryIsInclusiveAndRecentFoldersAreExcluded` — exactly 6 inactive months qualifies; one day less does not.
+2. `borrowedMissingReservedAndArchivedFoldersAreNeverCandidates` — none of those states ever appear as candidates, even when long-inactive.
+3. `recordsOfficerBatchApprovalArchivesSelectedCandidatesAndAudits` — clerk denied; records officer archives the batch, each audited (`ARCHIVE_APPROVED` with actor), restore still works afterwards.
+4. `inactivityWindowComesFromPolicyConfiguration` — shortening `archiveInactiveMonths` to 3 immediately changes eligibility.
+5. `approvalSkipsFoldersThatBecameIneligible` — a folder borrowed after the candidate list was drawn is skipped, not force-archived.
+
+### Shelves and dashboard — `ShelfCapacityAcceptanceTest` (7)
+
+1. `classificationBoundariesAre49Available50To59Crowded60Full61Over` — 0–49 Available, 50–59 **Crowded**, 60 Full, 61+ Over capacity.
+2. `crowdedOrFullShelvesNeverBlockCheckout` — checkout from a crowded shelf succeeds (classification is a warning only).
+3. `occupancyCountsOnShelfAndReservedButExcludesBorrowedMissingArchived` — occupancy = on-shelf + live reservations only.
+4. `optionalSlotLabelIsStoredAndShownInLocation` — `slotLabel` persists and appears in `CirculationService.location(...)`.
+5. `dashboardCountsAwaitingReservedMissingAndArchiveCandidates` — extended `DashboardStats` counts each state correctly.
+6. `thresholdsRemainEditablePerShelf` — per-shelf crowded/full thresholds can be changed and reclassify immediately.
+7. `dashboardStatisticsCompileWithTheExtendedRecord` — stats record exposes the new counters with sane zero-state values.
+
+### Authorization matrix — `ServiceAuthorizationAcceptanceTest` (3)
+
+1. `catalogChangesRequireAStaffRoleThatManagesFolders` — patients/shelves/folders mutations require a folder-manager role.
+2. `verifiedDoctorCanCheckoutButUnverifiedClinicalAccountCannot` — checkout eligibility follows verification state.
+3. `receptionistCanHandleMissingButNotArchive` — receptionist may work missing/reminders but may not archive.
+
+### Legacy compatibility — `LegacyRecordCompatibilityTest` (1)
+
+1. `previousRecordShapeLoadsAndGetsBackedUpBeforeUse` — pre-existing JSON (old employee/folder/shelf/transaction shapes) loads with safe defaults, and storage snapshots a backup before first use.
+
+### Demo dataset — `DemoDataSeederAcceptanceTest` (1)
+
+1. `everyDemoAccountCanSignInAndDatasetStaysIdempotent` — seeding produces 20 employees / 4 shelves / 153 folders, **every** demo account signs in with its documented password (`admin123`, `doctor123`, `reception123`, `records123`, and `demo1234` for the rest), and reseeding adds nothing.
+
+### Persistence — `SingleModePersistenceTest` (5)
+
+1. `createsAndReadsLocalRecordsAfterReopeningStorage` — records written by one storage instance read back identically after reopen.
+2. `checkoutReturnAndOverdueStateAreRecorded` — checkout/return transactions and overdue derivation persist.
+3. `authenticationHashesPasswordsAndSupportsRecovery` — passwords are PBKDF2-hashed (never stored in plain text), wrong passwords fail, recovery-code reset works.
+4. `emptyRecordFileFailsClearlyInsteadOfLookingLikeAnEmptyStore` — a zero-byte JSON record fails loudly instead of masquerading as an empty database.
+5. `shutdownBackupIncludesRecordsAuditAndConfiguration` — shutdown backup copies the 7 record JSONs + audit log + both config files (10 files).
+
+### TUI smoke tests — `LocarisTuiSmokeTest` (13)
+
+These drive the real `LocarisTui` model with window-size and key events:
+
+1. `rendersReferenceInspiredAuthenticationShell` — sign-in screen fills 100×30 exactly (frame width and height), shows LOCARIS/SIGN IN hints.
+2. `spuriousStartupCursorReplyRIsIgnored` — a lone `R` as the very first key event (the leaked cursor-position reply, see TEST_REPORT) is swallowed; a second, genuine `R` still types.
+3. `loginFieldsNavigateWithArrowKeys` — ↓ moves username→password, ↑ moves back, ↓ past the last field wraps to the first (like Tab).
+4. `signsInAndOpensFindScreenThroughModelUpdates` — keyboard sign-in lands on FIND FOLDER at exactly 100×30; navigation, checkout-form typing, shelf selection, patient-form rollback on a bad shelf, and delete-confirmation (y/n) all flow through model updates.
+5. `adminCreatesAndVerifiesDoctorFromEmployeesScreen` — menu `0` Employees: admin creates a doctor by typing the full form; account is saved verified.
+6. `enteredTextStaysReadableAfterTabAndFieldChange` — after Tab (login) and after ↓ (employee form), previously entered text stays in the normal foreground instead of fading to placeholder gray.
+7. `employeeFormFieldLosesHighlightWhenReturningToMenu` — the focused field's accent highlight clears when ↑ returns to the menu, and returns when ↓ re-enters the form.
+8. `adminEditsOperationalPoliciesFromKeyboardShortcut` — `Alt+P` opens the policy form; editing and submitting persists the new value.
+9. `missingDashboardAndInboxOpenFromShortcuts` — `Alt+M` shows awaiting/missing tabs; `Alt+I` opens the inbox.
+10. `requestQueueOpensFromShortcutAndShowsRequestForm` — `b` exports a label PNG for the selected folder; `Alt+Q` opens the queue; `n` opens the new-request form.
+11. `archiveCandidatesScreenApprovesSelectedFolder` — `Alt+A` lists an inactive folder; `a` approves/archives it with a success notice.
+12. `archiveCandidatesSpaceSelectsThenApprovesSelectedAndAll` — real Space (`KeySpace`) toggles `[x]` selection; `a` archives only the selected folder; `p` archives the rest.
+13. `rendersAtSmallAndLargeReferenceLayouts` — at both 80×24 and 120×34 the view renders the shell with no line wider than the terminal.
+
+### Shutdown race guard — `ShutdownRaceGuardTest` (5)
+
+The guard in `LocarisApplication` suppresses only tui4j's late-resize
+`RejectedExecutionException` from `CommandExecutor` during exit:
+
+1. `recognizesTheShutdownRace` — direct rejection from `CommandExecutor` is recognised.
+2. `recognizesTheRaceWhenWrapped` — wrapped as a cause, still recognised.
+3. `rejectionFromElsewhereIsNotSuppressed` — a rejection from another pool is not swallowed.
+4. `otherFailuresFromCommandExecutorAreNotSuppressed` — non-rejection errors from the same class still surface.
+5. `nullIsNotSuppressed` — null input is handled safely.
+
+## Demo-data verification (manual procedure the tests mirror)
+
+```powershell
+$env:LOCARIS_DATA_DIR = "$env:TEMP\locaris-qa"
+mvn compile exec:java "-Dexec.mainClass=com.locaris.core.DemoDataSeeder"
+mvn exec:java "-Dexec.mainClass=com.locaris.Main"
+```
+
+Expected: seeder reports 20 employees / 4 shelves / 153 folders (153 added
+first time, 0 added on rerun). Sign in as `admin`/`admin123`,
+`doctor`/`doctor123`, `reception`/`reception123`, `records`/`records123`;
+all other demo accounts use `demo1234`. Recovery code is `recover123`
+(`LOCARIS1` for the bootstrap admin).
+
+## What is *not* automated
+
+- **Real-terminal rendering** (actual Windows Terminal/ConPTY behaviour,
+  the cursor-position reply leak, resize repainting): covered at the model
+  level (tests 2–3 above) plus the shaded jar must be launched by hand;
+  screenshots in `docs/screenshots/` are rendered captures for the defense,
+  not test output.
+- **Printing** a label on a physical printer: the PNG export is tested;
+  sending it to a specific printer is OS spooler behaviour.
+- **Concurrent multi-instance access**: Single Mode is documented as a
+  single running instance; there is no locking test.
+- **Scheduled scans while the app sits open**: the daily lifecycle scheduler
+  thread is smoke-covered indirectly through `applyLifecycle`/`refresh`
+  calls in tests; the 24-hour timer itself is not waited out.
+
+## Adding a test
+
+- **Business rule?** Add it to the matching acceptance suite using
+  `TestWorld` + `MutableClock` and `@TempDir`; assert on stored state and
+  audit events, not on log output.
+- **Key or screen behaviour?** Add a `LocarisTuiSmokeTest` case that sends
+  synthetic key events and asserts on `view()`.
+- Run the single suite, then `mvn clean verify`, and only then tick the
+  plan checklist box in `LOCARIS_IMPLEMENTATION_PLAN.md`.
