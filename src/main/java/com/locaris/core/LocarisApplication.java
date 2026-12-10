@@ -20,6 +20,11 @@ import com.locaris.tui.LocarisTui;
 import com.williamcallahan.tui4j.compat.bubbletea.Program;
 
 import java.io.IOException;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
+import java.nio.channels.OverlappingFileLockException;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.time.Clock;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -42,6 +47,7 @@ public final class LocarisApplication implements AutoCloseable {
     private final RequestService requests;
     private final BarcodeService barcodes;
     private final ScheduledExecutorService lifecycle;
+    private InstanceLock instanceLock;
 
     private LocarisApplication(Config config, Storage storage, AuthenticationService authentication,
                                PatientService patients, ShelfService shelves, ArchiveService archive,
@@ -77,6 +83,9 @@ public final class LocarisApplication implements AutoCloseable {
         }
         Storage storage = new Storage(config.dataDirectory());
         storage.initialize();
+        // Single instance per data directory: a second process would race
+        // the JSON writes. Fail fast with a clear message instead.
+        InstanceLock lock = acquireSingleInstanceLock(config.dataDirectory());
         if (config.isDemoMode()) {
             // Demo mode: generate the deterministic fictional dataset so the
             // app is explorable immediately. Production mode starts empty
@@ -109,11 +118,56 @@ public final class LocarisApplication implements AutoCloseable {
         missing.applyLifecycle();
         requests.refresh();
         Logs.log("Single Mode storage initialized at " + storage.getDataDirectory());
-        return new LocarisApplication(config, storage, authentication, patients, shelves, archive, circulation,
-                dashboard, employees, policies, notifications, missing, requests, barcodes);
+        LocarisApplication application = new LocarisApplication(config, storage, authentication, patients, shelves,
+                archive, circulation, dashboard, employees, policies, notifications, missing, requests, barcodes);
+        application.instanceLock = lock;
+        return application;
+    }
+
+    /** Holds the per-data-directory lock for the lifetime of the process. */
+    static final class InstanceLock implements AutoCloseable {
+        private final FileChannel channel;
+        private final FileLock lock;
+
+        InstanceLock(FileChannel channel, FileLock lock) {
+            this.channel = channel;
+            this.lock = lock;
+        }
+
+        @Override
+        public void close() throws IOException {
+            try {
+                lock.release();
+            } finally {
+                channel.close();
+            }
+        }
+    }
+
+    static InstanceLock acquireSingleInstanceLock(Path dataDir) throws IOException {
+        Path lockFile = dataDir.resolve("locaris.lock");
+        FileChannel channel = FileChannel.open(lockFile, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+        try {
+            FileLock lock = channel.tryLock();
+            if (lock == null) {
+                channel.close();
+                throw new IOException("LOCARIS is already running for data directory " + dataDir
+                        + ". Close the other terminal window first.");
+            }
+            return new InstanceLock(channel, lock);
+        } catch (OverlappingFileLockException e) {
+            channel.close();
+            throw new IOException("LOCARIS is already running for data directory " + dataDir
+                    + ". Close the other terminal window first.", e);
+        }
     }
 
     public void run() {
+        if (System.console() == null) {
+            throw new IllegalStateException("No interactive terminal detected. LOCARIS is a terminal "
+                    + "UI and must be launched from a terminal window (PowerShell/Windows Terminal, "
+                    + "macOS Terminal, or a Linux terminal) so it can read keyboard input.");
+        }
         installShutdownRaceGuard();
         LocarisTui tui = new LocarisTui(config, storage, authentication, patients, shelves, archive, circulation,
                 dashboard, employees, policies, notifications, missing, requests, barcodes);
@@ -175,6 +229,13 @@ public final class LocarisApplication implements AutoCloseable {
             storage.backup();
         } catch (IOException e) {
             Logs.error("Unable to create shutdown backup", e);
+        }
+        if (instanceLock != null) {
+            try {
+                instanceLock.close();
+            } catch (IOException e) {
+                Logs.error("Unable to release single-instance lock", e);
+            }
         }
     }
 }

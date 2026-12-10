@@ -154,6 +154,8 @@ Runtime configuration is read from environment variables (template: `.env.exampl
 | `LOCARIS_NODE_PORT` | `6403` | Reserved for future network modes |
 | `LOCARIS_DEBUG` | `false` | Enables startup diagnostics |
 
+LOCARIS must be launched from an interactive terminal (it refuses to start without one, with a message explaining how to launch it), and only **one instance per data directory** can run at a time: a `locaris.lock` file in the data directory is locked for the process lifetime, so a second launch fails fast with an "already running" message instead of racing the record files.
+
 On a new data directory the bootstrap account is `admin` / `admin123`, with recovery code `LOCARIS1`. Create staff accounts through the `0 Employees` menu (administrator only) after signing in.
 
 Two data modes control what happens on startup. The default **production** mode starts with an empty database (bootstrap `admin` only; add real records manually). **Demo** mode (`LOCARIS_DATA_MODE=demo`) automatically generates the full fictional dataset below, so the app is explorable immediately. Seeding is idempotent: rerunning it only fills missing records and never overwrites existing data.
@@ -281,7 +283,7 @@ Centralized and decentralized modes remain intentionally unimplemented. Their ex
 
 ### Verification
 
-The test suite (86 tests) covers JSON persistence after reopening storage, identity/roles and doctor verification, policy configuration, the missing-folder lifecycle and reminders, the request queue and reservations, Code 128 barcode labels, the six-month archive schedule, shelf capacity boundaries and dashboard counts, authorization, legacy migration, and TUI model interaction. `mvn clean verify` passes on Java 21 (see [docs/TEST_REPORT.md](docs/TEST_REPORT.md)).
+The test suite (88 tests) covers JSON persistence after reopening storage, identity/roles and doctor verification, policy configuration, the missing-folder lifecycle and reminders, the request queue and reservations, Code 128 barcode labels, the six-month archive schedule, shelf capacity boundaries and dashboard counts, authorization, legacy migration, and TUI model interaction. `mvn clean verify` passes on Java 21 (see [docs/TEST_REPORT.md](docs/TEST_REPORT.md)).
 
 ## Documentation
 

@@ -2,7 +2,7 @@
 
 **Saved:** 2026-12-10  
 **Project:** `C:\Users\ascen\Documents\LOCARIS`  
-**Status:** All phases (0–9) complete and verified. `mvn clean verify`: 86 tests, 0 failures. See `docs/TEST_REPORT.md`.  
+**Status:** All phases (0–9) complete and verified. `mvn clean verify`: 88 tests, 0 failures. See `docs/TEST_REPORT.md`.  
 **Delivery mode:** Single Mode. Centralized/Decentralized, if built later, change only storage and communication — no TUI changes.
 
 ---
@@ -26,7 +26,7 @@ Use TUI4J for the Java implementation, and follow Bubble Tea/Bubbles/Lip Gloss p
 **Rule:** only tick a box after the change compiles and the relevant test or manual check passes.  
 **Resume protocol:** read this checklist top to bottom, find the first `[ ]`, confirm its dependencies are `[x]`, then continue there. Update this checklist at the end of every work session.
 
-**Last updated:** 2026-12-10 after Phases 5–9 plus functional audit (`mvn -o clean verify`: 86 tests, 0 failures, BUILD SUCCESS; shade plugin 3.6.1 → 3.6.0 for offline cache). Audit also live-verified the demo dataset (20 accounts/4 shelves/153 folders, all logins), TUI form-submit flows, the startup cursor-reply `R` leak guard, form-field highlight clearing on return to menu, the tui4j command-executor shutdown-race guard, entered-text readability after Tab/field changes, arrow-key navigation on the sign-in screen, production/demo data modes (`LOCARIS_DATA_MODE`: empty production database vs auto-seeded demo dataset), table-row highlight following table focus, tall-terminal space use (table grows into leftover rows; panel stretches otherwise), per-shortcut footer hint coloring, Request queue promoted to menu item 5 (replacing the redundant Overdue screen; overdue handling remains via the Missing dashboard and Find), `q` logging out to sign-in instead of quitting, and a blinking block cursor in focused inputs (blink ticks forwarded to the focused input and restarted on focus changes; no literal pipe). All UI work follows the TUI4J + Bubble Tea/Bubbles/Lip Gloss upstream references.
+**Last updated:** 2026-12-10 after Phases 5–9 plus functional audit (`mvn -o clean verify`: 88 tests, 0 failures, BUILD SUCCESS; shade plugin 3.6.1 → 3.6.0 for offline cache). Audit also live-verified the demo dataset (20 accounts/4 shelves/153 folders, all logins), TUI form-submit flows, the startup cursor-reply `R` leak guard, form-field highlight clearing on return to menu, the tui4j command-executor shutdown-race guard, entered-text readability after Tab/field changes, arrow-key navigation on the sign-in screen, production/demo data modes (`LOCARIS_DATA_MODE`: empty production database vs auto-seeded demo dataset), table-row highlight following table focus, tall-terminal space use (table grows into leftover rows; panel stretches otherwise), per-shortcut footer hint coloring, Request queue promoted to menu item 5 (replacing the redundant Overdue screen; overdue handling remains via the Missing dashboard and Find), `q` logging out to sign-in instead of quitting, and a blinking block cursor in focused inputs (blink ticks forwarded to the focused input and restarted on focus changes; no literal pipe), plus startup guards: single-instance lock per data directory and refusal to start without an interactive terminal. All UI work follows the TUI4J + Bubble Tea/Bubbles/Lip Gloss upstream references.
 
 ### Phase 0 — Baseline and safety
 
