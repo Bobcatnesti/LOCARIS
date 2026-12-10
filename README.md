@@ -4,7 +4,7 @@
 A Java-based system for indexing, locating, borrowing, tracking, and archiving physical patient folders.
 
 ---
-> do to time-constrain, i will only be doing Single.
+> Due to time constraints, this delivery implements **Single Mode** only (see §VII). Centralized and Decentralized modes remain future storage/communication variants behind the same services.
 ---
 
 ## I. Introduction
@@ -105,7 +105,7 @@ The system aims to:
 | Project Type | Physical Medical File Indexing and Tracking System |
 | Application Language | Java |
 | Interface | Terminal User Interface (TUI) |
-| Operating Modes | Single, Centralized, Decentralized |
+| Operating Modes | Single (delivered); Centralized, Decentralized (future design) |
 | Primary Purpose | Physical patient folder indexing and tracking |
 
 ## VI. Operating Modes
@@ -124,13 +124,14 @@ The current implementation is a local, file-backed application. It does not requ
 
 ### Run
 
-```text
-mvn test
-mvn package
-mvn exec:java -Dexec.mainClass=com.locaris.Main
+```powershell
+mvn -o package
+java -jar target\locaris-1.0-SNAPSHOT.jar
+# alternative, without packaging:
+mvn exec:java "-Dexec.mainClass=com.locaris.Main"
 ```
 
-The normal Maven workflow is the recommended way to compile and test the project. Runtime configuration is read from environment variables:
+Runtime configuration is read from environment variables (template: `.env.example`):
 
 | Variable | Default | Purpose |
 |---|---|---|
@@ -144,21 +145,22 @@ The normal Maven workflow is the recommended way to compile and test the project
 
 On a new data directory the bootstrap account is `admin` / `admin123`, with recovery code `LOCARIS1`. Create staff accounts through the `0 Employees` menu (administrator only) after signing in.
 
-Two data modes are available. In the default **production** mode the program starts with an empty database — only the bootstrap `admin` account exists, and real patients, folders, and shelves are added manually through the TUI, as in real life. In **demo** mode (`LOCARIS_DATA_MODE=demo`) startup automatically generates the full fictional dataset below, so the app is explorable immediately. Seeding is idempotent: rerunning it only fills missing records and never overwrites existing data.
+Two data modes control what happens on startup. The default **production** mode starts with an empty database (bootstrap `admin` only; add real records manually). **Demo** mode (`LOCARIS_DATA_MODE=demo`) automatically generates the full fictional dataset below, so the app is explorable immediately. Seeding is idempotent: rerunning it only fills missing records and never overwrites existing data.
 
 #### Production mode — empty database, add records manually (default)
 
 ```powershell
 $env:LOCARIS_DATA_MODE = "production"   # default; may be omitted
-$env:LOCARIS_DATA_DIR = ".\data"        # use a fresh/empty folder for a clean start
+$env:LOCARIS_DATA_DIR = ".\data-prod"   # fresh/empty folder = clean production database, no demo records
 mvn -o package
 java -jar target\locaris-1.0-SNAPSHOT.jar
 ```
 
-1. Sign in with the bootstrap `admin` / `admin123` (recovery code `LOCARIS1`).
+1. **Log in with the bootstrap account `admin` / `admin123`** (recovery code `LOCARIS1`). On a fresh production database this is the *only* account that exists — there are no demo logins unless you seed them yourself (see Demo mode below).
 2. Create shelves first (**6 Shelf capacity**, `n`) — folders must reference an existing shelf.
 3. Add patients and their folders (**9 Patients**, or `Alt+N` from anywhere); an optional exact slot can be entered in the Slot field.
 4. Create staff accounts (**0 Employees**, `n`) — administrators create and verify them; doctors require a hospital ID and schedule. Do not run the day-to-day records room on the shared bootstrap admin.
+5. Press `q` to log out back to sign-in, then log in with a newly created staff account.
 
 #### Demo mode — fictional dataset, generated for you
 
@@ -200,6 +202,7 @@ The TUI follows the dark terminal reference in `latestUIReference.html`: teal fo
 | Navigation | `↑` returns to MENU, `↓` opens the selected view, `←`/`→` changes menu item, `1`–`9` and `0` jump directly, `q` logs out to sign-in (`Esc` at sign-in exits) |
 | Tables | `↑`/`↓` move through rows; `↑` from the first row returns to MENU |
 | Search | Type a query, `Enter` to move to the table |
+| Forms | `↑`/`↓` or `Tab` (and `Shift+Tab`) move between fields, `Enter` next/submit, `Esc` cancel; on the sign-in screen `↑`/`↓` also move between fields |
 | Patients | MENU item 9; `n` add, `Enter` edit, `d` delete; `Alt+N` opens the new-patient form |
 | Employees | MENU item 0 (administrator only); `n` create, `Enter` edit/verify, `a` activate/deactivate |
 | Policies | `Alt+P` opens the operational policy form for administrators and Records Officers |
@@ -208,8 +211,9 @@ The TUI follows the dark terminal reference in `latestUIReference.html`: teal fo
 | Requests | MENU item 5 (or `Alt+Q`) opens the request queue; `n` new request, `f` fulfill, `c` cancel, `x` release a reservation hold with a reason |
 | Archive candidates | `Alt+A` (Records Officer/Admin); `space` select, `a` approve selected, `p` approve all |
 | Shelves | `n` add, `Enter` edit thresholds, `d` delete |
-| Find folder | `c` check out, `r` return, `t` transfer, `a` archive/restore, `m` mark missing, `b` export barcode label |
+| Find folder | `c` check out, `r` return, `t` transfer, `a` archive/restore, `m` mark missing, `b` export barcode label, `Alt+Q` queue (type the folder number in the request form) |
 | Archive | `a` archive, `r` restore, `b` export barcode label, `Alt+A` candidates |
+| Movement log | MENU item 8; `↑`/`↓` scroll, `l` log out |
 | Authentication | `Ctrl+R` register, `Ctrl+F` recover, `Ctrl+L` login, `Esc` back/quit |
 
 ### Data layout
