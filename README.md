@@ -4,7 +4,7 @@
 A Java-based system for indexing, locating, borrowing, tracking, and archiving physical patient folders.
 
 ---
-> Due to time constraints, this delivery implements **Single Mode** only (see §VII). Centralized and Decentralized modes remain future storage/communication variants behind the same services.
+> Due to time constraints, this delivery implements **Single Mode** only (see [§VII](#vii-implemented-single-mode)). Centralized and Decentralized modes remain future storage/communication variants behind the same services.
 ---
 
 ## I. Introduction
