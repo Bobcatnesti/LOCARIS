@@ -286,6 +286,51 @@ class LocarisTuiSmokeTest {
     }
 
     @Test
+    void tableGrowsIntoLeftoverSpaceOnTallTerminal() throws Exception {
+        Storage storage = new Storage(dataDir);
+        storage.initialize();
+        AuthenticationService auth = new AuthenticationService(storage);
+        PatientService patients = new PatientService(storage);
+        ShelfService shelves = new ShelfService(storage);
+        ArchiveService archive = new ArchiveService(storage, patients, shelves);
+        CirculationService circulation = new CirculationService(storage, archive);
+        DashboardService dashboard = new DashboardService(storage, shelves);
+        EmployeeService employees = new EmployeeService(storage);
+        employees.ensureBootstrapAdmin("admin", "Records Administrator", "admin123", "LOCARIS1");
+        shelves.create("A-01", 50, 60, "admin");
+        patients.create("P-1", "Demo Patient", null, "", "", "admin");
+        var patient = patients.findByNumber("P-1").orElseThrow();
+        for (int i = 1; i <= 30; i++) {
+            archive.create(patient.id(), String.format("F-%03d", i), "A-01", "admin");
+        }
+        PolicyService policies = new PolicyService(storage);
+        NotificationService notifications = new NotificationService(storage);
+        MissingService missing = new MissingService(storage, archive, notifications, policies,
+                java.time.Clock.systemDefaultZone());
+        RequestService requests = new RequestService(storage, archive, policies, notifications,
+                java.time.Clock.systemDefaultZone());
+        circulation.setRequestHook(requests);
+        BarcodeService barcodes = new BarcodeService(dataDir, archive);
+        LocarisTui tui = new LocarisTui(new Config(), storage, auth, patients, shelves, archive,
+                circulation, dashboard, employees, policies, notifications, missing, requests, barcodes);
+
+        tui.update(new WindowSizeMessage(120, 40));
+        type(tui, "admin");
+        tui.update(new KeyPressMessage(new Key(KeyType.keyHT)));
+        type(tui, "admin123");
+        tui.update(new KeyPressMessage(new Key(KeyType.keyCR)));
+
+        String view = tui.view();
+        assertEquals(40, view.lines().count(), "Tall view should fill the terminal height exactly.");
+        long patientMentions = view.lines().filter(line -> line.contains("Demo Patient")).count();
+        // Each visible folder row mentions the patient once, plus the
+        // "Selected ..." detail line. The grown table must show at least
+        // 8 folder rows (9 mentions) instead of leaving blank panel space.
+        assertTrue(patientMentions >= 9,
+                "Table should grow into leftover space and show more rows, mentions=" + patientMentions);
+    }
+
+    @Test
     void contentPanelStretchesToFooterWithoutFillerGap() throws Exception {
         Storage storage = new Storage(dataDir);
         storage.initialize();

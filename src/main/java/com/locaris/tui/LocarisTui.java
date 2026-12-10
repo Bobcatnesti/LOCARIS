@@ -115,6 +115,8 @@ public final class LocarisTui implements Model {
     private int missingTab;
     private boolean startupKeySeen;
     private final Set<String> candidateSelection = new LinkedHashSet<>();
+    private int extraTableRows;
+    private boolean tableBuiltThisPass;
 
     public LocarisTui(Config config, RecordStore storage, AuthenticationService authentication, PatientService patients,
                       ShelfService shelves, ArchiveService archive, CirculationService circulation,
@@ -1271,6 +1273,7 @@ public final class LocarisTui implements Model {
     }
 
     private void refreshTable() throws IOException {
+        tableBuiltThisPass = true;
         if (overlay == Overlay.MISSING) {
             List<MissingService.MissingView> rows = missingRows();
             List<Row> tableRows = rows.stream().map(this::missingRow).toList();
@@ -1735,8 +1738,9 @@ public final class LocarisTui implements Model {
 
     private int tableHeight() {
         // Leave room for the persistent header, metric cards, navigation and footer.
+        // extraTableRows is set briefly by view() for a second measuring pass.
         int chrome = height >= 34 ? 32 : 29;
-        return Math.max(1, height - chrome);
+        return Math.max(1, height - chrome + extraTableRows);
     }
 
     private String header() {
@@ -1842,16 +1846,34 @@ public final class LocarisTui implements Model {
             } else {
                 title = formKind == FormKind.NONE ? MENU.get(screen) : formTitle();
             }
-            String body = screenBody();
+            String body = renderBodyOnce();
             String chrome = header() + "\n\n" + statsCards() + "\n\n" + menuBar() + "\n\n";
             String content = panel(title, body, contentZone, width);
             String top = chrome + content;
             String footer = footer();
-            int topLines = top.split("\\R", -1).length;
             int footerLines = footer.split("\\R", -1).length;
-            int fillerRows = Math.max(0, height - topLines - footerLines - 1);
+            int fillerRows = Math.max(0, height - top.split("\\R", -1).length - footerLines - 1);
+            if (fillerRows > 0 && formKind == FormKind.NONE && tableBuiltThisPass) {
+                // Grow the table into the leftover rows first, so the space
+                // shows more records instead of sitting blank.
+                extraTableRows = fillerRows;
+                String grownBody = renderBodyOnce();
+                extraTableRows = 0;
+                String grownContent = panel(title, grownBody, contentZone, width);
+                int remaining = height - (chrome + grownContent).split("\\R", -1).length
+                        - footerLines - 1;
+                if (remaining >= 0) {
+                    if (remaining > 0) {
+                        grownContent = panel(title, grownBody + "\n".repeat(remaining),
+                                contentZone, width);
+                    }
+                    return chrome + grownContent + "\n\n" + footer;
+                }
+                // Growing overshot the terminal height; fall through to padding.
+            }
             if (fillerRows > 0) {
-                // Stretch the content panel to the footer instead of leaving
+                // No table to grow (or it could not absorb the space):
+                // stretch the content panel to the footer instead of leaving
                 // blank rows between panels.
                 String stretched = panel(title, body + "\n".repeat(fillerRows), contentZone, width);
                 return chrome + stretched + "\n\n" + footer;
@@ -1862,6 +1884,12 @@ public final class LocarisTui implements Model {
             return header() + "\n\n" + TuiStyles.CRIT_STYLE.render("Unable to render the current screen: " + e.getMessage())
                     + "\n\n" + footer();
         }
+    }
+
+    /** Renders the content body once, recording whether a table was built. */
+    private String renderBodyOnce() throws IOException {
+        tableBuiltThisPass = false;
+        return screenBody();
     }
 
     private String authView() {
