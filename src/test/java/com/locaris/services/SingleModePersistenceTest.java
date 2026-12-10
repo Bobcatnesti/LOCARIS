@@ -134,4 +134,21 @@ class SingleModePersistenceTest {
                 .filter(t -> "CHECKOUT".equals(t.action())).findFirst().orElseThrow();
         assertEquals(java.time.Instant.parse("2026-01-05T09:00:00Z"), transaction.timestamp());
     }
+
+    @Test
+    void unknownJsonFieldsAreIgnoredOnRead() throws Exception {
+        Storage storage = new Storage(dataDir);
+        storage.initialize();
+        new EmployeeService(storage).ensureBootstrapAdmin("admin", "Records Administrator", "admin123", "LOCARIS1");
+        PatientService patients = new PatientService(storage);
+        patients.create("P-00009", "Future Field", null, "", "", "admin");
+
+        Path file = storage.recordPath(Storage.PATIENTS);
+        String json = Files.readString(file).replace("\"fullName\"", "\"zzzFuture\":1,\"fullName\"");
+        Files.writeString(file, json);
+
+        var loaded = new PatientService(storage).list();
+        assertEquals(1, loaded.size());
+        assertEquals("Future Field", loaded.get(0).fullName());
+    }
 }

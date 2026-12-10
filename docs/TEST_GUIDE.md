@@ -48,12 +48,12 @@ Shared infrastructure:
   no real terminal needed. Style assertions compare ANSI opening codes
   (`TuiStyles.openingCode(...)`) when colours are emitted.
 
-96 tests total across 15 suites:
+100 tests total across 15 suites:
 
 | Suite | Tests | Area |
 |---|---:|---|
 | `IdentityRoleAcceptanceTest` | 12 | Accounts, hospital IDs, doctor verification |
-| `PolicyServiceAcceptanceTest` | 5 | `config/policies.json` |
+| `PolicyServiceAcceptanceTest` | 6 | `config/policies.json` |
 | `MissingLifecycleAcceptanceTest` | 7 | Overdue → awaiting → missing, claims, reminders |
 | `QueueReservationAcceptanceTest` | 9 | Request queue + reservation holds |
 | `BarcodeAcceptanceTest` | 7 | Code 128 labels + scanner input |
@@ -62,8 +62,8 @@ Shared infrastructure:
 | `ServiceAuthorizationAcceptanceTest` | 3 | Role matrix enforced in services |
 | `LegacyRecordCompatibilityTest` | 1 | Old JSON shapes still load |
 | `DemoDataSeederAcceptanceTest` | 1 | Demo dataset + every demo login |
-| `SingleModePersistenceTest` | 6 | Storage, hashing, backups |
-| `LocarisTuiSmokeTest` | 22 | TUI model: rendering, keys, forms, overlays |
+| `SingleModePersistenceTest` | 7 | Storage, hashing, backups |
+| `LocarisTuiSmokeTest` | 24 | TUI model: rendering, keys, forms, overlays |
 | `ShutdownRaceGuardTest` | 5 | tui4j shutdown-race suppression |
 | `SingleInstanceLockTest` | 2 | One running instance per data directory |
 | `ConfigDataModeTest` | 4 | `LOCARIS_DATA_MODE` (production vs demo) parsing |
@@ -92,6 +92,7 @@ Shared infrastructure:
 3. `adminAndRecordsOfficerCanUpdateAndEveryChangeIsAudited` — edits persist and each changed value writes a `POLICY_UPDATED` audit event (actor, old, new).
 4. `clerkCannotChangePoliciesAndInvalidValuesAreRejected` — role restriction + validation (e.g. missing-after must exceed awaiting days).
 5. `demotedOfficerSnapshotCanNoLongerUpdatePolicies` — a stale Records Officer snapshot whose stored account was demoted to Clerk can no longer update policies (actor re-read from storage).
+6. `rangeInvalidValueFallsBackPerFieldInsteadOfResettingAll` — a range-invalid value (`loanDays=0`) falls back to its own default while other customs survive; a cross-field conflict (`missingAfterDays <= awaiting`) falls back only that pair.
 
 ### Missing lifecycle — `MissingLifecycleAcceptanceTest` (7)
 
@@ -165,6 +166,7 @@ Shared infrastructure:
 4. `emptyRecordFileFailsClearlyInsteadOfLookingLikeAnEmptyStore` — a zero-byte JSON record fails loudly instead of masquerading as an empty database.
 5. `shutdownBackupIncludesRecordsAuditAndConfiguration` — shutdown backup copies the 7 record JSONs + audit log + both config files (10 files).
 6. `circulationUsesInjectedClock` — with a fixed clock, checkout's last-activity date, default due date (+3 days), and transaction timestamp all come from the injected clock.
+7. `unknownJsonFieldsAreIgnoredOnRead` — an extra unknown field in `patients.json` no longer crashes reads; known fields load normally.
 
 ### TUI smoke tests — `LocarisTuiSmokeTest` (13)
 
@@ -192,6 +194,8 @@ These drive the real `LocarisTui` model with window-size and key events:
 20. `focusedInputCursorBlinks` — the focused input's library block cursor blinks: driving the blink loop (initial blink message → execute returned command → feed tick back, unwrapping batches like the Program runtime) toggles the reverse-video cursor off and on, the loop sustains itself via commands returned through `LocarisTui.update()` forwarding, and moving focus (Tab) restarts the loop for the newly focused field. No literal pipe is drawn.
 21. `requestQueueScreenRefreshesHoldsOnEntry` — with a 24h hold expired in storage (mutable clock advanced, no refresh yet), opening the queue via menu digit 5 refreshes first: the expired hold disappears instead of showing stale RESERVED.
 22. `logoutClearsFindSearch` — typing a Find query, logging out with `q`, and signing back in shows the empty search placeholder again, not the previous user's query.
+23. `nonAdminCannotOpenEmployeeForm` — as a Clerk, the Employees screen warns and Enter does not open the edit/verify form (role gate at form-open time).
+24. `patientEditFailureLeavesPatientRecordUnchanged` — editing a patient name together with a duplicate folder number fails on the folder change first, leaving the stored patient record untouched.
 21. `SingleInstanceLockTest` (suite sort order aside) — a second acquire of the per-data-directory lock fails with an "already running" message, and the lock can be reacquired after release. The companion no-terminal guard in `LocarisApplication.run()` (refuses to start the TUI when `System.console()` is null) is verified live rather than unit-tested, since test JVMs have no console.
 
 ### Shutdown race guard — `ShutdownRaceGuardTest` (5)

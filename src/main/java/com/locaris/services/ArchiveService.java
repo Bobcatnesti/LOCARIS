@@ -140,6 +140,13 @@ public final class ArchiveService {
     /** Creates a folder with an optional exact slot label inside the shelf. */
     public FolderRecord create(String patientId, String folderNumber, String shelfCode, String slotLabel,
                                String actor) throws java.io.IOException {
+        synchronized (storage) {
+            return createLocked(patientId, folderNumber, shelfCode, slotLabel, actor);
+        }
+    }
+
+    private FolderRecord createLocked(String patientId, String folderNumber, String shelfCode, String slotLabel,
+                                      String actor) throws java.io.IOException {
         authorization.requireFolderManager(actor);
         Patient patient = patients.findById(Validation.required(patientId, "Patient")).orElseThrow(
                 () -> new IllegalArgumentException("Patient does not exist."));

@@ -90,6 +90,15 @@ public final class RequestService implements CirculationService.RequestHook {
     public FolderRequest create(Employee actor, String folderNumber, String requesterEmployeeId,
                                 String priority, boolean reserveOnReturn, String department, String runner)
             throws IOException {
+        synchronized (storage) {
+            return createLocked(actor, folderNumber, requesterEmployeeId, priority, reserveOnReturn,
+                    department, runner);
+        }
+    }
+
+    private FolderRequest createLocked(Employee actor, String folderNumber, String requesterEmployeeId,
+                                       String priority, boolean reserveOnReturn, String department, String runner)
+            throws IOException {
         Employee staff = authorization.requireActive(actor == null ? null : actor.username());
         if (!Roles.canCreateRequests(staff)) {
             throw new SecurityException("Only active staff may request a folder.");

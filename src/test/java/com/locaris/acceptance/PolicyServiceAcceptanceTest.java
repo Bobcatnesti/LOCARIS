@@ -104,6 +104,29 @@ class PolicyServiceAcceptanceTest {
     }
 
     @Test
+    void rangeInvalidValueFallsBackPerFieldInsteadOfResettingAll() throws Exception {
+        try (TestWorld world = new TestWorld(dataDir)) {
+            Employee admin = world.bootstrapAdmin();
+            PolicyService policies = new PolicyService(world.storage, world.clock);
+            policies.update(admin, new Policies(3, 7, 7, 12, 24, 24, 50, 60, 5));
+            Path file = world.storage.getPath("config", PolicyService.FILE);
+
+            String json = Files.readString(file).replaceAll("\"loanDays\"\\s*:\\s*5", "\"loanDays\" : 0");
+            Files.writeString(file, json);
+            Policies loaded = policies.load();
+            assertEquals(3, loaded.loanDays(), "Out-of-range loanDays falls back to its default.");
+            assertEquals(12, loaded.archiveInactiveMonths(), "Other custom policies must survive.");
+
+            policies.update(admin, new Policies(3, 7, 7, 12, 24, 24, 50, 60, 5));
+            json = Files.readString(file).replaceAll("\"missingAfterDays\"\\s*:\\s*7", "\"missingAfterDays\" : 2");
+            Files.writeString(file, json);
+            loaded = policies.load();
+            assertEquals(7, loaded.missingAfterDays(), "Conflicting missing-after falls back to its default.");
+            assertEquals(12, loaded.archiveInactiveMonths(), "Cross-field repair must keep other customs.");
+        }
+    }
+
+    @Test
     void demotedOfficerSnapshotCanNoLongerUpdatePolicies() throws Exception {
         try (TestWorld world = new TestWorld(dataDir)) {
             Employee admin = world.bootstrapAdmin();

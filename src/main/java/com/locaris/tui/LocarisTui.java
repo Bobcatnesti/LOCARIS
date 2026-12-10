@@ -1036,6 +1036,10 @@ public final class LocarisTui implements Model {
     }
 
     private void startEmployeeForm(Employee employee) {
+        if (!Roles.canManageEmployees(user)) {
+            showError("Administrator access is required to manage employee accounts.");
+            return;
+        }
         formKind = FormKind.EMPLOYEE;
         editingId = employee == null ? "" : employee.id();
         if (employee == null) {
@@ -1111,6 +1115,11 @@ public final class LocarisTui implements Model {
     }
 
     private void startPatientForm(Patient patient) throws IOException {
+        if (!Roles.canManageFolders(user)) {
+            showError("Administrator, Records Officer, or Clerk access is required "
+                    + "to manage patients, folders, and shelves.");
+            return;
+        }
         formKind = FormKind.PATIENT;
         editingId = patient == null ? "" : patient.id();
         List<String> labels = List.of("Patient no.", "Date of birth", "Full name", "Phone", "Notes",
@@ -1133,6 +1142,11 @@ public final class LocarisTui implements Model {
     }
 
     private void startShelfForm(Shelf shelf) {
+        if (!Roles.canManageFolders(user)) {
+            showError("Administrator, Records Officer, or Clerk access is required "
+                    + "to manage patients, folders, and shelves.");
+            return;
+        }
         formKind = FormKind.SHELF;
         editingId = shelf == null ? "" : shelf.id();
         PolicyService.Policies current = policies.loadOrDefaults();

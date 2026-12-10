@@ -95,14 +95,22 @@ public final class PolicyService {
                 readInt(node, "defaultCrampedAt", DEFAULTS.defaultCrampedAt()),
                 readInt(node, "defaultFullAt", DEFAULTS.defaultFullAt()),
                 readInt(node, "loanDays", DEFAULTS.loanDays()));
-        if (!isValid(loaded)) {
-            write(DEFAULTS);
-            return DEFAULTS;
+        Policies repaired = repairRanges(loaded);
+        if (!isValid(repaired)) {
+            // Cross-field conflicts (e.g. missing-after <= awaiting): fall
+            // back only the conflicting pair, preserving other customs.
+            repaired = new Policies(DEFAULTS.awaitingConfirmationDays(), DEFAULTS.missingAfterDays(),
+                    repaired.claimValidityDays(), repaired.archiveInactiveMonths(),
+                    repaired.reservationHoldHours(), repaired.reminderCooldownHours(),
+                    repaired.defaultCrampedAt(), repaired.defaultFullAt(), repaired.loanDays());
         }
-        if (node.size() != values(loaded).size()) {
-            write(loaded);
+        if (!isValid(repaired)) {
+            repaired = DEFAULTS;
         }
-        return loaded;
+        if (!repaired.equals(loaded) || node.size() != values(repaired).size()) {
+            write(repaired);
+        }
+        return repaired;
     }
 
     /** Convenience for render paths that must never fail because of config IO. */
@@ -153,6 +161,38 @@ public final class PolicyService {
             storage.appendEvent(event);
         }
         return requested;
+    }
+
+    /**
+     * Replaces individually out-of-range values with their defaults so one
+     * bad value cannot wipe every custom policy (which full-reset loading
+     * previously did). Cross-field conflicts are handled by the caller.
+     */
+    private static Policies repairRanges(Policies policies) {
+        int cramped = policies.defaultCrampedAt() >= 1
+                ? policies.defaultCrampedAt() : DEFAULTS.defaultCrampedAt();
+        int full = policies.defaultFullAt() > cramped
+                ? policies.defaultFullAt() : DEFAULTS.defaultFullAt();
+        if (full <= cramped) {
+            cramped = DEFAULTS.defaultCrampedAt();
+            full = DEFAULTS.defaultFullAt();
+        }
+        return new Policies(
+                policies.awaitingConfirmationDays() >= 1
+                        ? policies.awaitingConfirmationDays() : DEFAULTS.awaitingConfirmationDays(),
+                policies.missingAfterDays() >= 1
+                        ? policies.missingAfterDays() : DEFAULTS.missingAfterDays(),
+                policies.claimValidityDays() >= 1
+                        ? policies.claimValidityDays() : DEFAULTS.claimValidityDays(),
+                policies.archiveInactiveMonths() >= 1 && policies.archiveInactiveMonths() <= 120
+                        ? policies.archiveInactiveMonths() : DEFAULTS.archiveInactiveMonths(),
+                policies.reservationHoldHours() >= 1 && policies.reservationHoldHours() <= 720
+                        ? policies.reservationHoldHours() : DEFAULTS.reservationHoldHours(),
+                policies.reminderCooldownHours() >= 1 && policies.reminderCooldownHours() <= 168
+                        ? policies.reminderCooldownHours() : DEFAULTS.reminderCooldownHours(),
+                cramped, full,
+                policies.loanDays() >= 1 && policies.loanDays() <= 365
+                        ? policies.loanDays() : DEFAULTS.loanDays());
     }
 
     public static void validate(Policies policies) {

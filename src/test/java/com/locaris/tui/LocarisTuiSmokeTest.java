@@ -584,6 +584,107 @@ class LocarisTuiSmokeTest {
     }
 
     @Test
+    void nonAdminCannotOpenEmployeeForm() throws Exception {
+        Storage storage = new Storage(dataDir);
+        storage.initialize();
+        AuthenticationService auth = new AuthenticationService(storage);
+        PatientService patients = new PatientService(storage);
+        ShelfService shelves = new ShelfService(storage);
+        ArchiveService archive = new ArchiveService(storage, patients, shelves);
+        CirculationService circulation = new CirculationService(storage, archive);
+        DashboardService dashboard = new DashboardService(storage, shelves);
+        EmployeeService employees = new EmployeeService(storage);
+        Employee admin = employees.ensureBootstrapAdmin("admin", "Records Administrator", "admin123", "LOCARIS1");
+        employees.create(admin, "clerk.one", "Clerk One", Roles.CLERK, "H-31", "Front desk", "",
+                "clerk1234", "recover123");
+        PolicyService policies = new PolicyService(storage);
+        NotificationService notifications = new NotificationService(storage);
+        MissingService missing = new MissingService(storage, archive, notifications, policies,
+                java.time.Clock.systemDefaultZone());
+        RequestService requests = new RequestService(storage, archive, policies, notifications,
+                java.time.Clock.systemDefaultZone());
+        circulation.setRequestHook(requests);
+        BarcodeService barcodes = new BarcodeService(dataDir, archive);
+        LocarisTui tui = new LocarisTui(new Config(), storage, auth, patients, shelves, archive,
+                circulation, dashboard, employees, policies, notifications, missing, requests, barcodes);
+
+        tui.update(new WindowSizeMessage(120, 34));
+        type(tui, "clerk.one");
+        tui.update(new KeyPressMessage(new Key(KeyType.keyHT)));
+        type(tui, "clerk1234");
+        tui.update(new KeyPressMessage(new Key(KeyType.keyCR)));
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'0'})));
+        assertTrue(tui.view().contains("Administrator access is required"), tui.view());
+
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyDown)));
+        tui.update(new KeyPressMessage(new Key(KeyType.keyCR)));
+        String afterEnter = tui.view();
+        assertTrue(!afterEnter.contains("EDIT / VERIFY EMPLOYEE"),
+                "Non-admin must not open the employee edit form: " + afterEnter);
+    }
+
+    @Test
+    void patientEditFailureLeavesPatientRecordUnchanged() throws Exception {
+        Storage storage = new Storage(dataDir);
+        storage.initialize();
+        AuthenticationService auth = new AuthenticationService(storage);
+        PatientService patients = new PatientService(storage);
+        ShelfService shelves = new ShelfService(storage);
+        ArchiveService archive = new ArchiveService(storage, patients, shelves);
+        CirculationService circulation = new CirculationService(storage, archive);
+        DashboardService dashboard = new DashboardService(storage, shelves);
+        EmployeeService employees = new EmployeeService(storage);
+        employees.ensureBootstrapAdmin("admin", "Records Administrator", "admin123", "LOCARIS1");
+        shelves.create("A-01", 50, 60, "admin");
+        patients.create("P-1", "Original Name", LocalDate.of(1990, 1, 1), "", "", "admin");
+        patients.create("P-2", "Second Patient", null, "", "", "admin");
+        var first = patients.findByNumber("P-1").orElseThrow();
+        var second = patients.findByNumber("P-2").orElseThrow();
+        archive.create(first.id(), "F-1", "A-01", "admin");
+        archive.create(second.id(), "F-2", "A-01", "admin");
+        PolicyService policies = new PolicyService(storage);
+        NotificationService notifications = new NotificationService(storage);
+        MissingService missing = new MissingService(storage, archive, notifications, policies,
+                java.time.Clock.systemDefaultZone());
+        RequestService requests = new RequestService(storage, archive, policies, notifications,
+                java.time.Clock.systemDefaultZone());
+        circulation.setRequestHook(requests);
+        BarcodeService barcodes = new BarcodeService(dataDir, archive);
+        LocarisTui tui = new LocarisTui(new Config(), storage, auth, patients, shelves, archive,
+                circulation, dashboard, employees, policies, notifications, missing, requests, barcodes);
+
+        tui.update(new WindowSizeMessage(120, 34));
+        type(tui, "admin");
+        tui.update(new KeyPressMessage(new Key(KeyType.keyHT)));
+        type(tui, "admin123");
+        tui.update(new KeyPressMessage(new Key(KeyType.keyCR)));
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'9'})));
+        tui.update(new KeyPressMessage(new Key(KeyType.keyCR))); // edit first patient (alphabetical)
+
+        tui.update(new KeyPressMessage(new Key(KeyType.keyCR))); // -> DOB
+        tui.update(new KeyPressMessage(new Key(KeyType.keyCR))); // -> Full name
+        for (int i = 0; i < "Original Name".length(); i++) {
+            tui.update(new KeyPressMessage(new Key(KeyType.keyBS)));
+        }
+        type(tui, "Changed Name");
+        tui.update(new KeyPressMessage(new Key(KeyType.keyCR))); // -> Phone
+        tui.update(new KeyPressMessage(new Key(KeyType.keyCR))); // -> Notes
+        tui.update(new KeyPressMessage(new Key(KeyType.keyCR))); // -> Folder no.
+        for (int i = 0; i < 3; i++) {
+            tui.update(new KeyPressMessage(new Key(KeyType.keyBS)));
+        }
+        type(tui, "F-2"); // duplicate of P-2's folder: folder update must fail first
+        tui.update(new KeyPressMessage(new Key(KeyType.keyCR))); // -> Shelf
+        tui.update(new KeyPressMessage(new Key(KeyType.keyCR))); // -> Slot
+        tui.update(new KeyPressMessage(new Key(KeyType.keyCR))); // submit
+
+        assertTrue(tui.view().contains("already exists"), tui.view());
+        assertEquals("Original Name",
+                patients.findByNumber("P-1").orElseThrow().fullName(),
+                "Patient record must be untouched when the folder change fails.");
+    }
+
+    @Test
     void qLogsOutToLoginInsteadOfQuitting() throws Exception {
         Storage storage = new Storage(dataDir);
         storage.initialize();
