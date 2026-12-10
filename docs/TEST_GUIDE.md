@@ -165,7 +165,7 @@ Shared infrastructure:
 3. `authenticationHashesPasswordsAndSupportsRecovery` — passwords are PBKDF2-hashed (never stored in plain text), wrong passwords fail, recovery-code reset works.
 4. `emptyRecordFileFailsClearlyInsteadOfLookingLikeAnEmptyStore` — a zero-byte JSON record fails loudly instead of masquerading as an empty database.
 5. `shutdownBackupIncludesRecordsAuditAndConfiguration` — shutdown backup copies the 7 record JSONs + audit log + both config files (10 files).
-6. `circulationUsesInjectedClock` — with a fixed clock, checkout's last-activity date, default due date (+3 days), and transaction timestamp all come from the injected clock.
+6. `circulationUsesInjectedClock` — with a fixed clock, checkout's last-activity date, default due date (policy `loanDays`, +10 here), and transaction timestamp all come from the injected clock/policy.
 7. `unknownJsonFieldsAreIgnoredOnRead` — an extra unknown field in `patients.json` no longer crashes reads; known fields load normally.
 
 ### TUI smoke tests — `LocarisTuiSmokeTest` (13)

@@ -81,7 +81,26 @@ public class Main {
             return;
         }
         try {
-            JOptionPane.showMessageDialog(null, message, "LOCARIS", JOptionPane.WARNING_MESSAGE);
+            // Auto-dismiss after 20s so a redirected/desktop automation run
+            // can never hang forever on an unanswered dialog.
+            java.util.concurrent.CountDownLatch dismissed = new java.util.concurrent.CountDownLatch(1);
+            javax.swing.SwingUtilities.invokeLater(() -> {
+                var pane = new JOptionPane(message, JOptionPane.WARNING_MESSAGE);
+                var dialog = pane.createDialog(null, "LOCARIS");
+                var timer = new javax.swing.Timer(20_000, event -> dialog.dispose());
+                timer.setRepeats(false);
+                timer.start();
+                dialog.addWindowListener(new java.awt.event.WindowAdapter() {
+                    @Override
+                    public void windowClosed(java.awt.event.WindowEvent e) {
+                        dismissed.countDown();
+                    }
+                });
+                dialog.setVisible(true);
+            });
+            dismissed.await(25, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         } catch (RuntimeException ignored) {
             // Stderr and the log file already carry the message.
         }

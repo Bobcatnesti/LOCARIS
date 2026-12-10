@@ -149,7 +149,7 @@ Runtime configuration is read from environment variables (template: `.env.exampl
 | `LOCARIS_MODE` | `single` | Operating mode; only `single` is active |
 | `LOCARIS_DATA_MODE` | `production` | Data mode: `production` = empty database (bootstrap admin only; add records manually), `demo` = auto-generate the fictional demo dataset on startup |
 | `LOCARIS_DATA_DIR` | `data` beside the project/jar | Local data directory. When unset, defaults to the `data` folder beside the project (or beside a copied jar) — *not* the launch folder — so double-clicking `target\locaris-1.0-SNAPSHOT.jar` still uses the project data. Explicit relative values resolve from the launch working directory |
-| `LOCARIS_NO_DIALOG` | _(unset)_ | Set to `1`/`true` to suppress the desktop warning dialog shown when startup fails with no terminal (the message still goes to stderr and `logs/locaris.log`; `CI=true` also suppresses it) |
+| `LOCARIS_NO_DIALOG` | _(unset)_ | Set to `1`/`true` to suppress the desktop warning dialog shown when startup fails with no terminal (the message still goes to stderr and `logs/locaris.log`; `CI=true` also suppresses it; the dialog auto-dismisses after 20 seconds) |
 | `LOCARIS_NODE_ID` | `unknown-node` | Node label shown in the TUI |
 | `LOCARIS_NODE_IP` | `127.0.0.1` | Reserved for future network modes |
 | `LOCARIS_NODE_PORT` | `6403` | Reserved for future network modes |

@@ -90,13 +90,23 @@ public final class Config {
             if (dir == null || dir.getFileName() == null) {
                 return null;
             }
+            for (Path segment : dir) {
+                if (segment != null && segment.toString().equals(".m2")) {
+                    // Installed artifact in the local Maven repository: fall
+                    // back to the working-directory default instead of
+                    // resolving data inside ~/.m2.
+                    return null;
+                }
+            }
             String name = dir.getFileName().toString();
-            if (name.equals("classes") || name.equals("test-classes")) {
-                Path targetDir = dir.getParent();
-                Path root = targetDir == null ? null : targetDir.getParent();
+            if (name.equals("classes") || name.equals("test-classes") || name.equals("main")) {
+                // Maven target/classes, tests, or Eclipse bin/main: the
+                // project root is two levels up.
+                Path parent = dir.getParent();
+                Path root = parent == null ? null : parent.getParent();
                 return root == null ? null : root.resolve("data");
             }
-            if (name.equals("target")) {
+            if (name.equals("target") || name.equals("bin")) {
                 Path root = dir.getParent();
                 return root == null ? null : root.resolve("data");
             }

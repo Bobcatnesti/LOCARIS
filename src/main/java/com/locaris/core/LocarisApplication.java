@@ -113,7 +113,7 @@ public final class LocarisApplication implements AutoCloseable {
         PolicyService policies = new PolicyService(storage, clock);
         policies.load();
         ArchiveService archive = new ArchiveService(storage, patients, shelves, clock, policies);
-        CirculationService circulation = new CirculationService(storage, archive, clock);
+        CirculationService circulation = new CirculationService(storage, archive, clock, policies);
         DashboardService dashboard = new DashboardService(storage, shelves, policies, archive, clock);
         NotificationService notifications = new NotificationService(storage, clock);
         MissingService missing = new MissingService(storage, archive, notifications, policies, clock);

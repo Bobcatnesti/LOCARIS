@@ -29,17 +29,23 @@ public final class CirculationService {
     private final ArchiveService archive;
     private final AuthorizationService authorization;
     private final Clock clock;
+    private final PolicyService policies;
     private RequestHook requestHook;
 
     public CirculationService(RecordStore storage, ArchiveService archive) {
-        this(storage, archive, Clock.systemDefaultZone());
+        this(storage, archive, Clock.systemDefaultZone(), null);
     }
 
     public CirculationService(RecordStore storage, ArchiveService archive, Clock clock) {
+        this(storage, archive, clock, null);
+    }
+
+    public CirculationService(RecordStore storage, ArchiveService archive, Clock clock, PolicyService policies) {
         this.storage = storage;
         this.archive = archive;
         this.authorization = new AuthorizationService(storage);
         this.clock = clock == null ? Clock.systemDefaultZone() : clock;
+        this.policies = policies;
     }
 
     public void setRequestHook(RequestHook requestHook) {
@@ -57,7 +63,9 @@ public final class CirculationService {
         String who = Validation.required(borrower, "Borrower");
         String dept = Validation.required(department, "Ward / department");
         if (requestHook != null) requestHook.beforeCheckout(folder, who, actor);
-        LocalDate due = dueDate == null ? LocalDate.now(clock).plusDays(3) : dueDate;
+        LocalDate due = dueDate == null
+                ? LocalDate.now(clock).plusDays(policies == null ? 3 : policies.loadOrDefaults().loanDays())
+                : dueDate;
         FolderRecord updated = folder.clearMissingLifecycle().clearReservation().withState(folder.archived(), folder.archiveBox(),
                 FolderStatus.BORROWED, who, dept, Validation.optional(runner), due, LocalDate.now(clock));
         archive.save(updated);

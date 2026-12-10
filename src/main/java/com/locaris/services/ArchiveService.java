@@ -151,7 +151,8 @@ public final class ArchiveService {
         Patient patient = patients.findById(Validation.required(patientId, "Patient")).orElseThrow(
                 () -> new IllegalArgumentException("Patient does not exist."));
         String number = Validation.required(folderNumber, "Folder number").toUpperCase();
-        if (findByNumber(number).isPresent()) {
+        List<FolderRecord> folders = new ArrayList<>(list());
+        if (folders.stream().anyMatch(existing -> existing.folderNumber().equalsIgnoreCase(number))) {
             throw new IllegalArgumentException("Folder number " + number + " already exists.");
         }
         String shelf = Validation.required(shelfCode, "Shelf code").toUpperCase();
@@ -162,7 +163,6 @@ public final class ArchiveService {
         FolderRecord folder = new FolderRecord(UuidGenerator.generateV7().toString(), patient.id(), number, shelf,
                 false, "", FolderStatus.ON_SHELF, "", "", "", null, today, clock.instant(),
                 null, "", "", null, null, "", null, slotLabel);
-        List<FolderRecord> folders = new ArrayList<>(list());
         folders.add(folder);
         storage.writeList(Storage.FOLDERS, folders);
         return folder;

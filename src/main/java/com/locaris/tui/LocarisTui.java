@@ -922,7 +922,8 @@ public final class LocarisTui implements Model {
             }
             showSuccess("Patient and folder " + values[5].toUpperCase(Locale.ROOT) + " added.");
         } else {
-            Patient existing = patients.findById(editingId).orElseThrow();
+            Patient existing = patients.findById(editingId)
+                    .orElseThrow(() -> new IllegalArgumentException("Patient no longer exists."));
             Validation.required(values[0], "Patient number");
             Validation.required(values[2], "Full name");
             patients.findByNumber(values[0])
@@ -958,7 +959,8 @@ public final class LocarisTui implements Model {
             shelves.create(values[0], cramped, full, user.username());
             showSuccess("Shelf " + values[0].toUpperCase(Locale.ROOT) + " added.");
         } else {
-            Shelf existing = shelves.list().stream().filter(s -> s.id().equals(editingId)).findFirst().orElseThrow();
+            Shelf existing = shelves.list().stream().filter(s -> s.id().equals(editingId)).findFirst()
+                    .orElseThrow(() -> new IllegalArgumentException("Shelf no longer exists."));
             shelves.update(existing.withThresholds(cramped, full), user.username());
             showSuccess("Shelf thresholds updated.");
         }
