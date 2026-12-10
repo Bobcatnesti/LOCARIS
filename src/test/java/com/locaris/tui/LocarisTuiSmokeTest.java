@@ -386,6 +386,61 @@ class LocarisTuiSmokeTest {
     }
 
     @Test
+    void archiveCandidatesSpaceSelectsThenApprovesSelectedAndAll() throws Exception {
+        Storage storage = new Storage(dataDir);
+        storage.initialize();
+        AuthenticationService auth = new AuthenticationService(storage);
+        PatientService patients = new PatientService(storage);
+        ShelfService shelves = new ShelfService(storage);
+        EmployeeService employees = new EmployeeService(storage);
+        Employee admin = employees.ensureBootstrapAdmin("admin", "Records Administrator", "admin123", "LOCARIS1");
+        shelves.create("A-01", 50, 60, admin.username());
+        patients.create("P-1", "Demo Patient", null, "", "", "admin");
+        ArchiveService archive = new ArchiveService(storage, patients, shelves);
+        CirculationService circulation = new CirculationService(storage, archive);
+        DashboardService dashboard = new DashboardService(storage, shelves);
+        var patient = patients.findByNumber("P-1").orElseThrow();
+        FolderRecord first = archive.create(patient.id(), "F-OLD-1", "A-01", admin.username());
+        FolderRecord second = archive.create(patient.id(), "F-OLD-2", "A-01", admin.username());
+        archive.update(first.withState(false, "", first.status(), first.borrower(), first.department(),
+                first.runner(), first.dueDate(), LocalDate.now().minusMonths(8)), admin.username());
+        archive.update(second.withState(false, "", second.status(), second.borrower(), second.department(),
+                second.runner(), second.dueDate(), LocalDate.now().minusMonths(7)), admin.username());
+        PolicyService policies = new PolicyService(storage);
+        NotificationService notifications = new NotificationService(storage);
+        MissingService missing = new MissingService(storage, archive, notifications, policies,
+                java.time.Clock.systemDefaultZone());
+        RequestService requests = new RequestService(storage, archive, policies, notifications,
+                java.time.Clock.systemDefaultZone());
+        circulation.setRequestHook(requests);
+        BarcodeService barcodes = new BarcodeService(dataDir, archive);
+        LocarisTui tui = new LocarisTui(new Config(), storage, auth, patients, shelves, archive,
+                circulation, dashboard, employees, policies, notifications, missing, requests, barcodes);
+
+        tui.update(new WindowSizeMessage(120, 34));
+        type(tui, "admin");
+        tui.update(new KeyPressMessage(new Key(KeyType.keyHT)));
+        type(tui, "admin123");
+        tui.update(new KeyPressMessage(new Key(KeyType.keyCR)));
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'a'}, true)));
+        assertTrue(tui.view().contains("F-OLD-1") && tui.view().contains("Candidates: 2"), tui.view());
+
+        // Candidates are oldest-first, so the cursor starts on F-OLD-1 (8 months).
+        // A real space-bar press arrives as KeySpace; select it, then approve selected.
+        tui.update(new KeyPressMessage(new Key(KeyType.KeySpace)));
+        assertTrue(tui.view().contains("[x]"), tui.view());
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'a'})));
+        assertTrue(archive.findByNumber("F-OLD-1").orElseThrow().archived(),
+                "Space-selected candidate must be archived by 'a'.");
+        assertTrue(!archive.findByNumber("F-OLD-2").orElseThrow().archived(),
+                "Unselected candidate must remain unarchived.");
+
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'p'})));
+        assertTrue(archive.findByNumber("F-OLD-2").orElseThrow().archived(),
+                "'p' must approve all remaining candidates.");
+    }
+
+    @Test
     void rendersAtSmallAndLargeReferenceLayouts() throws Exception {
         Storage storage = new Storage(dataDir);
         storage.initialize();
