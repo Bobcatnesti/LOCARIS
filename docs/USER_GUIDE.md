@@ -50,7 +50,7 @@ The screen has a highlighted **MENU** and a content panel.
 | Cancel a form | Esc |
 | Quit | q or Ctrl+C |
 
-Left / Right inside a text box move the text cursor. Tab can still cycle through form fields, but is not needed for normal navigation.
+Left / Right inside a text box move the text cursor. Up / Down move between fields (including on the sign-in screen), and Tab can still cycle through form fields.
 
 ## 3. Recommended first setup
 

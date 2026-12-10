@@ -199,6 +199,14 @@ public final class LocarisTui implements Model {
             setupAuth(AuthView.LOGIN);
             return UpdateResult.from(this);
         }
+        if ("down".equals(key)) {
+            focusAuth(authFocus + 1);
+            return UpdateResult.from(this);
+        }
+        if ("up".equals(key)) {
+            focusAuth(authFocus - 1);
+            return UpdateResult.from(this);
+        }
         if ("tab".equals(key) || "shift+tab".equals(key)) {
             focusAuth(authFocus + ("shift+tab".equals(key) ? -1 : 1));
             return UpdateResult.from(this);
@@ -1853,7 +1861,7 @@ public final class LocarisTui implements Model {
                 .append(TuiStyles.SUBTITLE.render("Single Mode · local records room workstation")).append("\n\n")
                 .append(TuiStyles.HEADING.render(title.toUpperCase(Locale.ROOT))).append("\n\n");
         for (TextInput input : authInputs) body.append(TuiStyles.tintPlaceholder(input.view())).append("\n");
-        body.append("\n").append(TuiStyles.keyHints("Enter next / confirm  Tab cycle  Ctrl+R staff register  Ctrl+F recover  Esc back/quit"));
+        body.append("\n").append(TuiStyles.keyHints("↑↓/Tab cycle fields  Enter next / confirm  Ctrl+R staff register  Ctrl+F recover  Esc back/quit"));
         if (!notice.isBlank()) body.append("\n\n").append(noticeStyle.render(notice));
         Style style = Style.newStyle().border(com.williamcallahan.tui4j.compat.lipgloss.border.StandardBorder.NormalBorder,
                         true, true, true, true).borderForeground(TuiStyles.ACCENT).padding(1, 2);

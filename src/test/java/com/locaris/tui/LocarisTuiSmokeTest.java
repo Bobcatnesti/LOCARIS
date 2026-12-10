@@ -101,6 +101,50 @@ class LocarisTuiSmokeTest {
     }
 
     @Test
+    void loginFieldsNavigateWithArrowKeys() throws Exception {
+        Storage storage = new Storage(dataDir);
+        storage.initialize();
+        AuthenticationService auth = new AuthenticationService(storage);
+        PatientService patients = new PatientService(storage);
+        ShelfService shelves = new ShelfService(storage);
+        ArchiveService archive = new ArchiveService(storage, patients, shelves);
+        CirculationService circulation = new CirculationService(storage, archive);
+        DashboardService dashboard = new DashboardService(storage, shelves);
+        EmployeeService employees = new EmployeeService(storage);
+        PolicyService policies = new PolicyService(storage);
+        NotificationService notifications = new NotificationService(storage);
+        MissingService missing = new MissingService(storage, archive, notifications, policies,
+                java.time.Clock.systemDefaultZone());
+        RequestService requests = new RequestService(storage, archive, policies, notifications,
+                java.time.Clock.systemDefaultZone());
+        circulation.setRequestHook(requests);
+        BarcodeService barcodes = new BarcodeService(dataDir, archive);
+        LocarisTui tui = new LocarisTui(new Config(), storage, auth, patients, shelves, archive,
+                circulation, dashboard, employees, policies, notifications, missing, requests, barcodes);
+
+        tui.update(new WindowSizeMessage(120, 34));
+        type(tui, "admin");
+        // Down moves to the password field, so the next typing is masked there.
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyDown)));
+        type(tui, "admin123");
+        assertTrue(tui.view().contains("••••••••"),
+                "Down should move focus to the password field: " + tui.view());
+
+        // Up moves back to the username field.
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyUp)));
+        type(tui, "X");
+        assertTrue(tui.view().contains("adminX"),
+                "Up should move focus back to the username field: " + tui.view());
+
+        // Down past the last field wraps to the first, like Tab.
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyDown)));
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyDown)));
+        type(tui, "Y");
+        assertTrue(tui.view().contains("adminXY"),
+                "Down from the last field should wrap to the username field: " + tui.view());
+    }
+
+    @Test
     void signsInAndOpensFindScreenThroughModelUpdates() throws Exception {
         Storage storage = new Storage(dataDir);
         storage.initialize();
