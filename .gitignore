@@ -14,8 +14,8 @@
 # JVM crash dumps
 hs_err_pid*
 replay_pid*
-core
-core.*
+/core
+/core.*
 
 # LOCARIS local runtime data: patient indexes, account hashes, audit history,
 # configuration, logs, and backups must stay outside version control.
