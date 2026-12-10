@@ -241,6 +241,60 @@ class LocarisTuiSmokeTest {
     }
 
     @Test
+    void enteredTextStaysReadableAfterTabAndFieldChange() throws Exception {
+        Storage storage = new Storage(dataDir);
+        storage.initialize();
+        AuthenticationService auth = new AuthenticationService(storage);
+        PatientService patients = new PatientService(storage);
+        ShelfService shelves = new ShelfService(storage);
+        ArchiveService archive = new ArchiveService(storage, patients, shelves);
+        CirculationService circulation = new CirculationService(storage, archive);
+        DashboardService dashboard = new DashboardService(storage, shelves);
+        EmployeeService employees = new EmployeeService(storage);
+        employees.ensureBootstrapAdmin("admin", "Records Administrator", "admin123", "LOCARIS1");
+        PolicyService policies = new PolicyService(storage);
+        NotificationService notifications = new NotificationService(storage);
+        MissingService missing = new MissingService(storage, archive, notifications, policies,
+                java.time.Clock.systemDefaultZone());
+        RequestService requests = new RequestService(storage, archive, policies, notifications,
+                java.time.Clock.systemDefaultZone());
+        circulation.setRequestHook(requests);
+        BarcodeService barcodes = new BarcodeService(dataDir, archive);
+        LocarisTui tui = new LocarisTui(new Config(), storage, auth, patients, shelves, archive,
+                circulation, dashboard, employees, policies, notifications, missing, requests, barcodes);
+
+        String normalCode = TuiStyles.openingCode(
+                com.williamcallahan.tui4j.compat.lipgloss.Style.newStyle().foreground(TuiStyles.FG));
+        tui.update(new WindowSizeMessage(120, 34));
+        type(tui, "admin");
+        // Tab moves focus to the password field; the typed username must stay
+        // in the normal foreground, not fade to placeholder gray.
+        tui.update(new KeyPressMessage(new Key(KeyType.keyHT)));
+        String usernameLine = tui.view().lines()
+                .filter(line -> line.contains("admin")).findFirst().orElse("");
+        assertTrue(!usernameLine.contains("username"),
+                "Typed username should replace the placeholder: " + usernameLine);
+        if (!normalCode.isEmpty()) {
+            assertTrue(usernameLine.contains(normalCode),
+                    "Unfocused username text must stay in the normal foreground: " + usernameLine);
+        }
+
+        // Same for form fields: sign in, open the employee edit form, move down.
+        type(tui, "admin123");
+        tui.update(new KeyPressMessage(new Key(KeyType.keyCR)));
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'0'})));
+        tui.update(new KeyPressMessage(new Key(KeyType.keyCR)));
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyDown)));
+        String fullNameLine = tui.view().lines()
+                .filter(line -> line.contains("Full name")).findFirst().orElse("");
+        assertTrue(fullNameLine.contains("Records Administrator"), fullNameLine);
+        if (!normalCode.isEmpty()) {
+            assertTrue(fullNameLine.contains(normalCode),
+                    "Unfocused form text must stay in the normal foreground: " + fullNameLine);
+        }
+    }
+
+    @Test
     void employeeFormFieldLosesHighlightWhenReturningToMenu() throws Exception {
         Storage storage = new Storage(dataDir);
         storage.initialize();

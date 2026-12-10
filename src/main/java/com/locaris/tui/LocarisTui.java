@@ -1152,7 +1152,7 @@ public final class LocarisTui implements Model {
         for (TextInput field : fields) {
             field.blur();
             field.setPromptStyle(Style.newStyle().foreground(TuiStyles.DIM));
-            field.setTextStyle(Style.newStyle().foreground(TuiStyles.DIM));
+            field.setTextStyle(TuiStyles.NORMAL.copy());
         }
     }
 
@@ -1179,7 +1179,9 @@ public final class LocarisTui implements Model {
             } else {
                 authInputs[i].blur();
                 authInputs[i].setPromptStyle(Style.newStyle().foreground(TuiStyles.DIM));
-                authInputs[i].setTextStyle(Style.newStyle().foreground(TuiStyles.DIM));
+                // Keep entered text in the normal foreground so it does not
+                // look like gray placeholder text once the field loses focus.
+                authInputs[i].setTextStyle(TuiStyles.NORMAL.copy());
             }
         }
     }
@@ -1195,7 +1197,7 @@ public final class LocarisTui implements Model {
             } else {
                 fields.get(i).blur();
                 fields.get(i).setPromptStyle(Style.newStyle().foreground(TuiStyles.DIM));
-                fields.get(i).setTextStyle(Style.newStyle().foreground(TuiStyles.DIM));
+                fields.get(i).setTextStyle(TuiStyles.NORMAL.copy());
             }
         }
     }
