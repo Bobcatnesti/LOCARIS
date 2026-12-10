@@ -48,7 +48,7 @@ Shared infrastructure:
   no real terminal needed. Style assertions compare ANSI opening codes
   (`TuiStyles.openingCode(...)`) when colours are emitted.
 
-82 tests total across 14 suites:
+83 tests total across 14 suites:
 
 | Suite | Tests | Area |
 |---|---:|---|
@@ -63,7 +63,7 @@ Shared infrastructure:
 | `LegacyRecordCompatibilityTest` | 1 | Old JSON shapes still load |
 | `DemoDataSeederAcceptanceTest` | 1 | Demo dataset + every demo login |
 | `SingleModePersistenceTest` | 5 | Storage, hashing, backups |
-| `LocarisTuiSmokeTest` | 16 | TUI model: rendering, keys, forms, overlays |
+| `LocarisTuiSmokeTest` | 17 | TUI model: rendering, keys, forms, overlays |
 | `ShutdownRaceGuardTest` | 5 | tui4j shutdown-race suppression |
 | `ConfigDataModeTest` | 4 | `LOCARIS_DATA_MODE` (production vs demo) parsing |
 
@@ -179,6 +179,7 @@ These drive the real `LocarisTui` model with window-size and key events:
 14. `findFolderRowHighlightFollowsTableFocus` — the folder row is highlighted only while the table itself has focus (not at the menu, not while the search box has focus); ↑ back to the menu clears it. (Verified with forced ANSI colour; assertions are conditional where no colour profile is emitted.)
 15. `contentPanelStretchesToFooterWithoutFillerGap` — at 120×40 the view fills the height exactly with the content panel stretched to the footer (one blank separator line), instead of filler blank rows between panels.
 16. `tableGrowsIntoLeftoverSpaceOnTallTerminal` — with 30 folders at 120×40 the table grows into the leftover rows (more folder rows visible) instead of leaving blank space inside the panel; total height stays exact.
+17. `footerHintsColorShortcutKeysAccent` — every shortcut in the footer (↑↓, ←→, 1-9/0, Alt+N…Alt+A, q) renders in the accent key color with descriptions in dim help color. (The footer text is single-spaced, so groups are colorized explicitly; verified with forced ANSI colour.)
 
 ### Shutdown race guard — `ShutdownRaceGuardTest` (5)
 

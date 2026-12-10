@@ -177,7 +177,8 @@ class LocarisTuiSmokeTest {
         String rendered = tui.view();
         assertTrue(rendered.contains("FIND FOLDER"));
         String header = rendered.substring(0, rendered.indexOf("TOTAL PATIENTS"));
-        assertTrue(header.lines().anyMatch(line -> line.contains("LOCARIS") && line.contains("node unknown-node")));
+        assertTrue(header.lines().anyMatch(line -> stripAnsi(line).contains("LOCARIS")
+                && stripAnsi(line).contains("node unknown-node")));
         assertTrue(header.lines().noneMatch(line -> line.strip().equals("node")));
         assertTrue(rendered.contains("TOTAL PATIENTS"));
         assertTrue(rendered.contains("MENU"));
@@ -440,6 +441,52 @@ class LocarisTuiSmokeTest {
         if (!selectedCode.isEmpty()) {
             assertTrue(!folderLine.get().contains(selectedCode),
                     "Row must lose its highlight after returning to the menu.");
+        }
+    }
+
+    @Test
+    void footerHintsColorShortcutKeysAccent() throws Exception {
+        Storage storage = new Storage(dataDir);
+        storage.initialize();
+        AuthenticationService auth = new AuthenticationService(storage);
+        PatientService patients = new PatientService(storage);
+        ShelfService shelves = new ShelfService(storage);
+        ArchiveService archive = new ArchiveService(storage, patients, shelves);
+        CirculationService circulation = new CirculationService(storage, archive);
+        DashboardService dashboard = new DashboardService(storage, shelves);
+        EmployeeService employees = new EmployeeService(storage);
+        employees.ensureBootstrapAdmin("admin", "Records Administrator", "admin123", "LOCARIS1");
+        PolicyService policies = new PolicyService(storage);
+        NotificationService notifications = new NotificationService(storage);
+        MissingService missing = new MissingService(storage, archive, notifications, policies,
+                java.time.Clock.systemDefaultZone());
+        RequestService requests = new RequestService(storage, archive, policies, notifications,
+                java.time.Clock.systemDefaultZone());
+        circulation.setRequestHook(requests);
+        BarcodeService barcodes = new BarcodeService(dataDir, archive);
+        LocarisTui tui = new LocarisTui(new Config(), storage, auth, patients, shelves, archive,
+                circulation, dashboard, employees, policies, notifications, missing, requests, barcodes);
+
+        tui.update(new WindowSizeMessage(120, 34));
+        type(tui, "admin");
+        tui.update(new KeyPressMessage(new Key(KeyType.keyHT)));
+        type(tui, "admin123");
+        tui.update(new KeyPressMessage(new Key(KeyType.keyCR)));
+
+        String footerLine = tui.view().lines()
+                .filter(line -> line.contains("Alt+N")).findFirst().orElse("");
+        assertTrue(stripAnsi(footerLine).contains("Alt+N patient"), footerLine);
+        String accentCode = TuiStyles.openingCode(TuiStyles.KEY);
+        String dimCode = TuiStyles.openingCode(TuiStyles.HELP);
+        if (!accentCode.isEmpty()) {
+            assertTrue(footerLine.contains(accentCode + "Alt+N"),
+                    "Alt+N shortcut should be accent-colored: " + footerLine);
+            assertTrue(footerLine.contains(accentCode + "Alt+A"),
+                    "Alt+A shortcut should be accent-colored: " + footerLine);
+            assertTrue(footerLine.contains(accentCode + "q"),
+                    "q shortcut should be accent-colored: " + footerLine);
+            assertTrue(footerLine.contains(dimCode + " patient"),
+                    "Hint descriptions should stay dim: " + footerLine);
         }
     }
 

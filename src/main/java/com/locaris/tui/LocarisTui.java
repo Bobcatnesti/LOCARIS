@@ -1842,9 +1842,23 @@ public final class LocarisTui implements Model {
     }
 
     private String footer() {
-        String help = "↑↓ ←→ 1-9/0 Alt+N patient Alt+S shelf Alt+P policy Alt+M missing Alt+I inbox Alt+Q queue Alt+A archive q quit";
+        // Colorize each shortcut group explicitly: keyHints() splits groups
+        // on double spaces, but this line is single-spaced, which would
+        // otherwise leave everything after the first token in one color.
+        String help = String.join(" ", List.of(
+                TuiStyles.keyHints("↑↓"),
+                TuiStyles.keyHints("←→"),
+                TuiStyles.keyHints("1-9/0"),
+                TuiStyles.keyHints("Alt+N patient"),
+                TuiStyles.keyHints("Alt+S shelf"),
+                TuiStyles.keyHints("Alt+P policy"),
+                TuiStyles.keyHints("Alt+M missing"),
+                TuiStyles.keyHints("Alt+I inbox"),
+                TuiStyles.keyHints("Alt+Q queue"),
+                TuiStyles.keyHints("Alt+A archive"),
+                TuiStyles.keyHints("q quit")));
         Style style = TuiStyles.panel(false);
-        String text = TuiStyles.keyHints(help);
+        String text = help;
         if (notice != null && !notice.isBlank()) {
             text += "\n" + noticeStyle.render(notice);
         }
