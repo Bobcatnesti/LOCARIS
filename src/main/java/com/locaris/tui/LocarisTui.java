@@ -117,6 +117,8 @@ public final class LocarisTui implements Model {
     private final Set<String> candidateSelection = new LinkedHashSet<>();
     private int extraTableRows;
     private boolean tableBuiltThisPass;
+    private Map<String, String> patientNamesCache;
+    private List<FolderRecord> findFoldersCache;
 
     public LocarisTui(Config config, RecordStore storage, AuthenticationService authentication, PatientService patients,
                       ShelfService shelves, ArchiveService archive, CirculationService circulation,
@@ -148,6 +150,7 @@ public final class LocarisTui implements Model {
 
     @Override
     public UpdateResult<? extends Model> update(Message message) {
+        clearRenderCaches();
         if (message instanceof WindowSizeMessage size) {
             width = Math.max(1, size.width());
             height = Math.max(1, size.height());
@@ -1396,18 +1399,36 @@ public final class LocarisTui implements Model {
     }
 
     private List<FolderRecord> findFolders() throws IOException {
+        if (findFoldersCache != null) {
+            return findFoldersCache;
+        }
         String q = queryInput == null ? "" : queryInput.value().trim().toLowerCase(Locale.ROOT);
         Map<String, String> names = patientNames();
-        return archive.list().stream().filter(folder -> q.isBlank()
+        findFoldersCache = archive.list().stream().filter(folder -> q.isBlank()
                 || (folder.folderNumber() + " " + names.getOrDefault(folder.patientId(), "") + " "
                 + CirculationService.location(folder) + " " + folder.borrower() + " " + folder.runner() + " "
                 + folder.department() + " " + folder.status()).toLowerCase(Locale.ROOT).contains(q)).toList();
+        return findFoldersCache;
     }
 
+    /** Drops per-cycle render caches so the next read sees fresh records. */
+    private void clearRenderCaches() {
+        patientNamesCache = null;
+        findFoldersCache = null;
+    }
+
+    /**
+     * Patient id → name map built from one {@code patients.list()} read and
+     * reused for every row in the current update/view cycle. Without this,
+     * rendering a table re-reads patients.json once per row.
+     */
     private Map<String, String> patientNames() throws IOException {
-        Map<String, String> names = new HashMap<>();
-        for (Patient patient : patients.list()) names.put(patient.id(), patient.fullName());
-        return names;
+        if (patientNamesCache == null) {
+            Map<String, String> names = new HashMap<>();
+            for (Patient patient : patients.list()) names.put(patient.id(), patient.fullName());
+            patientNamesCache = names;
+        }
+        return patientNamesCache;
     }
 
     private List<Transaction> transactions() throws IOException {
@@ -1833,6 +1854,7 @@ public final class LocarisTui implements Model {
     @Override
     public String view() {
         if (user == null) return authView();
+        clearRenderCaches();
         try {
             String title;
             if (overlay == Overlay.MISSING) {
@@ -2041,7 +2063,7 @@ public final class LocarisTui implements Model {
 
     private String patientName(FolderRecord folder) {
         try {
-            return patients.findById(folder.patientId()).map(Patient::fullName).orElse("Unknown patient");
+            return patientNames().getOrDefault(folder.patientId(), "Unknown patient");
         } catch (IOException e) {
             return "Unknown patient";
         }

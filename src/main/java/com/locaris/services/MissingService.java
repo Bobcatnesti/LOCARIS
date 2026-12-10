@@ -5,6 +5,7 @@ import com.locaris.identity.UuidGenerator;
 import com.locaris.models.Employee;
 import com.locaris.models.FolderRecord;
 import com.locaris.models.FolderStatus;
+import com.locaris.models.Notification;
 import com.locaris.models.Transaction;
 import com.locaris.modules.Storage;
 import com.locaris.storage.RecordStore;
@@ -18,6 +19,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 
@@ -68,9 +70,26 @@ public final class MissingService {
     }
 
     public List<MissingView> views() throws IOException {
+        // Load each backing file once per pass instead of once per folder:
+        // employees, notifications, and policies were previously re-read for
+        // every folder, which dominated dashboard rendering time.
+        PolicyService.Policies policy = policies.loadOrDefaults();
+        Map<String, Employee> employeeById = new LinkedHashMap<>();
+        for (Employee employee : employees()) {
+            employeeById.put(employee.id(), employee);
+        }
+        Map<String, Instant> lastReminders = new LinkedHashMap<>();
+        for (Notification notification : notifications.list()) {
+            if (!NotificationService.REMINDER.equals(notification.type())
+                    || notification.createdAt() == null) {
+                continue;
+            }
+            lastReminders.merge(notification.folderNumber().toUpperCase(Locale.ROOT),
+                    notification.createdAt(), (a, b) -> a.isAfter(b) ? a : b);
+        }
         List<MissingView> views = new ArrayList<>();
         for (FolderRecord folder : folders()) {
-            MissingView view = view(folder);
+            MissingView view = view(folder, policy, employeeById, lastReminders);
             if (view.stage() != Stage.NOT_OVERDUE) views.add(view);
         }
         return views;
@@ -99,6 +118,20 @@ public final class MissingService {
 
     public MissingView view(FolderRecord folder) throws IOException {
         PolicyService.Policies policy = policies.loadOrDefaults();
+        Map<String, Employee> employeeById = new LinkedHashMap<>();
+        for (Employee employee : employees()) {
+            employeeById.put(employee.id(), employee);
+        }
+        Map<String, Instant> lastReminders = new LinkedHashMap<>();
+        Instant last = notifications.lastReminder(folder.folderNumber()).orElse(null);
+        if (last != null) {
+            lastReminders.put(folder.folderNumber().toUpperCase(Locale.ROOT), last);
+        }
+        return view(folder, policy, employeeById, lastReminders);
+    }
+
+    private MissingView view(FolderRecord folder, PolicyService.Policies policy,
+                             Map<String, Employee> employeeById, Map<String, Instant> lastReminders) {
         LocalDate today = LocalDate.now(clock);
         Instant now = clock.instant();
         long overdue = overdueDays(folder, today);
@@ -125,10 +158,11 @@ public final class MissingService {
             stage = Stage.NOT_OVERDUE;
         }
 
+        Employee claimantEmployee = employeeById.get(folder.claimByEmployeeId());
         String claimant = folder.claimByEmployeeId().isBlank() ? ""
-                : employeeById(folder.claimByEmployeeId()).map(Employee::displayName)
-                        .orElse(folder.claimByEmployeeId());
-        Instant lastReminder = notifications.lastReminder(folder.folderNumber()).orElse(null);
+                : claimantEmployee == null ? folder.claimByEmployeeId()
+                        : claimantEmployee.displayName();
+        Instant lastReminder = lastReminders.get(folder.folderNumber().toUpperCase(Locale.ROOT));
         return new MissingView(folder, stage, overdue, daysMissing, validClaim, claimant, lastReminder);
     }
 
