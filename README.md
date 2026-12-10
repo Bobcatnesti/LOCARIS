@@ -124,11 +124,22 @@ The current implementation is a local, file-backed application. It does not requ
 
 ### Run
 
+Build once, then launch the shaded jar (or run via Maven exec instead):
+
+**Windows (PowerShell)**
+
 ```powershell
-mvn -o package
+mvn package
 java -jar target\locaris-1.0-SNAPSHOT.jar
-# alternative, without packaging:
-mvn exec:java "-Dexec.mainClass=com.locaris.Main"
+mvn exec:java "-Dexec.mainClass=com.locaris.Main"   # alternative without packaging
+```
+
+**macOS / Linux (bash/zsh)**
+
+```bash
+mvn package
+java -jar target/locaris-1.0-SNAPSHOT.jar
+mvn exec:java -Dexec.mainClass=com.locaris.Main     # alternative without packaging
 ```
 
 Runtime configuration is read from environment variables (template: `.env.example`):
@@ -149,11 +160,22 @@ Two data modes control what happens on startup. The default **production** mode 
 
 #### Production mode — empty database, add records manually (default)
 
+**Windows (PowerShell)**
+
 ```powershell
 $env:LOCARIS_DATA_MODE = "production"   # default; may be omitted
 $env:LOCARIS_DATA_DIR = ".\data-prod"   # fresh/empty folder = clean production database, no demo records
-mvn -o package
+mvn package
 java -jar target\locaris-1.0-SNAPSHOT.jar
+```
+
+**macOS / Linux (bash/zsh)**
+
+```bash
+export LOCARIS_DATA_MODE=production     # default; may be omitted
+export LOCARIS_DATA_DIR=./data-prod     # fresh/empty folder = clean production database, no demo records
+mvn package
+java -jar target/locaris-1.0-SNAPSHOT.jar
 ```
 
 1. **Log in with the bootstrap account `admin` / `admin123`** (recovery code `LOCARIS1`). On a fresh production database this is the *only* account that exists — there are no demo logins unless you seed them yourself (see Demo mode below).
@@ -164,10 +186,20 @@ java -jar target\locaris-1.0-SNAPSHOT.jar
 
 #### Demo mode — fictional dataset, generated for you
 
+**Windows (PowerShell)** (after building once, see Run above)
+
 ```powershell
 $env:LOCARIS_DATA_MODE = "demo"
 $env:LOCARIS_DATA_DIR = ".\data-demo"   # a separate folder keeps demo data out of production data
 java -jar target\locaris-1.0-SNAPSHOT.jar
+```
+
+**macOS / Linux (bash/zsh)**
+
+```bash
+export LOCARIS_DATA_MODE=demo
+export LOCARIS_DATA_DIR=./data-demo     # a separate folder keeps demo data out of production data
+java -jar target/locaris-1.0-SNAPSHOT.jar
 ```
 
 On startup the deterministic demo dataset described below is generated automatically (later startups only fill in anything missing). From VS Code, set `LOCARIS_DATA_MODE=demo` in `.env` instead — the committed `launch.json` already loads `.env` via `envFile`. Switching modes never deletes data: production → demo adds demo records into the same directory, and demo → production simply stops seeding (existing demo records remain, so use a fresh `LOCARIS_DATA_DIR` for a clean production database).
