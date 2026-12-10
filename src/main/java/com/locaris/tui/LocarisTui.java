@@ -1147,7 +1147,13 @@ public final class LocarisTui implements Model {
         queryFocused = false;
         tableFocused = false;
         if (queryInput != null) queryInput.blur();
-        if (!fields.isEmpty()) fields.get(fieldFocus).blur();
+        // Clear the focused-field styling too, not just the widget focus, so a
+        // field does not stay highlighted after returning to the menu.
+        for (TextInput field : fields) {
+            field.blur();
+            field.setPromptStyle(Style.newStyle().foreground(TuiStyles.DIM));
+            field.setTextStyle(Style.newStyle().foreground(TuiStyles.DIM));
+        }
     }
 
     private void focusContentInput() {

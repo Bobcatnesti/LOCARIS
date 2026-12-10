@@ -6,7 +6,7 @@
 
 ## Result
 
-`BUILD SUCCESS` — **67 tests run, 0 failures, 0 errors, 0 skipped**. The shaded
+`BUILD SUCCESS` — **68 tests run, 0 failures, 0 errors, 0 skipped**. The shaded
 package `target/locaris-1.0-SNAPSHOT.jar` is produced with
 `com.locaris.Main` as the manifest main class.
 
@@ -31,8 +31,8 @@ package `target/locaris-1.0-SNAPSHOT.jar` is produced with
 | `LegacyRecordCompatibilityTest` | 1 | Pre-existing JSON shapes load with safe defaults |
 | `SingleModePersistenceTest` | 5 | JSON persistence across reopen, checkout/return/overdue, hashing/auth, corrupt-file failures, shutdown backup set |
 | `DemoDataSeederAcceptanceTest` | 1 | Deterministic demo dataset (20 employees, 4 shelves, 153 folders), idempotent rerun |
-| `LocarisTuiSmokeTest` | 10 | Login frame, sign-in/navigation, patient rollback on bad folder, delete confirmation, employee creation, policy form shortcut (`Alt+P`), missing dashboard/inbox shortcuts, request queue + label export (`b`, `Alt+Q`), archive candidates approval (`Alt+A`, Space-select, approve selected/all), rendering at 80×24 and 120×34 with no line wider than the terminal |
-| **Total** | **67** | |
+| `LocarisTuiSmokeTest` | 11 | Login frame, sign-in/navigation, patient rollback on bad folder, delete confirmation, employee creation, policy form shortcut (`Alt+P`), missing dashboard/inbox shortcuts, request queue + label export (`b`, `Alt+Q`), archive candidates approval (`Alt+A`, Space-select, approve selected/all), rendering at 80×24 and 120×34 with no line wider than the terminal |
+| **Total** | **68** | |
 
 ## Manual acceptance script mapping
 

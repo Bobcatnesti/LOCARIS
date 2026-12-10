@@ -241,6 +241,69 @@ class LocarisTuiSmokeTest {
     }
 
     @Test
+    void employeeFormFieldLosesHighlightWhenReturningToMenu() throws Exception {
+        Storage storage = new Storage(dataDir);
+        storage.initialize();
+        AuthenticationService auth = new AuthenticationService(storage);
+        PatientService patients = new PatientService(storage);
+        ShelfService shelves = new ShelfService(storage);
+        ArchiveService archive = new ArchiveService(storage, patients, shelves);
+        CirculationService circulation = new CirculationService(storage, archive);
+        DashboardService dashboard = new DashboardService(storage, shelves);
+        EmployeeService employees = new EmployeeService(storage);
+        employees.ensureBootstrapAdmin("admin", "Records Administrator", "admin123", "LOCARIS1");
+        PolicyService policies = new PolicyService(storage);
+        NotificationService notifications = new NotificationService(storage);
+        MissingService missing = new MissingService(storage, archive, notifications, policies,
+                java.time.Clock.systemDefaultZone());
+        RequestService requests = new RequestService(storage, archive, policies, notifications,
+                java.time.Clock.systemDefaultZone());
+        circulation.setRequestHook(requests);
+        BarcodeService barcodes = new BarcodeService(dataDir, archive);
+        LocarisTui tui = new LocarisTui(new Config(), storage, auth, patients, shelves, archive,
+                circulation, dashboard, employees, policies, notifications, missing, requests, barcodes);
+
+        tui.update(new WindowSizeMessage(120, 34));
+        type(tui, "admin");
+        tui.update(new KeyPressMessage(new Key(KeyType.keyHT)));
+        type(tui, "admin123");
+        tui.update(new KeyPressMessage(new Key(KeyType.keyCR)));
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'0'})));
+        tui.update(new KeyPressMessage(new Key(KeyType.keyCR)));
+        assertTrue(tui.view().contains("Edit / verify employee"), tui.view());
+
+        String accentCode = TuiStyles.openingCode(
+                com.williamcallahan.tui4j.compat.lipgloss.Style.newStyle().foreground(TuiStyles.ACCENT));
+        String dimCode = TuiStyles.openingCode(
+                com.williamcallahan.tui4j.compat.lipgloss.Style.newStyle().foreground(TuiStyles.DIM));
+        java.util.function.Function<String, String> fullNameLine = view -> view.lines()
+                .filter(line -> line.contains("Full name")).findFirst().orElse("");
+        if (!accentCode.isEmpty()) {
+            assertTrue(fullNameLine.apply(tui.view()).contains(accentCode),
+                    "Full name should start out highlighted while the form is focused.");
+        }
+
+        // Up from the first field returns focus to the menu.
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyUp)));
+        String afterUp = tui.view();
+        assertTrue(afterUp.contains("MENU"), afterUp);
+        if (!accentCode.isEmpty()) {
+            String line = fullNameLine.apply(afterUp);
+            assertTrue(!line.contains(accentCode),
+                    "Full name must lose its highlight after returning to the menu: " + line);
+            assertTrue(line.contains(dimCode),
+                    "Full name should be dimmed after returning to the menu: " + line);
+        }
+
+        // Re-entering the form restores the field highlight.
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyDown)));
+        if (!accentCode.isEmpty()) {
+            assertTrue(fullNameLine.apply(tui.view()).contains(accentCode),
+                    "Full name should be highlighted again after re-entering the form.");
+        }
+    }
+
+    @Test
     void adminEditsOperationalPoliciesFromKeyboardShortcut() throws Exception {
         Storage storage = new Storage(dataDir);
         storage.initialize();
