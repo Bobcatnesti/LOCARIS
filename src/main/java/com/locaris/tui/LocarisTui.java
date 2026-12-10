@@ -35,7 +35,6 @@ import com.williamcallahan.tui4j.compat.bubbletea.QuitMessage;
 import com.williamcallahan.tui4j.compat.bubbletea.UpdateResult;
 import com.williamcallahan.tui4j.compat.bubbletea.WindowSizeMessage;
 import com.williamcallahan.tui4j.compat.bubbles.cursor.Cursor;
-import com.williamcallahan.tui4j.compat.bubbles.cursor.CursorMode;
 import com.williamcallahan.tui4j.compat.bubbles.table.Column;
 import com.williamcallahan.tui4j.compat.bubbles.table.Row;
 import com.williamcallahan.tui4j.compat.bubbles.table.Styles;
@@ -159,7 +158,7 @@ public final class LocarisTui implements Model {
             return UpdateResult.from(this);
         }
         if (!(message instanceof KeyPressMessage keyMessage)) {
-            return UpdateResult.from(this);
+            return forwardToFocusedInput(message);
         }
         String key = keyMessage.key();
         if (!startupKeySeen) {
@@ -183,6 +182,36 @@ public final class LocarisTui implements Model {
     private static boolean isSpuriousStartupRune(KeyPressMessage message) {
         char[] runes = message.runes();
         return !message.alt() && runes != null && runes.length == 1 && runes[0] == 'R';
+    }
+
+    /**
+     * Passes non-key messages (cursor blink ticks) to the focused input, the
+     * way a Bubble Tea parent forwards messages to its child components, and
+     * returns the child's resulting command so the blink loop keeps running.
+     * If the tick belonged to a previously focused cursor (focus moved), the
+     * child ignores it and returns no command; restart the loop for the
+     * currently focused cursor instead.
+     */
+    private UpdateResult<? extends Model> forwardToFocusedInput(Message message) {
+        TextInput focused = focusedInput();
+        if (focused == null) {
+            return UpdateResult.from(this);
+        }
+        Command command = focused.update(message).command();
+        if (command == null) {
+            command = focused.cursor().blinkCommand();
+        }
+        return UpdateResult.from(this, command);
+    }
+
+    private TextInput focusedInput() {
+        if (user == null) {
+            return authInputs.length == 0 ? null : authInputs[authFocus];
+        }
+        if (formKind != FormKind.NONE && !fields.isEmpty()) {
+            return fields.get(fieldFocus);
+        }
+        return queryFocused ? queryInput : null;
     }
 
     private UpdateResult<? extends Model> updateAuth(KeyPressMessage message, String key) {
@@ -1144,56 +1173,6 @@ public final class LocarisTui implements Model {
         notice = "";
     }
 
-    /**
-     * Renders a focused input with its library cursor shown as a thin
-     * highlighted {@code |}: the reverse-video character under the cursor
-     * (a blank block at end-of-text) is replaced in place by the pipe, so
-     * the insertion point is a steady, skinny highlighted bar with no extra
-     * plain pipe beside it and no change to the rendered width.
-     */
-    private static String withPipeCursor(TextInput input) {
-        String rendered = input.view();
-        if (!input.isFocused()) {
-            return rendered;
-        }
-        int target = input.prompt().length() + input.position();
-        StringBuilder out = new StringBuilder(rendered.length());
-        int visible = 0;
-        int i = 0;
-        boolean replaced = false;
-        while (i < rendered.length()) {
-            char c = rendered.charAt(i);
-            if (c == '\u001B') {
-                int end = i + 1;
-                if (end < rendered.length() && rendered.charAt(end) == '[') {
-                    end++;
-                    while (end < rendered.length()) {
-                        char e = rendered.charAt(end);
-                        end++;
-                        if (e >= '@' && e <= '~') {
-                            break;
-                        }
-                    }
-                }
-                out.append(rendered, i, end);
-                i = end;
-            } else if (!replaced && visible == target) {
-                out.append('|');
-                replaced = true;
-                visible++;
-                i++;
-            } else {
-                out.append(c);
-                visible++;
-                i++;
-            }
-        }
-        if (!replaced) {
-            out.append('|');
-        }
-        return out.toString();
-    }
-
     private TextInput makeInput(String placeholder) {
         TextInput input = new TextInput();
         input.setPrompt("› ");
@@ -1203,10 +1182,8 @@ public final class LocarisTui implements Model {
         input.setPromptStyle(Style.newStyle().foreground(TuiStyles.ACCENT));
         input.setTextStyle(TuiStyles.NORMAL.copy());
         input.cursor().setStyle(TuiStyles.TITLE.copy());
-        // Steady (non-blinking) cursor; withPipeCursor() renders it as a
-        // thin highlighted "|" instead of a blank block.
-        input.cursor().setChar("|");
-        input.cursor().setMode(CursorMode.Static);
+        // Default blinking block cursor (Bubbles default): blink ticks are
+        // forwarded to the focused input in update().
         return input;
     }
 
@@ -1655,7 +1632,7 @@ public final class LocarisTui implements Model {
     private String findBody() throws IOException {
         refreshTable();
         StringBuilder body = new StringBuilder();
-        body.append(TuiStyles.tintPlaceholder(withPipeCursor(queryInput))).append("\n");
+        body.append(TuiStyles.tintPlaceholder(queryInput.view())).append("\n");
         List<FolderRecord> rows = findFolders();
         body.append(rows.isEmpty() ? TuiStyles.HELP.render("No folders to display.") : tableView()).append("\n\n");
         FolderRecord selected = selectedFolderForFind();
@@ -1766,7 +1743,7 @@ public final class LocarisTui implements Model {
         String title = formTitle();
         StringBuilder body = new StringBuilder(TuiStyles.NORMAL.render(title)).append("\n\n");
         for (int i = 0; i < fields.size(); i++) {
-            body.append(TuiStyles.LABEL.render(String.format("%-18s", fieldLabels.get(i)))).append(TuiStyles.tintPlaceholder(withPipeCursor(fields.get(i)))).append("\n");
+            body.append(TuiStyles.LABEL.render(String.format("%-18s", fieldLabels.get(i)))).append(TuiStyles.tintPlaceholder(fields.get(i).view())).append("\n");
         }
         body.append("\n").append(TuiStyles.keyHints("↑↓ move between fields  Enter confirm  Esc cancel"));
         return body.toString();
@@ -1982,7 +1959,7 @@ public final class LocarisTui implements Model {
         body.append(TuiStyles.TITLE.render("LOCARIS")).append("\n")
                 .append(TuiStyles.SUBTITLE.render("Single Mode · local records room workstation")).append("\n\n")
                 .append(TuiStyles.HEADING.render(title.toUpperCase(Locale.ROOT))).append("\n\n");
-        for (TextInput input : authInputs) body.append(TuiStyles.tintPlaceholder(withPipeCursor(input))).append("\n");
+        for (TextInput input : authInputs) body.append(TuiStyles.tintPlaceholder(input.view())).append("\n");
         body.append("\n").append(TuiStyles.keyHints("↑↓/Tab cycle  Enter confirm  Ctrl+R register  Ctrl+F recover  Esc back/quit"));
         if (!notice.isBlank()) body.append("\n\n").append(noticeStyle.render(notice));
         Style style = Style.newStyle().border(com.williamcallahan.tui4j.compat.lipgloss.border.StandardBorder.NormalBorder,

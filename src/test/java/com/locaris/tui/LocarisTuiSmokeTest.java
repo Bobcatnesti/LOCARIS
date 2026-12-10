@@ -28,6 +28,7 @@ import java.time.LocalDate;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class LocarisTuiSmokeTest {
@@ -94,12 +95,12 @@ class LocarisTuiSmokeTest {
         String afterLeak = tui.view();
         String usernameLine = afterLeak.lines()
                 .filter(line -> line.contains("›")).findFirst().orElse("");
-        assertTrue(stripAnsi(usernameLine).contains("|sername"),
+        assertTrue(stripAnsi(usernameLine).contains("username"),
                 "A lone startup 'R' must not be typed into the username field: " + afterLeak);
 
         // A genuine 'R' typed afterwards still reaches the field.
         tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'R'})));
-        assertTrue(!tui.view().contains("username"),
+        assertTrue(!stripAnsi(tui.view()).contains("username"),
                 "The second 'R' is real user input and must replace the placeholder.");
     }
 
@@ -447,7 +448,7 @@ class LocarisTuiSmokeTest {
     }
 
     @Test
-    void focusedInputShowsPipeCursor() throws Exception {
+    void focusedInputCursorBlinks() throws Exception {
         Storage storage = new Storage(dataDir);
         storage.initialize();
         AuthenticationService auth = new AuthenticationService(storage);
@@ -469,20 +470,51 @@ class LocarisTuiSmokeTest {
                 requests, barcodes);
 
         tui.update(new WindowSizeMessage(120, 34));
-        String initialLine = tui.view().lines()
-                .filter(line -> line.contains("›")).findFirst().orElse("");
-        assertTrue(stripAnsi(initialLine).contains("|"),
-                "Focused empty field should show the pipe cursor: " + initialLine);
-
         type(tui, "admin");
-        String typedLine = tui.view().lines()
+        java.util.function.Supplier<String> usernameLine = () -> tui.view().lines()
                 .filter(line -> line.contains("admin")).findFirst().orElse("");
-        assertTrue(stripAnsi(typedLine).contains("admin|"),
-                "Pipe cursor should sit at the end of the typed text: " + typedLine);
-        if (!TuiStyles.openingCode(TuiStyles.KEY).isEmpty()) {
-            assertTrue(typedLine.contains("\u001B[7;"),
-                    "Pipe cursor should carry the reverse-video highlight: " + typedLine);
+        boolean color = !TuiStyles.openingCode(TuiStyles.KEY).isEmpty();
+        if (color) {
+            assertTrue(usernameLine.get().contains("\u001B[7;"),
+                    "Cursor should start visible (reverse-video): " + usernameLine.get());
         }
+
+        // Drive the blink loop the way the Program runtime does: deliver the
+        // initial blink message, execute the returned command (about 530ms),
+        // feed the tick back, and expect the cursor to toggle off, then on.
+        var result = tui.update(com.williamcallahan.tui4j.compat.bubbles.cursor.Cursor.blink());
+        var command = result.command();
+        assertNotNull(command, "Initial blink should schedule the blink loop.");
+        command = deliverBlink(tui, command.execute());
+        assertNotNull(command, "Blink loop should sustain itself after tick 1.");
+        if (color) {
+            assertTrue(!usernameLine.get().contains("\u001B[7;"),
+                    "Cursor should be hidden after the first blink tick: " + usernameLine.get());
+        }
+        command = deliverBlink(tui, command.execute());
+        assertNotNull(command, "Blink loop should sustain itself after tick 2.");
+        if (color) {
+            assertTrue(usernameLine.get().contains("\u001B[7;"),
+                    "Cursor should be visible again after the second blink tick: " + usernameLine.get());
+        }
+        assertTrue(!stripAnsi(usernameLine.get()).contains("|"),
+                "No literal pipe character should be drawn: " + usernameLine.get());
+    }
+
+    /** Unwraps BatchMessage like the Program runtime; returns the last command. */
+    private static com.williamcallahan.tui4j.compat.bubbletea.Command deliverBlink(
+            LocarisTui tui, com.williamcallahan.tui4j.compat.bubbletea.Message message) {
+        if (message instanceof com.williamcallahan.tui4j.compat.bubbletea.BatchMessage batch) {
+            com.williamcallahan.tui4j.compat.bubbletea.Command last = null;
+            for (var child : batch.commands()) {
+                if (child != null) {
+                    var next = deliverBlink(tui, child.execute());
+                    if (next != null) last = next;
+                }
+            }
+            return last;
+        }
+        return tui.update(message).command();
     }
 
     @Test

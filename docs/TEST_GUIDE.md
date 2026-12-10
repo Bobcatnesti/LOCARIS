@@ -182,7 +182,7 @@ These drive the real `LocarisTui` model with window-size and key events:
 17. `footerHintsColorShortcutKeysAccent` — every shortcut in the footer (↑↓, ←→, 1-9/0, Alt+N…Alt+A, q) renders in the accent key color with descriptions in dim help color. (The footer text is single-spaced, so groups are colorized explicitly; verified with forced ANSI colour.)
 18. `requestQueueOpensFromMenuDigit5` — menu item 5 opens the Request Queue screen (replacing the former Overdue screen) and `n` opens the new-request form there; the `Alt+Q` overlay path is covered by test 10.
 19. `qLogsOutToLoginInsteadOfQuitting` — after sign-in, `q` returns to the sign-in screen (from the menu and from an overlay); signing back in works. Exiting the program is `Esc` at sign-in or Ctrl+C.
-20. `focusedInputShowsPipeCursor` — the focused input (sign-in fields, forms, Find search) shows a steady `|` at the insertion point, including on empty fields (`|username`) and after typed text (`admin|`); unfocused fields show no pipe.
+20. `focusedInputCursorBlinks` — the focused input's library block cursor blinks: driving the blink loop (initial blink message → execute returned command → feed tick back, unwrapping batches like the Program runtime) toggles the reverse-video cursor off and on, and the loop sustains itself via commands returned through `LocarisTui.update()` forwarding. No literal pipe is drawn.
 
 ### Shutdown race guard — `ShutdownRaceGuardTest` (5)
 
