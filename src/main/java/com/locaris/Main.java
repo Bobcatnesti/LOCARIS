@@ -14,7 +14,7 @@ public class Main {
         int exitCode = 0;
         try {
             Config config = new Config();
-            Path logPath = Path.of(config.nodeDir).resolve("logs/locaris.log");
+            Path logPath = config.dataDirectory().resolve("logs/locaris.log");
             Logs.initialize(logPath);
             Logs.log("Node ID: " + config.nodeId);
             Logs.log("Operating mode: " + config.mode);

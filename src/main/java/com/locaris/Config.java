@@ -1,5 +1,7 @@
 package com.locaris;
 
+import java.net.URL;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Locale;
 import java.util.Optional;
@@ -24,6 +26,7 @@ public final class Config {
     public final String nodeDir;
     public final String dataMode;
     public final boolean debug;
+    private final boolean dataDirConfigured;
 
     public Config() {
         this.mode = Optional.ofNullable(System.getenv("LOCARIS_MODE"))
@@ -43,8 +46,9 @@ public final class Config {
         // must not prevent it from starting.
         this.nodePort = isSingleMode() ? 6403 : parsePort(configuredPort);
 
-        this.nodeDir = Optional.ofNullable(System.getenv("LOCARIS_DATA_DIR"))
-                .orElse("./data");
+        String configuredDataDir = System.getenv("LOCARIS_DATA_DIR");
+        this.dataDirConfigured = configuredDataDir != null && !configuredDataDir.isBlank();
+        this.nodeDir = dataDirConfigured ? configuredDataDir : "./data";
 
         this.debug = Boolean.parseBoolean(
                 Optional.ofNullable(System.getenv("LOCARIS_DEBUG"))
@@ -52,7 +56,54 @@ public final class Config {
     }
 
     public Path dataDirectory() {
-        return Path.of(nodeDir).toAbsolutePath().normalize();
+        Path configured = Path.of(nodeDir);
+        if (configured.isAbsolute()) {
+            return configured.normalize();
+        }
+        if (!dataDirConfigured) {
+            // Default (env unset): beside the launch artifact, not the
+            // working directory — double-clicking target/locaris.jar must
+            // not silently create a separate target/data database.
+            Path besideCodeSource = defaultDataDirBesideCodeSource();
+            if (besideCodeSource != null) {
+                return besideCodeSource;
+            }
+        }
+        return configured.toAbsolutePath().normalize();
+    }
+
+    /**
+     * Default {@code data} directory next to where the code was loaded from:
+     * a jar in {@code target/} or classes in {@code target/classes} (Maven /
+     * IDE) resolves to the project {@code data} folder; a copied jar
+     * resolves beside itself. Explicit relative {@code LOCARIS_DATA_DIR}
+     * values are unaffected (cwd-relative, as configured).
+     */
+    private static Path defaultDataDirBesideCodeSource() {
+        try {
+            URL location = Config.class.getProtectionDomain().getCodeSource().getLocation();
+            if (location == null) {
+                return null;
+            }
+            Path source = Path.of(location.toURI());
+            Path dir = Files.isDirectory(source) ? source : source.getParent();
+            if (dir == null || dir.getFileName() == null) {
+                return null;
+            }
+            String name = dir.getFileName().toString();
+            if (name.equals("classes") || name.equals("test-classes")) {
+                Path targetDir = dir.getParent();
+                Path root = targetDir == null ? null : targetDir.getParent();
+                return root == null ? null : root.resolve("data");
+            }
+            if (name.equals("target")) {
+                Path root = dir.getParent();
+                return root == null ? null : root.resolve("data");
+            }
+            return dir.resolve("data");
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     public boolean isSingleMode() {
