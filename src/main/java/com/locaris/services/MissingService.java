@@ -39,7 +39,8 @@ public final class MissingService {
             long daysOverdue,
             long daysMissing,
             boolean claimValid,
-            String claimant
+            String claimant,
+            Instant lastReminder
     ) {
     }
 
@@ -127,7 +128,8 @@ public final class MissingService {
         String claimant = folder.claimByEmployeeId().isBlank() ? ""
                 : employeeById(folder.claimByEmployeeId()).map(Employee::displayName)
                         .orElse(folder.claimByEmployeeId());
-        return new MissingView(folder, stage, overdue, daysMissing, validClaim, claimant);
+        Instant lastReminder = notifications.lastReminder(folder.folderNumber()).orElse(null);
+        return new MissingView(folder, stage, overdue, daysMissing, validClaim, claimant, lastReminder);
     }
 
     /**
@@ -246,7 +248,7 @@ public final class MissingService {
             throw new IllegalArgumentException("Only a missing folder can be marked found.");
         }
         String previousClaimant = folder.claimByEmployeeId();
-        FolderRecord cleared = folder.clearMissingLifecycle();
+        FolderRecord cleared = folder.clearMissingLifecycle().clearReservation();
         FolderRecord found = cleared.withState(cleared.archived(), cleared.archiveBox(),
                 FolderStatus.ON_SHELF, "", "", "", null, LocalDate.now(clock));
         archive.save(found);
@@ -260,6 +262,28 @@ public final class MissingService {
         notifyStaff(found, NotificationService.FOUND,
                 "Missing folder " + folderNumber + " was marked found by " + staff.displayName() + ".");
         return found;
+    }
+
+    /** Records a folder that cannot be located as missing without waiting for the lifecycle. */
+    public FolderRecord markMissing(Employee actor, String folderNumber) throws IOException {
+        Employee staff = authorization.requireActive(actor == null ? null : actor.username());
+        if (!Roles.canHandleMissing(staff)) {
+            throw new SecurityException("Only reception, Records, a clerk, or an administrator may mark a folder missing.");
+        }
+        FolderRecord folder = folder(folderNumber);
+        if (folder.status() == FolderStatus.MISSING) {
+            throw new IllegalArgumentException("Folder " + folderNumber + " is already marked missing.");
+        }
+        FolderRecord missingFolder = folder.clearClaim().clearReservation().withState(folder.archived(), folder.archiveBox(),
+                FolderStatus.MISSING, "", "", "", null, LocalDate.now(clock))
+                .withMissingSince(LocalDate.now(clock));
+        archive.save(missingFolder);
+        record("MISSING", missingFolder, staff.username(), folder.borrower(), folder.department(),
+                folder.runner(), CirculationService.location(folder), "missing",
+                "Manually marked missing by " + staff.displayName());
+        notifyStaff(missingFolder, NotificationService.MISSING,
+                "Folder " + folderNumber + " was manually marked missing by " + staff.displayName() + ".");
+        return missingFolder;
     }
 
     /** Sends one in-app reminder per folder per day to the chosen employee. */

@@ -57,7 +57,7 @@ public final class ArchiveService {
         }
         FolderRecord folder = new FolderRecord(UuidGenerator.generateV7().toString(), patient.id(), number, shelf,
                 false, "", FolderStatus.ON_SHELF, "", "", "", null, LocalDate.now(), Instant.now(),
-                null, "", "", null, null);
+                null, "", "", null, null, "", null);
         List<FolderRecord> folders = new ArrayList<>(list());
         folders.add(folder);
         storage.writeList(Storage.FOLDERS, folders);

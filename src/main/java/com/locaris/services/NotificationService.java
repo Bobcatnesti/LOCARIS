@@ -28,6 +28,14 @@ public final class NotificationService {
     public static final String CLAIM_RECORDED = "CLAIM_RECORDED";
     public static final String CLAIM_EXPIRED = "CLAIM_EXPIRED";
     public static final String FOUND = "FOUND";
+    public static final String REQUEST_READY = "REQUEST_READY";
+    public static final String REQUEST_UNAVAILABLE = "REQUEST_UNAVAILABLE";
+    public static final String REQUEST_FULFILLED = "REQUEST_FULFILLED";
+    public static final String REQUEST_CANCELLED = "REQUEST_CANCELLED";
+    public static final String RESERVATION_READY = "RESERVATION_READY";
+    public static final String RESERVATION_EXPIRING = "RESERVATION_EXPIRING";
+    public static final String RESERVATION_EXPIRED = "RESERVATION_EXPIRED";
+    public static final String HOLD_RELEASED = "HOLD_RELEASED";
 
     private final RecordStore storage;
     private final Clock clock;
@@ -90,6 +98,15 @@ public final class NotificationService {
                 .filter(notification -> notification.recipientEmployeeId().equals(recipientEmployeeId))
                 .anyMatch(notification -> LocalDate.ofInstant(notification.createdAt(), clock.getZone())
                         .equals(today));
+    }
+
+    /** Most recent reminder sent for a folder, used by the missing dashboard. */
+    public Optional<Instant> lastReminder(String folderNumber) throws IOException {
+        return list().stream()
+                .filter(notification -> REMINDER.equals(notification.type()))
+                .filter(notification -> notification.folderNumber().equalsIgnoreCase(folderNumber))
+                .map(Notification::createdAt)
+                .max(Comparator.naturalOrder());
     }
 
     public Notification markRead(Employee recipient, String notificationId) throws IOException {

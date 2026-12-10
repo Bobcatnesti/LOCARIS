@@ -21,7 +21,9 @@ public record FolderRecord(
         String claimByEmployeeId,
         String claimRecordedBy,
         Instant claimAt,
-        Instant claimExpiresAt
+        Instant claimExpiresAt,
+        String reservedForRequestId,
+        Instant reservedUntil
 ) {
     public FolderRecord {
         archiveBox = archiveBox == null ? "" : archiveBox;
@@ -30,6 +32,7 @@ public record FolderRecord(
         runner = runner == null ? "" : runner;
         claimByEmployeeId = claimByEmployeeId == null ? "" : claimByEmployeeId;
         claimRecordedBy = claimRecordedBy == null ? "" : claimRecordedBy;
+        reservedForRequestId = reservedForRequestId == null ? "" : reservedForRequestId;
         if (status == null) status = FolderStatus.ON_SHELF;
     }
 
@@ -45,10 +48,11 @@ public record FolderRecord(
     ) {
         return new FolderRecord(id, patientId, folderNumber, shelfCode, nextArchived, nextArchiveBox,
                 nextStatus, nextBorrower, nextDepartment, nextRunner, nextDueDate, nextLastActivity, createdAt,
-                missingSince, claimByEmployeeId, claimRecordedBy, claimAt, claimExpiresAt);
+                missingSince, claimByEmployeeId, claimRecordedBy, claimAt, claimExpiresAt,
+                reservedForRequestId, reservedUntil);
     }
 
-    /** Changes status and activity while preserving claim and missing metadata. */
+    /** Changes status and activity while preserving claim, missing, and reservation metadata. */
     public FolderRecord withStatus(FolderStatus nextStatus, LocalDate nextLastActivity) {
         return withState(archived, archiveBox, nextStatus, borrower, department, runner, dueDate,
                 nextLastActivity);
@@ -57,13 +61,14 @@ public record FolderRecord(
     public FolderRecord withMissingSince(LocalDate nextMissingSince) {
         return new FolderRecord(id, patientId, folderNumber, shelfCode, archived, archiveBox, status,
                 borrower, department, runner, dueDate, lastActivity, createdAt, nextMissingSince,
-                claimByEmployeeId, claimRecordedBy, claimAt, claimExpiresAt);
+                claimByEmployeeId, claimRecordedBy, claimAt, claimExpiresAt,
+                reservedForRequestId, reservedUntil);
     }
 
     public FolderRecord withClaim(String employeeId, String recordedBy, Instant at, Instant expiresAt) {
         return new FolderRecord(id, patientId, folderNumber, shelfCode, archived, archiveBox, status,
                 borrower, department, runner, dueDate, lastActivity, createdAt, missingSince,
-                employeeId, recordedBy, at, expiresAt);
+                employeeId, recordedBy, at, expiresAt, reservedForRequestId, reservedUntil);
     }
 
     public FolderRecord clearClaim() {
@@ -74,10 +79,24 @@ public record FolderRecord(
     public FolderRecord clearMissingLifecycle() {
         return new FolderRecord(id, patientId, folderNumber, shelfCode, archived, archiveBox, status,
                 borrower, department, runner, dueDate, lastActivity, createdAt, null,
-                "", "", null, null);
+                "", "", null, null, reservedForRequestId, reservedUntil);
+    }
+
+    public FolderRecord withReservation(String requestId, Instant until) {
+        return new FolderRecord(id, patientId, folderNumber, shelfCode, archived, archiveBox, status,
+                borrower, department, runner, dueDate, lastActivity, createdAt, missingSince,
+                claimByEmployeeId, claimRecordedBy, claimAt, claimExpiresAt, requestId, until);
+    }
+
+    public FolderRecord clearReservation() {
+        return withReservation("", null);
     }
 
     public boolean hasActiveClaim(Instant now) {
         return claimExpiresAt != null && claimExpiresAt.isAfter(now);
+    }
+
+    public boolean hasActiveReservation(Instant now) {
+        return reservedUntil != null && reservedUntil.isAfter(now) && !reservedForRequestId.isBlank();
     }
 }

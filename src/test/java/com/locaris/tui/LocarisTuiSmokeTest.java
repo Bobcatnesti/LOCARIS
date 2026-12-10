@@ -1,9 +1,12 @@
 package com.locaris.tui;
 
 import com.locaris.Config;
+import com.locaris.models.Employee;
+import com.locaris.models.FolderRecord;
 import com.locaris.modules.Storage;
 import com.locaris.modules.auth.AuthenticationService;
 import com.locaris.services.ArchiveService;
+import com.locaris.services.BarcodeService;
 import com.locaris.services.CirculationService;
 import com.locaris.services.DashboardService;
 import com.locaris.services.EmployeeService;
@@ -11,6 +14,7 @@ import com.locaris.services.MissingService;
 import com.locaris.services.NotificationService;
 import com.locaris.services.PatientService;
 import com.locaris.services.PolicyService;
+import com.locaris.services.RequestService;
 import com.locaris.services.ShelfService;
 import com.williamcallahan.tui4j.compat.bubbletea.WindowSizeMessage;
 import com.williamcallahan.tui4j.compat.bubbletea.KeyPressMessage;
@@ -20,6 +24,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Path;
+import java.time.LocalDate;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -43,8 +48,11 @@ class LocarisTuiSmokeTest {
         PolicyService policies = new PolicyService(storage);
         NotificationService notifications = new NotificationService(storage);
         MissingService missing = new MissingService(storage, archive, notifications, policies, java.time.Clock.systemDefaultZone());
+        RequestService requests = new RequestService(storage, archive, policies, notifications, java.time.Clock.systemDefaultZone());
+        circulation.setRequestHook(requests);
+        BarcodeService barcodes = new BarcodeService(dataDir, archive);
         LocarisTui tui = new LocarisTui(config, storage, auth, patients, shelves, archive, circulation, dashboard, employees, policies,
-                notifications, missing);
+                notifications, missing, requests, barcodes);
 
         tui.update(new WindowSizeMessage(100, 30));
         String rendered = tui.view();
@@ -74,8 +82,11 @@ class LocarisTuiSmokeTest {
         PolicyService policies = new PolicyService(storage);
         NotificationService notifications = new NotificationService(storage);
         MissingService missing = new MissingService(storage, archive, notifications, policies, java.time.Clock.systemDefaultZone());
+        RequestService requests = new RequestService(storage, archive, policies, notifications, java.time.Clock.systemDefaultZone());
+        circulation.setRequestHook(requests);
+        BarcodeService barcodes = new BarcodeService(dataDir, archive);
         LocarisTui tui = new LocarisTui(new Config(), storage, auth, patients, shelves, archive, circulation, dashboard, new EmployeeService(storage), policies,
-                notifications, missing);
+                notifications, missing, requests, barcodes);
 
         tui.update(new WindowSizeMessage(100, 30));
         type(tui, "admin");
@@ -161,8 +172,11 @@ class LocarisTuiSmokeTest {
         PolicyService policies = new PolicyService(storage);
         NotificationService notifications = new NotificationService(storage);
         MissingService missing = new MissingService(storage, archive, notifications, policies, java.time.Clock.systemDefaultZone());
+        RequestService requests = new RequestService(storage, archive, policies, notifications, java.time.Clock.systemDefaultZone());
+        circulation.setRequestHook(requests);
+        BarcodeService barcodes = new BarcodeService(dataDir, archive);
         LocarisTui tui = new LocarisTui(new Config(), storage, auth, patients, shelves, archive,
-                circulation, dashboard, employees, policies, notifications, missing);
+                circulation, dashboard, employees, policies, notifications, missing, requests, barcodes);
 
         tui.update(new WindowSizeMessage(120, 34));
         type(tui, "admin");
@@ -204,8 +218,11 @@ class LocarisTuiSmokeTest {
         PolicyService policies = new PolicyService(storage);
         NotificationService notifications = new NotificationService(storage);
         MissingService missing = new MissingService(storage, archive, notifications, policies, java.time.Clock.systemDefaultZone());
+        RequestService requests = new RequestService(storage, archive, policies, notifications, java.time.Clock.systemDefaultZone());
+        circulation.setRequestHook(requests);
+        BarcodeService barcodes = new BarcodeService(dataDir, archive);
         LocarisTui tui = new LocarisTui(new Config(), storage, auth, patients, shelves, archive,
-                circulation, dashboard, employees, policies, notifications, missing);
+                circulation, dashboard, employees, policies, notifications, missing, requests, barcodes);
 
         tui.update(new WindowSizeMessage(120, 34));
         type(tui, "admin");
@@ -225,6 +242,98 @@ class LocarisTuiSmokeTest {
         assertEquals(4, policies.load().awaitingConfirmationDays());
         String renderedPolicy = tui.view();
         assertTrue(renderedPolicy.contains("Operational policies updated."), renderedPolicy);
+    }
+
+    @Test
+    void missingDashboardAndInboxOpenFromShortcuts() throws Exception {
+        Storage storage = new Storage(dataDir);
+        storage.initialize();
+        AuthenticationService auth = new AuthenticationService(storage);
+        PatientService patients = new PatientService(storage);
+        ShelfService shelves = new ShelfService(storage);
+        EmployeeService employees = new EmployeeService(storage);
+        Employee admin = employees.ensureBootstrapAdmin("admin", "Records Administrator", "admin123", "LOCARIS1");
+        shelves.create("A-01", 50, 60, admin.username());
+        patients.create("P-1", "Demo Patient", null, "", "", "admin");
+        ArchiveService archive = new ArchiveService(storage, patients, shelves);
+        CirculationService circulation = new CirculationService(storage, archive);
+        DashboardService dashboard = new DashboardService(storage, shelves);
+        var patient = patients.findByNumber("P-1").orElseThrow();
+        FolderRecord folder = archive.create(patient.id(), "F-1", "A-01", admin.username());
+        circulation.checkout(folder.folderNumber(), "Dr. Demo", "Ward A", "",
+                LocalDate.now().minusDays(4), admin.username());
+        PolicyService policies = new PolicyService(storage);
+        NotificationService notifications = new NotificationService(storage);
+        MissingService missing = new MissingService(storage, archive, notifications, policies,
+                java.time.Clock.systemDefaultZone());
+        RequestService requests = new RequestService(storage, archive, policies, notifications,
+                java.time.Clock.systemDefaultZone());
+        circulation.setRequestHook(requests);
+        BarcodeService barcodes = new BarcodeService(dataDir, archive);
+        LocarisTui tui = new LocarisTui(new Config(), storage, auth, patients, shelves, archive,
+                circulation, dashboard, employees, policies, notifications, missing, requests, barcodes);
+
+        tui.update(new WindowSizeMessage(120, 34));
+        type(tui, "admin");
+        tui.update(new KeyPressMessage(new Key(KeyType.keyHT)));
+        type(tui, "admin123");
+        tui.update(new KeyPressMessage(new Key(KeyType.keyCR)));
+
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'m'}, true)));
+        String missingView = tui.view();
+        assertTrue(missingView.contains("Awaiting confirmation"), missingView);
+        assertTrue(missingView.contains("Missing"), missingView);
+
+        tui.update(new KeyPressMessage(new Key(KeyType.keyESC)));
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'i'}, true)));
+        assertTrue(tui.view().contains("NOTIFICATION INBOX"));
+    }
+
+    @Test
+    void requestQueueOpensFromShortcutAndShowsRequestForm() throws Exception {
+        Storage storage = new Storage(dataDir);
+        storage.initialize();
+        AuthenticationService auth = new AuthenticationService(storage);
+        PatientService patients = new PatientService(storage);
+        ShelfService shelves = new ShelfService(storage);
+        EmployeeService employees = new EmployeeService(storage);
+        Employee admin = employees.ensureBootstrapAdmin("admin", "Records Administrator", "admin123", "LOCARIS1");
+        shelves.create("A-01", 50, 60, admin.username());
+        patients.create("P-1", "Demo Patient", null, "", "", "admin");
+        ArchiveService archive = new ArchiveService(storage, patients, shelves);
+        CirculationService circulation = new CirculationService(storage, archive);
+        DashboardService dashboard = new DashboardService(storage, shelves);
+        var patient = patients.findByNumber("P-1").orElseThrow();
+        archive.create(patient.id(), "F-1", "A-01", admin.username());
+        PolicyService policies = new PolicyService(storage);
+        NotificationService notifications = new NotificationService(storage);
+        MissingService missing = new MissingService(storage, archive, notifications, policies,
+                java.time.Clock.systemDefaultZone());
+        RequestService requests = new RequestService(storage, archive, policies, notifications,
+                java.time.Clock.systemDefaultZone());
+        circulation.setRequestHook(requests);
+        BarcodeService barcodes = new BarcodeService(dataDir, archive);
+        LocarisTui tui = new LocarisTui(new Config(), storage, auth, patients, shelves, archive,
+                circulation, dashboard, employees, policies, notifications, missing, requests, barcodes);
+
+        tui.update(new WindowSizeMessage(120, 34));
+        type(tui, "admin");
+        tui.update(new KeyPressMessage(new Key(KeyType.keyHT)));
+        type(tui, "admin123");
+        tui.update(new KeyPressMessage(new Key(KeyType.keyCR)));
+
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'b'})));
+        assertTrue(java.nio.file.Files.exists(dataDir.resolve("labels").resolve("F-1.png")),
+                "Pressing b should export a Code 128 label PNG.");
+        assertTrue(tui.view().contains("saved to"), tui.view());
+
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'q'}, true)));
+        String queueView = tui.view();
+        assertTrue(queueView.contains("REQUEST QUEUE"), queueView);
+        assertTrue(queueView.contains("Active requests"), queueView);
+
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'n'})));
+        assertTrue(tui.view().contains("New folder request"), tui.view());
     }
 
     private static void type(LocarisTui tui, String value) {

@@ -6,6 +6,7 @@ import com.locaris.modules.Storage;
 import com.locaris.modules.auth.AuthenticationService;
 import com.locaris.modules.auth.EmployeeInitializer;
 import com.locaris.services.ArchiveService;
+import com.locaris.services.BarcodeService;
 import com.locaris.services.CirculationService;
 import com.locaris.services.DashboardService;
 import com.locaris.services.EmployeeService;
@@ -13,6 +14,7 @@ import com.locaris.services.MissingService;
 import com.locaris.services.NotificationService;
 import com.locaris.services.PatientService;
 import com.locaris.services.PolicyService;
+import com.locaris.services.RequestService;
 import com.locaris.services.ShelfService;
 import com.locaris.tui.LocarisTui;
 import com.williamcallahan.tui4j.compat.bubbletea.Program;
@@ -37,13 +39,16 @@ public final class LocarisApplication implements AutoCloseable {
     private final PolicyService policies;
     private final NotificationService notifications;
     private final MissingService missing;
+    private final RequestService requests;
+    private final BarcodeService barcodes;
     private final ScheduledExecutorService lifecycle;
 
     private LocarisApplication(Config config, Storage storage, AuthenticationService authentication,
                                PatientService patients, ShelfService shelves, ArchiveService archive,
                                CirculationService circulation, DashboardService dashboard,
                                EmployeeService employees, PolicyService policies,
-                               NotificationService notifications, MissingService missing) {
+                               NotificationService notifications, MissingService missing,
+                               RequestService requests, BarcodeService barcodes) {
         this.config = config;
         this.storage = storage;
         this.authentication = authentication;
@@ -56,6 +61,8 @@ public final class LocarisApplication implements AutoCloseable {
         this.policies = policies;
         this.notifications = notifications;
         this.missing = missing;
+        this.requests = requests;
+        this.barcodes = barcodes;
         this.lifecycle = Executors.newSingleThreadScheduledExecutor(runnable -> {
             Thread thread = new Thread(runnable, "locaris-lifecycle");
             thread.setDaemon(true);
@@ -83,23 +90,29 @@ public final class LocarisApplication implements AutoCloseable {
         NotificationService notifications = new NotificationService(storage);
         MissingService missing = new MissingService(storage, archive, notifications, policies,
                 Clock.systemDefaultZone());
+        RequestService requests = new RequestService(storage, archive, policies, notifications,
+                Clock.systemDefaultZone());
+        circulation.setRequestHook(requests);
+        BarcodeService barcodes = new BarcodeService(storage.getDataDirectory(), archive);
         missing.applyLifecycle();
+        requests.refresh();
         Logs.log("Single Mode storage initialized at " + storage.getDataDirectory());
         return new LocarisApplication(config, storage, authentication, patients, shelves, archive, circulation,
-                dashboard, employees, policies, notifications, missing);
+                dashboard, employees, policies, notifications, missing, requests, barcodes);
     }
 
     public void run() {
         LocarisTui tui = new LocarisTui(config, storage, authentication, patients, shelves, archive, circulation,
-                dashboard, employees, policies, notifications, missing);
+                dashboard, employees, policies, notifications, missing, requests, barcodes);
         new Program(tui).withAltScreen().run();
     }
 
     private void runLifecycle() {
         try {
             missing.applyLifecycle();
+            requests.refresh();
         } catch (Exception failure) {
-            Logs.error("Scheduled missing/reminder lifecycle failed", failure);
+            Logs.error("Scheduled missing/reminder/queue lifecycle failed", failure);
         }
     }
 

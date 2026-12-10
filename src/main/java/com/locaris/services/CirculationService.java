@@ -14,14 +14,29 @@ import java.util.ArrayList;
 import java.util.List;
 
 public final class CirculationService {
+    /** Optional queue integration, wired after both services are constructed. */
+    public interface RequestHook {
+        FolderRecord beforeCheckout(FolderRecord folder, String borrower, String actorUsername)
+                throws java.io.IOException;
+
+        void afterCheckout(FolderRecord folder, String borrower) throws java.io.IOException;
+
+        void afterReturn(FolderRecord folder) throws java.io.IOException;
+    }
+
     private final RecordStore storage;
     private final ArchiveService archive;
     private final AuthorizationService authorization;
+    private RequestHook requestHook;
 
     public CirculationService(RecordStore storage, ArchiveService archive) {
         this.storage = storage;
         this.archive = archive;
         this.authorization = new AuthorizationService(storage);
+    }
+
+    public void setRequestHook(RequestHook requestHook) {
+        this.requestHook = requestHook;
     }
 
     public FolderRecord checkout(String folderNumber, String borrower, String department, String runner,
@@ -34,12 +49,14 @@ public final class CirculationService {
         }
         String who = Validation.required(borrower, "Borrower");
         String dept = Validation.required(department, "Ward / department");
+        if (requestHook != null) requestHook.beforeCheckout(folder, who, actor);
         LocalDate due = dueDate == null ? LocalDate.now().plusDays(3) : dueDate;
-        FolderRecord updated = folder.clearMissingLifecycle().withState(folder.archived(), folder.archiveBox(),
+        FolderRecord updated = folder.clearMissingLifecycle().clearReservation().withState(folder.archived(), folder.archiveBox(),
                 FolderStatus.BORROWED, who, dept, Validation.optional(runner), due, LocalDate.now());
         archive.save(updated);
         record("CHECKOUT", updated, actor, who, dept, runner,
                 location(folder), "borrowed", "Checked out until " + due);
+        if (requestHook != null) requestHook.afterCheckout(updated, who);
         return updated;
     }
 
@@ -50,11 +67,12 @@ public final class CirculationService {
             throw new IllegalArgumentException(folder.folderNumber() + " is not checked out.");
         }
         String by = Validation.optional(returnedBy);
-        FolderRecord updated = folder.clearMissingLifecycle().withState(folder.archived(), folder.archiveBox(),
+        FolderRecord updated = folder.clearMissingLifecycle().clearReservation().withState(folder.archived(), folder.archiveBox(),
                 FolderStatus.ON_SHELF, "", "", "", null, LocalDate.now());
         archive.save(updated);
         record("RETURN", updated, actor, by, "", "", location(folder), location(updated),
                 "Returned by " + (by.isBlank() ? "unspecified" : by));
+        if (requestHook != null) requestHook.afterReturn(updated);
         return updated;
     }
 
@@ -83,7 +101,7 @@ public final class CirculationService {
         if (folder.status() == FolderStatus.BORROWED) {
             throw new IllegalArgumentException("A borrowed folder cannot be marked missing.");
         }
-        FolderRecord updated = folder.clearClaim().withState(folder.archived(), folder.archiveBox(),
+        FolderRecord updated = folder.clearClaim().clearReservation().withState(folder.archived(), folder.archiveBox(),
                 FolderStatus.MISSING, "", "", "", null, LocalDate.now()).withMissingSince(LocalDate.now());
         archive.save(updated);
         record("MISSING", updated, actor, "", "", "", location(folder), "missing", "Marked missing");

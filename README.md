@@ -149,7 +149,18 @@ To add clearly fictional records for trying the TUI, run this once from the proj
 mvn compile exec:java -Dexec.mainClass=com.locaris.core.DemoDataSeeder
 ```
 
-This adds four `DEMO-` patients and folders plus two demo shelves to the configured data directory. It preserves existing records and can be rerun safely. The sample set includes on-shelf, overdue borrowed, missing, and archived folders.
+This creates a deterministic demo dataset: **20 employee accounts**, **4 shelves**, and **153 folders** (on-shelf, overdue, missing, claims, and archived). It preserves existing records and can be rerun safely; rerunning only fills missing records.
+
+Demo logins (all account recovery code `recover123`, except the bootstrap admin):
+
+| Username | Password | Role |
+|---|---|---|
+| `admin` | `admin123` | Administrator |
+| `doctor` | `doctor123` | Doctor |
+| `reception` | `reception123` | Receptionist |
+| `records` | `records123` | Records Officer |
+
+The remaining demo accounts use `demo1234`.
 
 ### TUI controls
 
@@ -165,6 +176,9 @@ The TUI follows the dark terminal reference in `latestUIReference.html`: teal fo
 | Patients | MENU item 9; `n` add, `Enter` edit, `d` delete; `Alt+N` opens the new-patient form |
 | Employees | MENU item 0 (administrator only); `n` create, `Enter` edit/verify, `a` activate/deactivate |
 | Policies | `Alt+P` opens the operational policy form for administrators and Records Officers |
+| Missing | `Alt+M` opens the missing dashboard; `←`/`→` or `1`/`2` tab, `b` remind borrower, `r` remind runner, `c` claim, `m` mark missing, `f` mark found |
+| Inbox | `Alt+I` opens in-app notifications; `r`/`Enter` mark read, `a` mark all read |
+| Requests | `Alt+Q` opens the request queue; `n` new request, `f` fulfill, `c` cancel, `x` release a reservation hold with a reason |
 | Shelves | `n` add, `Enter` edit thresholds, `d` delete |
 | Find folder | `c` check out, `r` return, `t` transfer, `a` archive/restore, `m` mark missing |
 | Archive | `a` archive, `r` restore |
@@ -182,7 +196,9 @@ data/
 │   ├── patients.json
 │   ├── folders.json
 │   ├── shelves.json
-│   └── transactions.json
+│   ├── transactions.json
+│   ├── notifications.json
+│   └── requests.json
 ├── events/audit.jsonl
 ├── backups/
 ├── config/
@@ -193,7 +209,7 @@ Writes use temporary files and atomic replacement where supported. A shutdown ba
 
 ### Architecture and future modes
 
-`LocarisApplication` composes the Single Mode services and owns startup/shutdown. `RecordStore` is the persistence boundary, implemented locally by `Storage`. `PatientService`, `ShelfService`, `ArchiveService`, `CirculationService`, and `DashboardService` contain business operations, while `LocarisTui` only coordinates TUI4J inputs, tables, rendering, and keyboard events.
+`LocarisApplication` composes the Single Mode services and owns startup/shutdown. `RecordStore` is the persistence boundary, implemented locally by `Storage`. `PatientService`, `ShelfService`, `ArchiveService`, `CirculationService`, `DashboardService`, `EmployeeService`, `PolicyService`, `MissingService`, `NotificationService`, and `RequestService` contain business operations, while `LocarisTui` only coordinates TUI4J inputs, tables, rendering, and keyboard events.
 
 Centralized and decentralized modes remain intentionally unimplemented. Their existing node/network package is left as an extension seam: a future implementation can provide a synchronized repository behind the same services without changing the models or TUI. JGit should be added only in that future synchronization boundary.
 

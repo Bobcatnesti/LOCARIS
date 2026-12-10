@@ -173,7 +173,7 @@ Models are Java records, which make the persisted shapes explicit and discourage
 | Model | Purpose and key relationships |
 |---|---|
 | `Patient` | Stable ID, human patient number, name, optional date of birth/phone/notes, creation time |
-| `FolderRecord` | Stable ID, patient ID, folder number, shelf or archive location, status, borrower/department/runner/due date, activity and creation dates |
+| `FolderRecord` | Stable ID, patient ID, folder number, shelf or archive location, status, borrower/department/runner/due date, activity and creation dates, missing date, and claim fields (claimant, recorder, timestamp, expiry) |
 | `Shelf` | Stable ID, shelf code, cramped/full capacity thresholds, creation time |
 | `Transaction` | Movement/audit history entry: action, folder, actor, borrower, department, runner, from/to, timestamp, note |
 | `Employee` | Username/display name/role, password and recovery hashes, creation time, active flag |
@@ -211,9 +211,21 @@ Services accept `RecordStore` (currently the `Storage` implementation) rather th
 - Checkout only accepts `ON_SHELF` folders. Borrower and ward are required; runner is optional; absent due date defaults to three days from today at the service layer.
 - Return only accepts `BORROWED` folders, clears holder/ward/runner/due date, and returns status to `ON_SHELF`.
 - Ward transfer only accepts borrowed folders and updates destination ward and optionally runner.
-- Mark missing rejects borrowed folders and changes status to `MISSING`.
-- Reminder records a local transaction; there is no email, SMS, or remote notification integration.
+- Mark missing from Circulation still rejects borrowed folders; use `MissingService.markMissing` for the dashboard workflow, which allows any non-missing folder and notifies staff.
+- Reminder is in-app: `MissingService.remind` writes a `Notification` for the chosen employee and records a local transaction. There is no email, SMS, or remote notification integration.
 - Each movement adds a `Transaction` and appends a compact event to `events/audit.jsonl`.
+
+### `MissingService`
+
+Derives the 3-day `AWAITING_CONFIRMATION` and 7-day `MISSING` stages from policy values and the injected `Clock`. Claims store the claimant employee ID, recorder, timestamp, and a policy-based expiry (default 7 days). `markFound` returns a missing folder to the shelf; `markMissing` supports the manual dashboard action. `applyLifecycle` is safe to call on startup, daily, or before rendering and sends at most one notification per folder and type per day.
+
+### `NotificationService`
+
+Stores per-employee in-app notifications in `records/notifications.json`. The inbox is filtered to the signed-in account; unread/read state is persisted. `sentToday` enforces the one-reminder-per-folder-per-day cooldown. There is no external delivery channel.
+
+### `RequestService`
+
+Stores folder requests in `records/requests.json`. Active requests are ordered by priority (Emergency, Urgent, Routine) and then creation time. `create` rejects duplicate active requests for the same folder and requester. `refresh` promotes the first request for an available folder to `READY`, or to `RESERVED` when the requester chose *reserve when returned*, and expires holds after the policy duration so the next request is promoted. `fulfill` performs the checkout itself and records the borrower and runner. `circulation.setRequestHook(requests)` lets a direct checkout close a matching open request and lets a return trigger the next reservation. `release` is limited to the Records Officer or an administrator and requires a reason; every queue action is audited.
 
 ### `DashboardService`
 
@@ -230,7 +242,9 @@ Calculates counts from current stored records. Overdue means a borrowed folder h
 │   ├── patients.json
 │   ├── folders.json
 │   ├── shelves.json
-│   └── transactions.json
+│   ├── transactions.json
+│   ├── notifications.json
+│   └── requests.json
 ├── events/audit.jsonl
 ├── config/system.json
 ├── config/policies.json
@@ -276,7 +290,7 @@ The TUI receives service instances in its constructor. This makes the presentati
 
 ### Menu and primary keys
 
-The menu indices are Find folder (1), Check out (2), Return (3), Ward transfer (4), Overdue (5), Shelf capacity (6), Archive (7), Movement log (8), Patients (9), Employees (0). From the menu, left/right changes selection, number keys jump directly, and down enters content. Up returns to the menu; up/down also navigate between form inputs and table rows depending on the current state. Forms accept Enter to advance/submit and Tab remains available. `Alt+N` opens a new patient/folder form, `Alt+S` opens a shelf form, `Alt+P` opens the operational policy form, and `q` quits after authentication.
+The menu indices are Find folder (1), Check out (2), Return (3), Ward transfer (4), Overdue (5), Shelf capacity (6), Archive (7), Movement log (8), Patients (9), Employees (0). From the menu, left/right changes selection, number keys jump directly, and down enters content. Up returns to the menu; up/down also navigate between form inputs and table rows depending on the current state. Forms accept Enter to advance/submit and Tab remains available. `Alt+N` opens a new patient/folder form, `Alt+S` opens a shelf form, `Alt+P` opens the operational policy form, `Alt+M` opens the missing dashboard, `Alt+I` opens the notification inbox, `Alt+Q` opens the request queue, and `q` quits after authentication.
 
 The exact behavior is implemented in `LocarisTui.updateApplication`, `updateForm`, `handleScreenKey`, and the state/render helper methods. When changing navigation, update the state transitions and corresponding help text together, then update `LocarisTuiSmokeTest` so regression coverage describes the intended interaction.
 

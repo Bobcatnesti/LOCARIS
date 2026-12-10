@@ -107,7 +107,8 @@ class SingleModePersistenceTest {
         storage.backup();
 
         try (var files = Files.list(dataDir.resolve("backups"))) {
-            assertEquals(9, files.count());
+            assertEquals(10, files.count(),
+                    "Records (7), audit (1), and config (2) are all backed up.");
         }
     }
 }

@@ -1,0 +1,51 @@
+package com.locaris.acceptance;
+
+import com.locaris.core.DemoDataSeeder;
+import com.locaris.models.Employee;
+import com.locaris.models.FolderRecord;
+import com.locaris.models.Shelf;
+import com.locaris.modules.Storage;
+import com.locaris.modules.auth.AuthenticationService;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.file.Path;
+import java.util.Optional;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/** Proves the documented demo credentials can actually sign in. */
+class DemoDataSeederAcceptanceTest {
+    @TempDir
+    Path dataDir;
+
+    @Test
+    void everyDemoAccountCanSignInAndDatasetStaysIdempotent() throws Exception {
+        DemoDataSeeder.seed(dataDir);
+        DemoDataSeeder.seed(dataDir); // must not duplicate records
+
+        Storage storage = new Storage(dataDir);
+        AuthenticationService auth = new AuthenticationService(storage);
+
+        assertLogin(auth, "admin", "admin123", "Administrator", null);
+        assertLogin(auth, "doctor", "doctor123", "Doctor", true);
+        assertLogin(auth, "reception", "reception123", "Receptionist", true);
+        assertLogin(auth, "records", "records123", "Records Officer", true);
+        assertLogin(auth, "nurse1", "demo1234", "Nurse", true);
+        assertLogin(auth, "clerk1", "demo1234", "Clerk", true);
+
+        assertEquals(20, storage.readList(Storage.EMPLOYEES, Employee.class).size());
+        assertEquals(4, storage.readList(Storage.SHELVES, Shelf.class).size());
+        assertEquals(153, storage.readList(Storage.FOLDERS, FolderRecord.class).size());
+    }
+
+    private static void assertLogin(AuthenticationService auth, String username, String password,
+                                    String role, Boolean verified) throws Exception {
+        Optional<Employee> employee = auth.authenticate(username, password);
+        assertTrue(employee.isPresent(), username + " should be able to sign in.");
+        assertEquals(role, employee.get().role());
+        assertTrue(employee.get().active());
+        if (verified != null) assertEquals(verified, employee.get().verified());
+    }
+}

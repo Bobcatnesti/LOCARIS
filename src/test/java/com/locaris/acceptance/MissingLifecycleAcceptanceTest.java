@@ -1,0 +1,220 @@
+package com.locaris.acceptance;
+
+import com.locaris.identity.Roles;
+import com.locaris.models.Employee;
+import com.locaris.models.FolderRecord;
+import com.locaris.models.FolderStatus;
+import com.locaris.models.Notification;
+import com.locaris.services.ArchiveService;
+import com.locaris.services.CirculationService;
+import com.locaris.services.MissingService;
+import com.locaris.services.NotificationService;
+import com.locaris.services.PatientService;
+import com.locaris.services.PolicyService;
+import com.locaris.services.ShelfService;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.file.Path;
+import java.time.Duration;
+import java.time.LocalDate;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Acceptance coverage for the 3-day / 7-day missing lifecycle, the 7-day
+ * "still have it" claim, found-folder recovery, and in-app reminders.
+ */
+class MissingLifecycleAcceptanceTest {
+    @TempDir
+    Path dataDir;
+
+    private static final LocalDate DUE = LocalDate.of(2026, 1, 5);
+
+    private record World(TestWorld base, Employee admin, Employee doctor, Employee reception,
+                         ArchiveService archive, CirculationService circulation, PolicyService policies,
+                         NotificationService notifications, MissingService missing) {
+    }
+
+    private World world() throws Exception {
+        TestWorld base = new TestWorld(dataDir);
+        Employee admin = base.bootstrapAdmin();
+        Employee doctor = base.employees.create(admin, "dr.who", "Dr. Who", Roles.DOCTOR,
+                "H-1001", "Ward A", "Mon-Fri 08:00-17:00", "doctor123", "recover123");
+        Employee reception = base.employees.create(admin, "front.desk", "Front Desk", Roles.RECEPTIONIST,
+                "H-1002", "Reception", "", "reception123", "recover123");
+        PatientService patients = new PatientService(base.storage);
+        ShelfService shelves = new ShelfService(base.storage);
+        shelves.create("A-01", 50, 60, admin.username());
+        patients.create("P-1", "Demo Patient", LocalDate.of(1980, 1, 1), "", "", admin.username());
+        ArchiveService archive = new ArchiveService(base.storage, patients, shelves);
+        CirculationService circulation = new CirculationService(base.storage, archive);
+        PolicyService policies = new PolicyService(base.storage, base.clock);
+        NotificationService notifications = new NotificationService(base.storage, base.clock);
+        MissingService missing = new MissingService(base.storage, archive, notifications, policies, base.clock);
+        return new World(base, admin, doctor, reception, archive, circulation, policies, notifications, missing);
+    }
+
+    private FolderRecord borrowed(World world) throws Exception {
+        var patient = new PatientService(world.base().storage).findByNumber("P-1").orElseThrow();
+        FolderRecord folder = world.archive().create(patient.id(), "F-1", "A-01", world.admin().username());
+        return world.circulation().checkout("F-1", world.doctor().displayName(), "Ward A", "",
+                DUE, world.admin().username());
+    }
+
+    @Test
+    void threeDaysOverdueAwaitsConfirmationAndSevenDaysBecomesMissing() throws Exception {
+        World world = world();
+        borrowed(world);
+
+        world.base().clock.advance(Duration.ofDays(3));
+        world.missing().applyLifecycle();
+        FolderRecord atThree = world.archive().findByNumber("F-1").orElseThrow();
+        assertEquals(FolderStatus.BORROWED, atThree.status());
+        assertEquals(1, world.missing().awaitingCount());
+        assertEquals(0, world.missing().missingCount());
+
+        world.base().clock.advance(Duration.ofDays(4));
+        world.missing().applyLifecycle();
+        FolderRecord atSeven = world.archive().findByNumber("F-1").orElseThrow();
+        assertEquals(FolderStatus.MISSING, atSeven.status());
+        assertEquals(LocalDate.of(2026, 1, 12), atSeven.missingSince());
+        assertEquals(1, world.missing().missingCount());
+        assertEquals(MissingService.Stage.MISSING, world.missing().view(atSeven).stage());
+    }
+
+    @Test
+    void validClaimKeepsFolderFromGoingMissingAndReconfirmExtendsIt() throws Exception {
+        World world = world();
+        borrowed(world);
+        world.base().clock.advance(Duration.ofDays(4));
+
+        MissingService.MissingView claimed = world.missing().claim(world.admin(), "F-1", world.doctor().id());
+        assertTrue(claimed.claimValid());
+        assertEquals(MissingService.Stage.CLAIMED, claimed.stage());
+
+        world.base().clock.advance(Duration.ofDays(3)); // day 7 overdue, claim valid until day 11
+        world.missing().applyLifecycle();
+        FolderRecord claimedFolder = world.archive().findByNumber("F-1").orElseThrow();
+        assertEquals(FolderStatus.BORROWED, claimedFolder.status(),
+                "A valid claim must prevent the automatic missing transition.");
+
+        world.missing().reconfirmClaim(world.doctor(), "F-1"); // extends to day 14
+        world.base().clock.advance(Duration.ofDays(4)); // day 11 overdue
+        world.missing().applyLifecycle();
+        assertEquals(FolderStatus.BORROWED, world.archive().findByNumber("F-1").orElseThrow().status());
+
+        world.base().clock.advance(Duration.ofDays(5)); // day 16 overdue, claim expired on day 14
+        world.missing().applyLifecycle();
+        assertEquals(FolderStatus.MISSING, world.archive().findByNumber("F-1").orElseThrow().status());
+    }
+
+    @Test
+    void stillHaveItRecordsClaimantRecorderAndTimestampForSevenDays() throws Exception {
+        World world = world();
+        borrowed(world);
+        world.base().clock.advance(Duration.ofDays(4));
+
+        world.missing().claim(world.admin(), "F-1", world.doctor().id());
+
+        FolderRecord claimed = world.archive().findByNumber("F-1").orElseThrow();
+        assertEquals(world.doctor().id(), claimed.claimByEmployeeId());
+        assertEquals(world.admin().username(), claimed.claimRecordedBy());
+        assertEquals(world.base().clock.instant(), claimed.claimAt());
+        assertEquals(world.base().clock.instant().plus(Duration.ofDays(7)), claimed.claimExpiresAt());
+        assertTrue(claimed.hasActiveClaim(world.base().clock.instant()));
+        assertFalse(claimed.hasActiveClaim(world.base().clock.instant().plus(Duration.ofDays(7))));
+        assertNull(claimed.missingSince());
+    }
+
+    @Test
+    void receptionCanMarkMissingFolderFoundAndDoctorCannot() throws Exception {
+        World world = world();
+        borrowed(world);
+        world.base().clock.advance(Duration.ofDays(7));
+        world.missing().applyLifecycle();
+        assertEquals(FolderStatus.MISSING, world.archive().findByNumber("F-1").orElseThrow().status());
+
+        assertThrows(SecurityException.class,
+                () -> world.missing().markFound(world.doctor(), "F-1"));
+
+        FolderRecord found = world.missing().markFound(world.reception(), "F-1");
+        assertEquals(FolderStatus.ON_SHELF, found.status());
+        assertNull(found.missingSince());
+        assertEquals("", found.claimByEmployeeId());
+        assertEquals(0, world.missing().missingCount());
+    }
+
+    @Test
+    void reminderIsInAppOncePerDayAndUnreadInRecipientInbox() throws Exception {
+        World world = world();
+        borrowed(world);
+        world.base().clock.advance(Duration.ofDays(4));
+
+        world.missing().remind(world.admin(), "F-1", world.doctor().id());
+
+        List<Notification> inbox = world.notifications().inbox(world.doctor());
+        assertEquals(1, inbox.size());
+        assertEquals(NotificationService.REMINDER, inbox.get(0).type());
+        assertTrue(inbox.get(0).unread());
+        assertEquals(1, world.notifications().unreadCount(world.doctor()));
+
+        assertThrows(IllegalArgumentException.class,
+                () -> world.missing().remind(world.admin(), "F-1", world.doctor().id()),
+                "Only one reminder per folder is allowed each day.");
+
+        world.base().clock.advance(Duration.ofDays(1));
+        world.missing().remind(world.admin(), "F-1", world.doctor().id());
+        assertEquals(2, world.notifications().inbox(world.doctor()).size());
+
+        world.notifications().markRead(world.doctor(), inbox.get(0).id());
+        assertEquals(1, world.notifications().unreadCount(world.doctor()));
+
+        assertTrue(world.notifications().inbox(world.reception()).isEmpty(),
+                "Reminders must only appear in the addressed employee's inbox.");
+    }
+
+    @Test
+    void selfServiceClaimAndReminderPermissionsAreEnforced() throws Exception {
+        World world = world();
+        borrowed(world);
+        world.base().clock.advance(Duration.ofDays(4));
+
+        world.missing().claim(world.doctor(), "F-1", world.doctor().id());
+        assertEquals(world.doctor().id(),
+                world.archive().findByNumber("F-1").orElseThrow().claimByEmployeeId());
+
+        assertThrows(SecurityException.class,
+                () -> world.missing().remind(world.doctor(), "F-1", world.doctor().id()),
+                "Doctors cannot send reminders; reception, Records, and admin can.");
+    }
+
+    @Test
+    void manualMissingAndFoundWorkflowRecordsAuditAndDashboardReminder() throws Exception {
+        World world = world();
+        var patient = new PatientService(world.base().storage).findByNumber("P-1").orElseThrow();
+        world.archive().create(patient.id(), "F-2", "A-01", world.admin().username());
+
+        assertThrows(SecurityException.class,
+                () -> world.missing().markMissing(world.doctor(), "F-2"));
+
+        FolderRecord missingFolder = world.missing().markMissing(world.reception(), "F-2");
+        assertEquals(FolderStatus.MISSING, missingFolder.status());
+        assertEquals(LocalDate.of(2026, 1, 5), missingFolder.missingSince());
+        assertTrue(world.base().storage.readEvents().stream()
+                .anyMatch(event -> "MISSING".equals(event.path("action").asText())
+                        && "F-2".equals(event.path("folderNumber").asText())
+                        && "front.desk".equals(event.path("actor").asText())));
+
+        world.missing().remind(world.reception(), "F-2", world.doctor().id());
+        assertEquals(world.base().clock.instant(), world.missing().view(missingFolder).lastReminder());
+
+        FolderRecord found = world.missing().markFound(world.reception(), "F-2");
+        assertEquals(FolderStatus.ON_SHELF, found.status());
+    }
+}

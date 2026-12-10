@@ -113,4 +113,28 @@ public final class Roles {
         }
         return !requiresVerification(employee.role()) || employee.verified();
     }
+
+    /** Every active staff member may request a folder for themselves. */
+    public static boolean canCreateRequests(Employee employee) {
+        return employee != null && employee.active();
+    }
+
+    /** Reception and Admin may create a request on another employee's behalf. */
+    public static boolean canCreateRequestsForOthers(Employee actor) {
+        if (actor == null) {
+            return false;
+        }
+        String role = normalize(actor.role());
+        return ADMIN.equals(role) || RECEPTIONIST.equals(role);
+    }
+
+    /** Queue workers can fulfill or cancel requests other than their own. */
+    public static boolean canWorkQueue(Employee actor) {
+        return canHandleMissing(actor) || isRecordsOfficer(actor);
+    }
+
+    /** Only Records and Admin may release a reservation hold early. */
+    public static boolean canReleaseHold(Employee actor) {
+        return isAdmin(actor) || isRecordsOfficer(actor);
+    }
 }

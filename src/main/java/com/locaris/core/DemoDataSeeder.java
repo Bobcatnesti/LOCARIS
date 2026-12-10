@@ -18,6 +18,7 @@ import com.locaris.services.ShelfService;
 
 import java.time.Clock;
 import java.time.LocalDate;
+import java.nio.file.Path;
 import java.util.List;
 
 /**
@@ -39,8 +40,12 @@ public final class DemoDataSeeder {
     }
 
     public static void main(String[] args) throws Exception {
-        Config config = new Config();
-        Storage storage = new Storage(config.dataDirectory());
+        seed(new Config().dataDirectory());
+    }
+
+    /** Seeds the deterministic demo dataset into any data directory. */
+    public static void seed(Path dataDirectory) throws Exception {
+        Storage storage = new Storage(dataDirectory);
         storage.initialize();
 
         EmployeeService employees = new EmployeeService(storage);
@@ -107,7 +112,7 @@ public final class DemoDataSeeder {
                                    List<Employee> nurses) throws Exception {
         int added = 0;
         LocalDate today = LocalDate.now();
-        for (int index = 1; archive.list().size() + added < TARGET_FOLDERS && index <= TARGET_FOLDERS * 2; index++) {
+        for (int index = 1; archive.list().size() < TARGET_FOLDERS && index <= TARGET_FOLDERS * 2; index++) {
             String patientNumber = String.format("DEMO-P-%04d", index);
             String folderNumber = String.format("DEMO-F-%04d", 1000 + index);
             if (archive.findByNumber(folderNumber).isPresent()) continue;

@@ -41,7 +41,9 @@ The screen has a highlighted **MENU** and a content panel.
 | Move between menu items | Left / Right |
 | Open the highlighted menu item | Down |
 | Return from content to the menu | Up |
-| Jump directly to a menu item | Its number, 1–9 |
+| Jump directly to a menu item | Its number, 1–9 and 0 |
+| Open missing dashboard / inbox | Alt+M / Alt+I |
+| Open the request queue | Alt+Q |
 | Move through a table | Up / Down; Up on the first row returns to MENU |
 | Move between form fields | Up / Down; Enter also advances or submits |
 | Cancel a form | Esc |
@@ -62,7 +64,7 @@ For a quick UI walkthrough, run the fictional-data seeder from the project direc
 mvn compile exec:java "-Dexec.mainClass=com.locaris.core.DemoDataSeeder"
 ```
 
-The seeder adds `DEMO-` patients, folders, and shelves without replacing existing records. It is safe to run more than once.
+The seeder creates 20 demo accounts, 4 shelves, and 153 folders. Sign in with `admin` / `admin123`, `doctor` / `doctor123`, `reception` / `reception123`, or `records` / `records123`; all other demo accounts use `demo1234`, and every demo account uses recovery code `recover123`. It is safe to run more than once.
 
 ## 4. Patient and folder fields
 
@@ -98,7 +100,29 @@ From a selected folder:
 
 Menu items **2 Check out**, **3 Return**, and **4 Ward transfer** open a form. Enter the folder number and the requested borrower, ward, runner, or due-date details. Dates use `YYYY-MM-DD`.
 
-Overdue status is calculated from the due date. The reminder action on **5 Overdue** records a reminder in the local movement history; it does not send email, text messages, or external notifications.
+Overdue status is calculated from the due date. **Alt+M** opens the missing dashboard, which shows folders awaiting confirmation and folders marked missing. From there, `b` sends an in-app reminder to the borrower and `r` to the runner. Reminders never leave the workstation.
+
+### Missing folders, claims, and in-app reminders
+
+A borrowed folder becomes **awaiting confirmation** after 3 overdue days. At 7 overdue days with no valid claim it becomes **missing** and records the date it went missing.
+
+- **Still have it**: press `c` on the missing dashboard to record a claim. The claim stores the claimant employee ID, who recorded it, and the timestamp. It stays valid for 7 days; `c` again re-confirms it. A valid claim prevents the automatic missing transition.
+- **Mark found**: reception, the Records Officer, or an administrator presses `f` to return a missing folder to the shelf. The recovery is logged.
+- **Mark missing manually**: press `m` when a folder cannot be located before the automatic deadline.
+- **Inbox**: press **Alt+I** to read in-app notifications. `r` or Enter marks one read; `a` marks all read. The recipient’s unread count is shown in the header.
+
+Only one reminder per folder is allowed each day. If the app is closed, the lifecycle and reminders run at the next startup.
+
+### Request queue and reservations
+
+Press **Alt+Q** to open the request queue. Press `n` to request a folder, choose a priority (Emergency, Urgent, or Routine), and optionally tick **Reserve when returned**. Requests are ordered by priority and then oldest first.
+
+- **Fulfill**: press `f` to check the folder out to the requester; the borrower and runner are recorded in the movement log.
+- **Reserve when returned**: if the folder is borrowed, the first matching request gets a hold when it is returned. The hold lasts 24 hours by default (editable with **Alt+P**). Only the holder can check the folder out during the hold.
+- **Cancel**: press `c` to cancel your own request; Records Officers and administrators can cancel any request.
+- **Release a hold**: a Records Officer or administrator presses `x` and must enter a reason. The release is audited and the folder moves to the next request.
+- **Direct checkout still works**: checking out a folder without a request automatically closes a matching open request.
+- Missing or archived folders are shown as **Unavailable** with the reason; borrowed folders stay in the queue until they return.
 
 ### Archive
 
@@ -118,9 +142,9 @@ The default data directory contains:
 
 ```text
 data/
-├── records/    employees, patients, folders, shelves, transactions
+├── records/    employees, patients, folders, shelves, transactions, notifications
 ├── events/     append-only audit history
-├── backups/    timestamped snapshots created on normal shutdown
+├── backups/    timestamped snapshots created on startup and normal shutdown
 ├── config/     local system and policy settings
 └── logs/       application log
 ```
@@ -136,7 +160,7 @@ To restore a snapshot:
 1. Stop LOCARIS.
 2. Make a separate copy of the current data directory before changing anything.
 3. In `backups`, choose files with the same timestamp prefix. Do not mix files from different snapshots.
-4. Copy the snapshot’s `*-employees.json`, `*-patients.json`, `*-folders.json`, `*-shelves.json`, and `*-transactions.json` files into `records`, removing the timestamp prefix and replacing the matching filenames.
+4. Copy the snapshot’s `*-employees.json`, `*-patients.json`, `*-folders.json`, `*-shelves.json`, `*-transactions.json`, and `*-notifications.json` files into `records`, removing the timestamp prefix and replacing the matching filenames.
 5. Restore `*-audit.jsonl` to `events\audit.jsonl`, and restore `*-system.json` and `*-policies.json` to `config` in the same way.
 6. Start LOCARIS and check the Patients, Find Folder, and Movement Log screens.
 
