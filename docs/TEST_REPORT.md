@@ -6,7 +6,7 @@
 
 ## Result
 
-`BUILD SUCCESS` — **100 tests run, 0 failures, 0 errors, 0 skipped**. The shaded
+`BUILD SUCCESS` — **102 tests run, 0 failures, 0 errors, 0 skipped**. The shaded
 package `target/locaris-1.0-SNAPSHOT.jar` is produced with
 `com.locaris.Main` as the manifest main class.
 
@@ -23,7 +23,7 @@ package `target/locaris-1.0-SNAPSHOT.jar` is produced with
 | `IdentityRoleAcceptanceTest` | 12 | Employee creation rules, hospital ID uniqueness, doctor schedule, verification, login |
 | `PolicyServiceAcceptanceTest` | 6 | Policy defaults, persistence, repair of corrupt/missing file, audited edits |
 | `MissingLifecycleAcceptanceTest` | 7 | 3-day awaiting stage, 7-day missing, claims/re-confirmation, found workflow, daily reminder cooldown |
-| `QueueReservationAcceptanceTest` | 9 | Priority/FIFO order, duplicates, reserve-on-return, hold expiry to next request, override with reason, fulfillment checkout, direct-checkout auto-close, unavailable folders, persistence |
+| `QueueReservationAcceptanceTest` | 10 | Priority/FIFO order, duplicates, reserve-on-return, hold expiry to next request, override with reason, fulfillment checkout, direct-checkout auto-close, unavailable folders, persistence |
 | `BarcodeAcceptanceTest` | 7 | Code 128 B symbols/checksum/stop, pattern widths, exact folder number, scanner normalization/resolution, PNG label export, archived folder label |
 | `ArchivePolicyAcceptanceTest` | 5 | Six-month boundary (inclusive), borrowed/missing/reserved/archived exclusion, Records Officer batch approval + audit, policy-driven window, skipping newly ineligible folders, restore |
 | `ShelfCapacityAcceptanceTest` | 7 | 49/50/59/60/61 classification boundaries, crowded/full never blocks checkout, occupancy exclusions, optional slot label, dashboard awaiting/reserved/candidate counts, editable thresholds |
@@ -31,11 +31,11 @@ package `target/locaris-1.0-SNAPSHOT.jar` is produced with
 | `LegacyRecordCompatibilityTest` | 1 | Pre-existing JSON shapes load with safe defaults |
 | `SingleModePersistenceTest` | 7 | JSON persistence across reopen, checkout/return/overdue, hashing/auth, corrupt-file failures, shutdown backup set |
 | `DemoDataSeederAcceptanceTest` | 1 | Deterministic demo dataset (20 employees, 4 shelves, 153 folders), idempotent rerun |
-| `LocarisTuiSmokeTest` | 24 | Login frame, sign-in/navigation, patient rollback on bad folder, delete confirmation, employee creation, policy form shortcut (`Alt+P`), missing dashboard/inbox shortcuts, request queue + label export (`b`, `Alt+Q`), archive candidates approval (`Alt+A`, Space-select, approve selected/all), rendering at 80×24 and 120×34 with no line wider than the terminal |
+| `LocarisTuiSmokeTest` | 25 | Login frame, sign-in/navigation, patient rollback on bad folder, delete confirmation, employee creation, policy form shortcut (`Alt+P`), missing dashboard/inbox shortcuts, request queue + label export (`b`, `Alt+Q`), archive candidates approval (`Alt+A`, Space-select, approve selected/all), rendering at 80×24 and 120×34 with no line wider than the terminal |
 | `SingleInstanceLockTest` | 2 | Single-instance lock per data directory (second acquire fails clearly; reacquire after release works) |
 | `ShutdownRaceGuardTest` | 5 | tui4j command-executor shutdown race guard: only the late-resize `RejectedExecutionException` from `CommandExecutor` on exit is suppressed |
 | `ConfigDataModeTest` | 4 | `LOCARIS_DATA_MODE` parsing: production default, demo accepted case-insensitively, unknown values rejected |
-| **Total** | **100** | |
+| **Total** | **102** | |
 
 ## Manual acceptance script mapping
 

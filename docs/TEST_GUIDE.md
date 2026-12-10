@@ -48,14 +48,14 @@ Shared infrastructure:
   no real terminal needed. Style assertions compare ANSI opening codes
   (`TuiStyles.openingCode(...)`) when colours are emitted.
 
-100 tests total across 15 suites:
+102 tests total across 15 suites:
 
 | Suite | Tests | Area |
 |---|---:|---|
 | `IdentityRoleAcceptanceTest` | 12 | Accounts, hospital IDs, doctor verification |
 | `PolicyServiceAcceptanceTest` | 6 | `config/policies.json` |
 | `MissingLifecycleAcceptanceTest` | 7 | Overdue → awaiting → missing, claims, reminders |
-| `QueueReservationAcceptanceTest` | 9 | Request queue + reservation holds |
+| `QueueReservationAcceptanceTest` | 10 | Request queue + reservation holds |
 | `BarcodeAcceptanceTest` | 7 | Code 128 labels + scanner input |
 | `ArchivePolicyAcceptanceTest` | 5 | 6-month archive schedule + batch approval |
 | `ShelfCapacityAcceptanceTest` | 7 | Shelf classification, slots, dashboard |
@@ -63,7 +63,7 @@ Shared infrastructure:
 | `LegacyRecordCompatibilityTest` | 1 | Old JSON shapes still load |
 | `DemoDataSeederAcceptanceTest` | 1 | Demo dataset + every demo login |
 | `SingleModePersistenceTest` | 7 | Storage, hashing, backups |
-| `LocarisTuiSmokeTest` | 24 | TUI model: rendering, keys, forms, overlays |
+| `LocarisTuiSmokeTest` | 25 | TUI model: rendering, keys, forms, overlays |
 | `ShutdownRaceGuardTest` | 5 | tui4j shutdown-race suppression |
 | `SingleInstanceLockTest` | 2 | One running instance per data directory |
 | `ConfigDataModeTest` | 4 | `LOCARIS_DATA_MODE` (production vs demo) parsing |
@@ -115,6 +115,7 @@ Shared infrastructure:
 7. `borrowedMissingAndArchivedFoldersCannotBeFulfilled` — fulfillment blocked with reasons; missing/archived requests show `UNAVAILABLE`.
 8. `onlyReceptionOrAdminMayRequestForAnotherEmployee` — on-behalf requests restricted; requester resolvable by username as well as ID.
 9. `queuePersistsAcrossServiceInstances` — requests survive reopening storage; creation is audited.
+10. `reservedCheckoutAcceptsRequesterUsername` — the hold holder can check out typing their username (not only display name/employee ID), and the request is fulfilled.
 
 ### Barcodes — `BarcodeAcceptanceTest` (7)
 
@@ -194,6 +195,7 @@ These drive the real `LocarisTui` model with window-size and key events:
 20. `focusedInputCursorBlinks` — the focused input's library block cursor blinks: driving the blink loop (initial blink message → execute returned command → feed tick back, unwrapping batches like the Program runtime) toggles the reverse-video cursor off and on, the loop sustains itself via commands returned through `LocarisTui.update()` forwarding, and moving focus (Tab) restarts the loop for the newly focused field. No literal pipe is drawn.
 21. `requestQueueScreenRefreshesHoldsOnEntry` — with a 24h hold expired in storage (mutable clock advanced, no refresh yet), opening the queue via menu digit 5 refreshes first: the expired hold disappears instead of showing stale RESERVED.
 22. `logoutClearsFindSearch` — typing a Find query, logging out with `q`, and signing back in shows the empty search placeholder again, not the previous user's query.
+23. `altShortcutGuardsFormsAndPrompts` — an Alt shortcut with a dirty form prompts `Discard form changes?` (`n` keeps edits, `y` discards and opens the target); during a delete confirmation an Alt shortcut cancels the prompt and opens the target instead of being swallowed.
 23. `nonAdminCannotOpenEmployeeForm` — as a Clerk, the Employees screen warns and Enter does not open the edit/verify form (role gate at form-open time).
 24. `patientEditFailureLeavesPatientRecordUnchanged` — editing a patient name together with a duplicate folder number fails on the folder change first, leaving the stored patient record untouched.
 21. `SingleInstanceLockTest` (suite sort order aside) — a second acquire of the per-data-directory lock fails with an "already running" message, and the lock can be reacquired after release. The companion no-terminal guard in `LocarisApplication.run()` (refuses to start the TUI when `System.console()` is null) is verified live rather than unit-tested, since test JVMs have no console.

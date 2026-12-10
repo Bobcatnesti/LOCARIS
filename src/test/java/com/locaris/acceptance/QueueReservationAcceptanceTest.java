@@ -277,6 +277,26 @@ class QueueReservationAcceptanceTest {
     }
 
     @Test
+    void reservedCheckoutAcceptsRequesterUsername() throws Exception {
+        World world = world();
+        folder(world, "F-1");
+        world.circulation().checkout("F-1", world.doctor().displayName(), "Ward A", "", DUE,
+                world.admin().username());
+        // Reception requests a reserve-on-return hold FOR the doctor.
+        FolderRequest request = request(world, world.reception(), "F-1", world.doctor().id(),
+                "Emergency", true);
+        world.circulation().returnFolder("F-1", world.doctor().displayName(), world.admin().username());
+        assertEquals(RequestStatus.RESERVED, world.requests().findById(request.id()).orElseThrow().status());
+
+        // The holder checks out typing their username instead of display name.
+        world.circulation().checkout("F-1", world.doctor().username(), "Ward A", "", DUE,
+                world.admin().username());
+
+        assertEquals(FolderStatus.BORROWED, world.archive().findByNumber("F-1").orElseThrow().status());
+        assertEquals(RequestStatus.FULFILLED, world.requests().findById(request.id()).orElseThrow().status());
+    }
+
+    @Test
     void queuePersistsAcrossServiceInstances() throws Exception {
         World world = world();
         folder(world, "F-1");

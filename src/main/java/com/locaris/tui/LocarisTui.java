@@ -73,7 +73,7 @@ public final class LocarisTui implements Model {
     private enum AuthView { LOGIN, REGISTER, RECOVER }
     private enum FormKind { NONE, PATIENT, SHELF, CHECKOUT, RETURN, TRANSFER, EMPLOYEE, POLICY, REQUEST, RELEASE }
     private enum Overlay { NONE, MISSING, INBOX, REQUESTS, CANDIDATES }
-    private enum PendingAction { NONE, DELETE_PATIENT, DELETE_SHELF, DELETE_FOLDER }
+    private enum PendingAction { NONE, DELETE_PATIENT, DELETE_SHELF, DELETE_FOLDER, DISCARD_FORM }
 
     private final Config config;
     private final RecordStore storage;
@@ -107,6 +107,8 @@ public final class LocarisTui implements Model {
     private int fieldFocus;
     private FormKind formKind = FormKind.NONE;
     private PendingAction pendingAction = PendingAction.NONE;
+    private String pendingShortcut;
+    private List<String> fieldInitialValues = new ArrayList<>();
     private String editingId = "";
     private int tableCursor;
     private Table table;
@@ -282,50 +284,47 @@ public final class LocarisTui implements Model {
             if ("y".equalsIgnoreCase(key) || "enter".equals(key)) {
                 PendingAction action = pendingAction;
                 pendingAction = PendingAction.NONE;
-                try {
-                    if (action == PendingAction.DELETE_PATIENT) deleteSelectedPatient();
-                    else if (action == PendingAction.DELETE_SHELF) deleteSelectedShelf();
-                    else deleteSelectedFolder();
-                } catch (Exception e) {
-                    showError(e.getMessage());
-                    Logs.error("Confirmed deletion failed", e);
+                if (action == PendingAction.DISCARD_FORM) {
+                    String shortcut = pendingShortcut;
+                    pendingShortcut = null;
+                    handleAltShortcut(shortcut);
+                } else {
+                    try {
+                        if (action == PendingAction.DELETE_PATIENT) deleteSelectedPatient();
+                        else if (action == PendingAction.DELETE_SHELF) deleteSelectedShelf();
+                        else deleteSelectedFolder();
+                    } catch (Exception e) {
+                        showError(e.getMessage());
+                        Logs.error("Confirmed deletion failed", e);
+                    }
                 }
-            } else if ("n".equalsIgnoreCase(key) || "esc".equals(key)) {
-                pendingAction = PendingAction.NONE;
-                showSuccess("Deletion canceled.");
+                return UpdateResult.from(this);
             }
-            return UpdateResult.from(this);
+            if ("n".equalsIgnoreCase(key) || "esc".equals(key)) {
+                boolean discard = pendingAction == PendingAction.DISCARD_FORM;
+                pendingAction = PendingAction.NONE;
+                pendingShortcut = null;
+                showSuccess(discard ? "Form kept." : "Deletion canceled.");
+                return UpdateResult.from(this);
+            }
+            if (!isAltShortcut(key)) {
+                return UpdateResult.from(this);
+            }
+            // An Alt shortcut cancels the prompt and falls through to be handled.
+            boolean discard = pendingAction == PendingAction.DISCARD_FORM;
+            pendingAction = PendingAction.NONE;
+            pendingShortcut = null;
+            showSuccess(discard ? "Form kept." : "Deletion canceled.");
         }
-        if ("alt+n".equals(key)) {
-            screen = 8;
-            contentZone = true;
-            try { startPatientForm(null); } catch (IOException e) { showError(e.getMessage()); }
-            return UpdateResult.from(this);
-        }
-        if ("alt+s".equals(key)) {
-            screen = 5;
-            contentZone = true;
-            startShelfForm(null);
-            return UpdateResult.from(this);
-        }
-        if ("alt+p".equals(key)) {
-            openPolicyForm();
-            return UpdateResult.from(this);
-        }
-        if ("alt+m".equals(key)) {
-            openMissingDashboard();
-            return UpdateResult.from(this);
-        }
-        if ("alt+i".equals(key)) {
-            openInbox();
-            return UpdateResult.from(this);
-        }
-        if ("alt+q".equals(key)) {
-            openRequests();
-            return UpdateResult.from(this);
-        }
-        if ("alt+a".equals(key)) {
-            openCandidates();
+        if (isAltShortcut(key)) {
+            if (formKind != FormKind.NONE && isFormDirty()) {
+                pendingAction = PendingAction.DISCARD_FORM;
+                pendingShortcut = key;
+                notice = "Discard form changes? Press y to discard and continue, n to stay.";
+                noticeStyle = TuiStyles.WARN_STYLE;
+                return UpdateResult.from(this);
+            }
+            handleAltShortcut(key);
             return UpdateResult.from(this);
         }
         if (overlay != Overlay.NONE && formKind == FormKind.NONE) {
@@ -401,6 +400,44 @@ public final class LocarisTui implements Model {
         }
         handleScreenKey(key);
         return UpdateResult.from(this);
+    }
+
+    private static boolean isAltShortcut(String key) {
+        return List.of("alt+n", "alt+s", "alt+p", "alt+m", "alt+i", "alt+q", "alt+a").contains(key);
+    }
+
+    private boolean isFormDirty() {
+        if (fields.size() != fieldInitialValues.size()) {
+            return false;
+        }
+        for (int i = 0; i < fields.size(); i++) {
+            if (!fields.get(i).value().equals(fieldInitialValues.get(i))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void handleAltShortcut(String key) {
+        if ("alt+n".equals(key)) {
+            screen = 8;
+            contentZone = true;
+            try { startPatientForm(null); } catch (IOException e) { showError(e.getMessage()); }
+        } else if ("alt+s".equals(key)) {
+            screen = 5;
+            contentZone = true;
+            startShelfForm(null);
+        } else if ("alt+p".equals(key)) {
+            openPolicyForm();
+        } else if ("alt+m".equals(key)) {
+            openMissingDashboard();
+        } else if ("alt+i".equals(key)) {
+            openInbox();
+        } else if ("alt+q".equals(key)) {
+            openRequests();
+        } else if ("alt+a".equals(key)) {
+            openCandidates();
+        }
     }
 
     private UpdateResult<? extends Model> updateForm(KeyPressMessage message, String key) {
@@ -735,6 +772,7 @@ public final class LocarisTui implements Model {
         user = null;
         overlay = Overlay.NONE;
         pendingAction = PendingAction.NONE;
+        pendingShortcut = null;
         clearForm();
         setupAuth(AuthView.LOGIN);
         screen = 0;
@@ -1176,6 +1214,7 @@ public final class LocarisTui implements Model {
             fields.add(input);
         }
         fieldFocus = 0;
+        fieldInitialValues = new ArrayList<>(values);
         focusField(0);
     }
 
@@ -1184,6 +1223,8 @@ public final class LocarisTui implements Model {
         editingId = "";
         fields.clear();
         fieldLabels.clear();
+        fieldInitialValues.clear();
+        pendingShortcut = null;
         tableCursor = 0;
         queryFocused = screen == 0;
         tableFocused = contentZone && screen != 0;
@@ -1630,13 +1671,18 @@ public final class LocarisTui implements Model {
             };
         }
         if (pendingAction != PendingAction.NONE) {
-            String subject = switch (pendingAction) {
-                case DELETE_PATIENT -> "patient";
-                case DELETE_SHELF -> "shelf";
-                case DELETE_FOLDER -> "folder";
-                default -> "record";
-            };
-            String prompt = "Delete this " + subject + "? This cannot be undone.  y confirm  n cancel";
+            String prompt;
+            if (pendingAction == PendingAction.DISCARD_FORM) {
+                prompt = "Discard form changes? Press y to discard and continue, n to stay.";
+            } else {
+                String subject = switch (pendingAction) {
+                    case DELETE_PATIENT -> "patient";
+                    case DELETE_SHELF -> "shelf";
+                    case DELETE_FOLDER -> "folder";
+                    default -> "record";
+                };
+                prompt = "Delete this " + subject + "? This cannot be undone.  y confirm  n cancel";
+            }
             body += "\n\n" + TuiStyles.WARN_STYLE.copy().bold(true).render(prompt);
         }
         return body;

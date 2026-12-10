@@ -479,10 +479,21 @@ public final class RequestService implements CirculationService.RequestHook {
                 .toList();
     }
 
-    private static boolean matchesBorrower(FolderRequest request, String borrower) {
+    private boolean matchesBorrower(FolderRequest request, String borrower) throws IOException {
         String value = borrower == null ? "" : borrower.trim();
-        return !value.isEmpty() && (value.equalsIgnoreCase(request.requesterName())
-                || value.equalsIgnoreCase(request.requesterEmployeeId()));
+        if (value.isEmpty()) {
+            return false;
+        }
+        if (value.equalsIgnoreCase(request.requesterName())
+                || value.equalsIgnoreCase(request.requesterEmployeeId())) {
+            return true;
+        }
+        // Borrower may also be typed as the requester's username (the form
+        // itself asks for "Requester username"), not only display name/ID.
+        return employeeById(request.requesterEmployeeId())
+                .map(Employee::username)
+                .filter(username -> username.equalsIgnoreCase(value))
+                .isPresent();
     }
 
     private FolderRecord folder(String folderNumber) throws IOException {
