@@ -923,9 +923,18 @@ class LocarisTuiSmokeTest {
         type(tui, "admin123");
         tui.update(new KeyPressMessage(new Key(KeyType.keyCR)));
 
-        // Opening the queue via menu digit 5 must refresh first: the expired
-        // hold is gone instead of being displayed as RESERVED.
-        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'5'})));
+        // Hovering menu item 5 (Right x4, still in the menu zone) must NOT
+        // refresh: mere navigation should not expire holds or send notices.
+        for (int i = 0; i < 4; i++) {
+            tui.update(new KeyPressMessage(new Key(KeyType.KeyRight)));
+        }
+        assertEquals(com.locaris.models.RequestStatus.RESERVED,
+                requests.findById(request.id()).orElseThrow().status(),
+                "Hovering the queue menu item must not refresh the queue.");
+
+        // Entering the screen (Down) refreshes: the expired hold is gone
+        // instead of being displayed as RESERVED.
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyDown)));
         String queueView = tui.view();
         assertTrue(queueView.contains("REQUEST QUEUE"), queueView);
         assertTrue(queueView.contains("No active requests"), queueView);

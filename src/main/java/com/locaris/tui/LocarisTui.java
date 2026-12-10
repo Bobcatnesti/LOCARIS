@@ -365,6 +365,9 @@ public final class LocarisTui implements Model {
             return UpdateResult.from(this);
         }
         if ("down".equals(key) && !contentZone) {
+            if (screen == 4) {
+                refreshQueueQuietly();
+            }
             contentZone = true;
             focusContentInput();
             return UpdateResult.from(this);
@@ -580,13 +583,17 @@ public final class LocarisTui implements Model {
         tableCursor = 0;
     }
 
-    private void openRequests() {
+    private void refreshQueueQuietly() {
         try {
             requests.refresh();
         } catch (Exception error) {
             showError(error.getMessage());
             Logs.error("Request queue refresh failed", error);
         }
+    }
+
+    private void openRequests() {
+        refreshQueueQuietly();
         clearForm();
         overlay = Overlay.REQUESTS;
         contentZone = true;
@@ -1353,15 +1360,13 @@ public final class LocarisTui implements Model {
     private void setScreen(int next, boolean enterContent) {
         overlay = Overlay.NONE;
         screen = Math.max(0, Math.min(MENU.size() - 1, next));
-        if (screen == 4) {
-            // Menu-item queue entry refreshes like the Alt+Q overlay does,
-            // so expired holds/promotions are never shown stale.
-            try {
-                requests.refresh();
-            } catch (Exception error) {
-                showError(error.getMessage());
-                Logs.error("Request queue refresh failed", error);
-            }
+        if (screen == 4 && enterContent) {
+            // Entering the menu-item queue refreshes like the Alt+Q overlay
+            // does, so expired holds/promotions are never shown stale.
+            // Merely hovering the menu item (enterContent=false) must not
+            // refresh: that would expire holds and send notifications from
+            // mere menu navigation.
+            refreshQueueQuietly();
         }
         contentZone = enterContent;
         tableCursor = 0;
