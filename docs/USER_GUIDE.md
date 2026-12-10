@@ -48,7 +48,8 @@ The screen has a highlighted **MENU** and a content panel.
 | Move through a table | Up / Down; Up on the first row returns to MENU |
 | Move between form fields | Up / Down; Enter also advances or submits |
 | Cancel a form | Esc |
-| Quit | q or Ctrl+C |
+| Log out to sign-in | q (after sign-in) |
+| Quit | Esc (at sign-in) or Ctrl+C |
 
 Left / Right inside a text box move the text cursor. Up / Down move between fields (including on the sign-in screen), and Tab can still cycle through form fields.
 
@@ -160,7 +161,7 @@ LOCARIS writes JSON records using temporary files and atomic replacement where t
 
 ## 8. Backup and recovery
 
-Quit normally with `q` or Ctrl+C. On normal shutdown LOCARIS copies record files, audit history, and configuration into `backups` using a shared timestamp prefix. A forced shutdown, power loss, or process crash may happen before a fresh backup is created.
+Log out with `q` (returns to sign-in), then quit normally with `Esc` at the sign-in screen or Ctrl+C. On normal shutdown LOCARIS copies record files, audit history, and configuration into `backups` using a shared timestamp prefix. A forced shutdown, power loss, or process crash may happen before a fresh backup is created.
 
 To restore a snapshot:
 

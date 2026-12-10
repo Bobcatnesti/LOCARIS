@@ -337,7 +337,7 @@ public final class LocarisTui implements Model {
             tableCursor = 0;
             return UpdateResult.from(this, command);
         }
-        if ("q".equals(key)) return UpdateResult.from(this, QuitMessage::new);
+        if ("q".equals(key)) { logout(); return UpdateResult.from(this); }
         Integer directScreen = menuIndex(key);
         if (directScreen != null) { setScreen(directScreen, true); return UpdateResult.from(this); }
         if ("esc".equals(key)) { contentZone = false; tableFocused = false; blurContentInputs(); return UpdateResult.from(this); }
@@ -416,13 +416,7 @@ public final class LocarisTui implements Model {
                 }
                 case 4 -> handleRequestKey(key);
                 case 7 -> {
-                    if ("l".equals(key)) {
-                        user = null;
-                        overlay = Overlay.NONE;
-                        setupAuth(AuthView.LOGIN);
-                        screen = 0;
-                        contentZone = false;
-                    }
+                    if ("l".equals(key)) logout();
                 }
                 case 8 -> {
                     if ("n".equals(key)) startPatientForm(null);
@@ -444,7 +438,7 @@ public final class LocarisTui implements Model {
     }
 
     private UpdateResult<? extends Model> updateOverlay(KeyPressMessage message, String key) {
-        if ("q".equals(key)) return UpdateResult.from(this, QuitMessage::new);
+        if ("q".equals(key)) { logout(); return UpdateResult.from(this); }
         if ("esc".equals(key)) {
             closeOverlay();
             return UpdateResult.from(this);
@@ -682,6 +676,20 @@ public final class LocarisTui implements Model {
         tableFocused = true;
         tableCursor = 0;
         if (table != null) table.setCursor(0);
+    }
+
+    /** Returns to the sign-in screen instead of exiting the program. */
+    private void logout() {
+        user = null;
+        overlay = Overlay.NONE;
+        pendingAction = PendingAction.NONE;
+        clearForm();
+        setupAuth(AuthView.LOGIN);
+        screen = 0;
+        contentZone = false;
+        queryFocused = false;
+        tableFocused = false;
+        queryInput.blur();
     }
 
     private void closeOverlay() {
@@ -1837,7 +1845,7 @@ public final class LocarisTui implements Model {
                 TuiStyles.keyHints("Alt+I inbox"),
                 TuiStyles.keyHints("Alt+Q queue"),
                 TuiStyles.keyHints("Alt+A archive"),
-                TuiStyles.keyHints("q quit")));
+                TuiStyles.keyHints("q logout")));
         Style style = TuiStyles.panel(false);
         String text = help;
         if (notice != null && !notice.isBlank()) {

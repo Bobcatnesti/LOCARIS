@@ -48,7 +48,7 @@ Shared infrastructure:
   no real terminal needed. Style assertions compare ANSI opening codes
   (`TuiStyles.openingCode(...)`) when colours are emitted.
 
-84 tests total across 14 suites:
+85 tests total across 14 suites:
 
 | Suite | Tests | Area |
 |---|---:|---|
@@ -63,7 +63,7 @@ Shared infrastructure:
 | `LegacyRecordCompatibilityTest` | 1 | Old JSON shapes still load |
 | `DemoDataSeederAcceptanceTest` | 1 | Demo dataset + every demo login |
 | `SingleModePersistenceTest` | 5 | Storage, hashing, backups |
-| `LocarisTuiSmokeTest` | 18 | TUI model: rendering, keys, forms, overlays |
+| `LocarisTuiSmokeTest` | 19 | TUI model: rendering, keys, forms, overlays |
 | `ShutdownRaceGuardTest` | 5 | tui4j shutdown-race suppression |
 | `ConfigDataModeTest` | 4 | `LOCARIS_DATA_MODE` (production vs demo) parsing |
 
@@ -181,6 +181,7 @@ These drive the real `LocarisTui` model with window-size and key events:
 16. `tableGrowsIntoLeftoverSpaceOnTallTerminal` — with 30 folders at 120×40 the table grows into the leftover rows (more folder rows visible) instead of leaving blank space inside the panel; total height stays exact.
 17. `footerHintsColorShortcutKeysAccent` — every shortcut in the footer (↑↓, ←→, 1-9/0, Alt+N…Alt+A, q) renders in the accent key color with descriptions in dim help color. (The footer text is single-spaced, so groups are colorized explicitly; verified with forced ANSI colour.)
 18. `requestQueueOpensFromMenuDigit5` — menu item 5 opens the Request Queue screen (replacing the former Overdue screen) and `n` opens the new-request form there; the `Alt+Q` overlay path is covered by test 10.
+19. `qLogsOutToLoginInsteadOfQuitting` — after sign-in, `q` returns to the sign-in screen (from the menu and from an overlay); signing back in works. Exiting the program is `Esc` at sign-in or Ctrl+C.
 
 ### Shutdown race guard — `ShutdownRaceGuardTest` (5)
 

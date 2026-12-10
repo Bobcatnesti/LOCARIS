@@ -173,7 +173,7 @@ The TUI follows the dark terminal reference in `latestUIReference.html`: teal fo
 
 | Context | Controls |
 |---|---|
-| Navigation | `↑` returns to MENU, `↓` opens the selected view, `←`/`→` changes menu item, `1`–`9` and `0` jump directly, `q` quits |
+| Navigation | `↑` returns to MENU, `↓` opens the selected view, `←`/`→` changes menu item, `1`–`9` and `0` jump directly, `q` logs out to sign-in (`Esc` at sign-in exits) |
 | Tables | `↑`/`↓` move through rows; `↑` from the first row returns to MENU |
 | Search | Type a query, `Enter` to move to the table |
 | Patients | MENU item 9; `n` add, `Enter` edit, `d` delete; `Alt+N` opens the new-patient form |
@@ -221,7 +221,7 @@ Centralized and decentralized modes remain intentionally unimplemented. Their ex
 
 ### Verification
 
-The test suite (84 tests) covers JSON persistence after reopening storage, identity/roles and doctor verification, policy configuration, the missing-folder lifecycle and reminders, the request queue and reservations, Code 128 barcode labels, the six-month archive schedule, shelf capacity boundaries and dashboard counts, authorization, legacy migration, and TUI model interaction. `mvn clean verify` passes on Java 21 (see [docs/TEST_REPORT.md](docs/TEST_REPORT.md)).
+The test suite (85 tests) covers JSON persistence after reopening storage, identity/roles and doctor verification, policy configuration, the missing-folder lifecycle and reminders, the request queue and reservations, Code 128 barcode labels, the six-month archive schedule, shelf capacity boundaries and dashboard counts, authorization, legacy migration, and TUI model interaction. `mvn clean verify` passes on Java 21 (see [docs/TEST_REPORT.md](docs/TEST_REPORT.md)).
 
 ## Documentation
 

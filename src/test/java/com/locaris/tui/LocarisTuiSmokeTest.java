@@ -445,6 +445,52 @@ class LocarisTuiSmokeTest {
     }
 
     @Test
+    void qLogsOutToLoginInsteadOfQuitting() throws Exception {
+        Storage storage = new Storage(dataDir);
+        storage.initialize();
+        AuthenticationService auth = new AuthenticationService(storage);
+        PatientService patients = new PatientService(storage);
+        ShelfService shelves = new ShelfService(storage);
+        ArchiveService archive = new ArchiveService(storage, patients, shelves);
+        CirculationService circulation = new CirculationService(storage, archive);
+        DashboardService dashboard = new DashboardService(storage, shelves);
+        EmployeeService employees = new EmployeeService(storage);
+        employees.ensureBootstrapAdmin("admin", "Records Administrator", "admin123", "LOCARIS1");
+        PolicyService policies = new PolicyService(storage);
+        NotificationService notifications = new NotificationService(storage);
+        MissingService missing = new MissingService(storage, archive, notifications, policies,
+                java.time.Clock.systemDefaultZone());
+        RequestService requests = new RequestService(storage, archive, policies, notifications,
+                java.time.Clock.systemDefaultZone());
+        circulation.setRequestHook(requests);
+        BarcodeService barcodes = new BarcodeService(dataDir, archive);
+        LocarisTui tui = new LocarisTui(new Config(), storage, auth, patients, shelves, archive,
+                circulation, dashboard, employees, policies, notifications, missing, requests, barcodes);
+
+        tui.update(new WindowSizeMessage(120, 34));
+        type(tui, "admin");
+        tui.update(new KeyPressMessage(new Key(KeyType.keyHT)));
+        type(tui, "admin123");
+        tui.update(new KeyPressMessage(new Key(KeyType.keyCR)));
+        assertTrue(tui.view().contains("FIND FOLDER"), tui.view());
+
+        // q returns to the sign-in screen instead of exiting the program.
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'q'})));
+        assertTrue(tui.view().contains("SIGN IN"), tui.view());
+
+        // Signing back in works, and q logs out from an overlay too.
+        type(tui, "admin");
+        tui.update(new KeyPressMessage(new Key(KeyType.keyHT)));
+        type(tui, "admin123");
+        tui.update(new KeyPressMessage(new Key(KeyType.keyCR)));
+        assertTrue(tui.view().contains("FIND FOLDER"), tui.view());
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'i'}, true)));
+        assertTrue(tui.view().contains("NOTIFICATION INBOX"), tui.view());
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'q'})));
+        assertTrue(tui.view().contains("SIGN IN"), tui.view());
+    }
+
+    @Test
     void requestQueueOpensFromMenuDigit5() throws Exception {
         Storage storage = new Storage(dataDir);
         storage.initialize();
