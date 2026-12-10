@@ -142,11 +142,35 @@ The normal Maven workflow is the recommended way to compile and test the project
 | `LOCARIS_NODE_PORT` | `6403` | Reserved for future network modes |
 | `LOCARIS_DEBUG` | `false` | Enables startup diagnostics |
 
-On a new data directory the bootstrap account is `admin` / `admin123`, with recovery code `LOCARIS1`. Create a personal account immediately through `Ctrl+R` after signing in.
+On a new data directory the bootstrap account is `admin` / `admin123`, with recovery code `LOCARIS1`. Create staff accounts through the `0 Employees` menu (administrator only) after signing in.
 
 Two data modes are available. In the default **production** mode the program starts with an empty database — only the bootstrap `admin` account exists, and real patients, folders, and shelves are added manually through the TUI, as in real life. In **demo** mode (`LOCARIS_DATA_MODE=demo`) startup automatically generates the full fictional dataset below, so the app is explorable immediately. Seeding is idempotent: rerunning it only fills missing records and never overwrites existing data.
 
-To add clearly fictional records for trying the TUI on demand instead, run this once from the project directory:
+#### Production mode — empty database, add records manually (default)
+
+```powershell
+$env:LOCARIS_DATA_MODE = "production"   # default; may be omitted
+$env:LOCARIS_DATA_DIR = ".\data"        # use a fresh/empty folder for a clean start
+mvn -o package
+java -jar target\locaris-1.0-SNAPSHOT.jar
+```
+
+1. Sign in with the bootstrap `admin` / `admin123` (recovery code `LOCARIS1`).
+2. Create shelves first (**6 Shelf capacity**, `n`) — folders must reference an existing shelf.
+3. Add patients and their folders (**9 Patients**, or `Alt+N` from anywhere); an optional exact slot can be entered in the Slot field.
+4. Create staff accounts (**0 Employees**, `n`) — administrators create and verify them; doctors require a hospital ID and schedule. Do not run the day-to-day records room on the shared bootstrap admin.
+
+#### Demo mode — fictional dataset, generated for you
+
+```powershell
+$env:LOCARIS_DATA_MODE = "demo"
+$env:LOCARIS_DATA_DIR = ".\data-demo"   # a separate folder keeps demo data out of production data
+java -jar target\locaris-1.0-SNAPSHOT.jar
+```
+
+On startup the deterministic demo dataset described below is generated automatically (later startups only fill in anything missing). From VS Code, set `LOCARIS_DATA_MODE=demo` in `.env` instead — the committed `launch.json` already loads `.env` via `envFile`. Switching modes never deletes data: production → demo adds demo records into the same directory, and demo → production simply stops seeding (existing demo records remain, so use a fresh `LOCARIS_DATA_DIR` for a clean production database).
+
+Alternatively, generate the same demo dataset on demand without leaving production mode — run this once from the project directory:
 
 ```text
 mvn compile exec:java -Dexec.mainClass=com.locaris.core.DemoDataSeeder
