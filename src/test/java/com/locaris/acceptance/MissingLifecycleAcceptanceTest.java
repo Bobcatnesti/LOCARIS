@@ -72,14 +72,26 @@ class MissingLifecycleAcceptanceTest {
         World world = world();
         borrowed(world);
 
-        world.base().clock.advance(Duration.ofDays(3));
+        world.base().clock.advance(Duration.ofDays(2));
+        world.missing().applyLifecycle();
+        assertEquals(FolderStatus.BORROWED, world.archive().findByNumber("F-1").orElseThrow().status());
+        assertEquals(0, world.missing().awaitingCount(), "Two days overdue must not yet await confirmation.");
+        assertEquals(0, world.missing().missingCount());
+
+        world.base().clock.advance(Duration.ofDays(1));
         world.missing().applyLifecycle();
         FolderRecord atThree = world.archive().findByNumber("F-1").orElseThrow();
         assertEquals(FolderStatus.BORROWED, atThree.status());
         assertEquals(1, world.missing().awaitingCount());
         assertEquals(0, world.missing().missingCount());
 
-        world.base().clock.advance(Duration.ofDays(4));
+        world.base().clock.advance(Duration.ofDays(3));
+        world.missing().applyLifecycle();
+        assertEquals(FolderStatus.BORROWED, world.archive().findByNumber("F-1").orElseThrow().status(),
+                "Six days overdue must not yet be missing.");
+        assertEquals(0, world.missing().missingCount());
+
+        world.base().clock.advance(Duration.ofDays(1));
         world.missing().applyLifecycle();
         FolderRecord atSeven = world.archive().findByNumber("F-1").orElseThrow();
         assertEquals(FolderStatus.MISSING, atSeven.status());

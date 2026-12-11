@@ -2,6 +2,8 @@ package com.locaris.modules;
 
 import java.io.BufferedWriter;
 import java.io.IOException;
+import java.io.PrintWriter;
+import java.io.StringWriter;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -12,9 +14,21 @@ public class Logs {
     private static BufferedWriter writer;
     private static final DateTimeFormatter FORMATTER = DateTimeFormatter.ISO_LOCAL_DATE_TIME;
 
-    public static void initialize(Path logPath) throws IOException {
-        Files.createDirectories(logPath.getParent());
-
+    public static synchronized void initialize(Path logPath) throws IOException {
+        Path parent = logPath.getParent();
+        if (parent != null) {
+            Files.createDirectories(parent);
+        }
+        if (writer != null) {
+            // Re-initialization (e.g. Main switches from the early log path
+            // to the configured one) must not leak the previous handle.
+            try {
+                writer.close();
+            } catch (IOException ignored) {
+                // The old handle is being replaced either way.
+            }
+            writer = null;
+        }
         writer = Files.newBufferedWriter(
             logPath,
             StandardOpenOption.CREATE,
@@ -40,14 +54,26 @@ public class Logs {
     }
 
     public static void error(String message, Throwable error) {
-        log("ERROR: " + message + (error == null ? "" : " - " + error.getMessage()));
+        if (error == null) {
+            log("ERROR: " + message);
+            return;
+        }
+        String detail = error.getMessage() == null || error.getMessage().isBlank()
+                ? error.getClass().getName()
+                : error.getMessage();
+        StringWriter stack = new StringWriter();
+        error.printStackTrace(new PrintWriter(stack));
+        log("ERROR: " + message + " - " + detail + System.lineSeparator() + stack);
     }
 
-    public static void close() throws IOException {
+    public static synchronized void close() throws IOException {
         if (writer != null) {
-            writer.flush();
-            writer.close();
-            writer = null;
+            try {
+                writer.flush();
+                writer.close();
+            } finally {
+                writer = null;
+            }
         }
     }
 }

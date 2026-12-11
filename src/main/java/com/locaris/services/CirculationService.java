@@ -1,6 +1,8 @@
 package com.locaris.services;
 
+import com.locaris.identity.Roles;
 import com.locaris.identity.UuidGenerator;
+import com.locaris.models.Employee;
 import com.locaris.models.FolderRecord;
 import com.locaris.models.FolderStatus;
 import com.locaris.models.Transaction;
@@ -54,14 +56,26 @@ public final class CirculationService {
 
     public FolderRecord checkout(String folderNumber, String borrower, String department, String runner,
                                  LocalDate dueDate, String actor) throws java.io.IOException {
+        synchronized (storage) {
+            return checkoutLocked(folderNumber, borrower, department, runner, dueDate, actor);
+        }
+    }
+
+    private FolderRecord checkoutLocked(String folderNumber, String borrower, String department, String runner,
+                                 LocalDate dueDate, String actor) throws java.io.IOException {
         authorization.requireCheckout(actor);
         FolderRecord folder = folder(folderNumber);
         if (folder.status() != FolderStatus.ON_SHELF) {
             throw new IllegalArgumentException(folder.folderNumber() + " is " + folder.status().name().toLowerCase()
                     + ". Return it first.");
         }
+        if (folder.archived()) {
+            throw new IllegalArgumentException(folder.folderNumber()
+                    + " is archived. Restore it to its shelf before checking it out.");
+        }
         String who = Validation.required(borrower, "Borrower");
         String dept = Validation.required(department, "Ward / department");
+        requireBorrowerEligible(who);
         if (requestHook != null) requestHook.beforeCheckout(folder, who, actor);
         LocalDate due = dueDate == null
                 ? LocalDate.now(clock).plusDays(policies == null ? 3 : policies.loadOrDefaults().loanDays())
@@ -76,6 +90,12 @@ public final class CirculationService {
     }
 
     public FolderRecord returnFolder(String folderNumber, String returnedBy, String actor) throws java.io.IOException {
+        synchronized (storage) {
+            return returnLocked(folderNumber, returnedBy, actor);
+        }
+    }
+
+    private FolderRecord returnLocked(String folderNumber, String returnedBy, String actor) throws java.io.IOException {
         authorization.requireCheckout(actor);
         FolderRecord folder = folder(folderNumber);
         if (folder.status() != FolderStatus.BORROWED) {
@@ -93,6 +113,13 @@ public final class CirculationService {
 
     public FolderRecord transfer(String folderNumber, String fromDepartment, String toDepartment,
                                  String runner, String actor) throws java.io.IOException {
+        synchronized (storage) {
+            return transferLocked(folderNumber, fromDepartment, toDepartment, runner, actor);
+        }
+    }
+
+    private FolderRecord transferLocked(String folderNumber, String fromDepartment, String toDepartment,
+                                 String runner, String actor) throws java.io.IOException {
         authorization.requireCheckout(actor);
         FolderRecord folder = folder(folderNumber);
         if (folder.status() != FolderStatus.BORROWED) {
@@ -105,14 +132,30 @@ public final class CirculationService {
                 folder.borrower(), destination, nextRunner.isBlank() ? folder.runner() : nextRunner,
                 folder.dueDate(), LocalDate.now(clock));
         archive.save(updated);
+        // The audit origin is always the folder's actual department; the
+        // caller-supplied fromDepartment is accepted for API compatibility
+        // but never trusted over the stored record.
         record("TRANSFER", updated, actor, folder.borrower(), destination, updated.runner(),
-                from.isBlank() ? folder.department() : from, destination, "Ward transfer");
+                folder.department(), destination, "Ward transfer");
         return updated;
     }
 
     public FolderRecord markMissing(String folderNumber, String actor) throws java.io.IOException {
+        synchronized (storage) {
+            return markMissingLocked(folderNumber, actor);
+        }
+    }
+
+    private FolderRecord markMissingLocked(String folderNumber, String actor) throws java.io.IOException {
         authorization.requireMissingHandler(actor);
         FolderRecord folder = folder(folderNumber);
+        if (folder.status() == FolderStatus.MISSING) {
+            throw new IllegalArgumentException("Folder " + folder.folderNumber() + " is already marked missing.");
+        }
+        if (folder.archived()) {
+            throw new IllegalArgumentException(folder.folderNumber()
+                    + " is archived. Restore it to its shelf before marking it missing.");
+        }
         // Borrowed folders may also be marked missing (e.g. reported lost by
         // the borrower); holder/runner/due date are preserved so the missing
         // dashboard still shows who had the folder, matching MissingService.
@@ -125,28 +168,10 @@ public final class CirculationService {
         return updated;
     }
 
-    public Transaction reminder(FolderRecord folder, String actor) throws java.io.IOException {
-        authorization.requireMissingHandler(actor);
-        return record("REMINDER", folder, actor, folder.borrower(), folder.department(), folder.runner(),
-                location(folder), location(folder), "Overdue reminder sent");
-    }
-
-    public Transaction archiveEvent(FolderRecord folder, String actor) throws java.io.IOException {
-        authorization.requireArchiveManager(actor);
-        return record("ARCHIVE", folder, actor, "", "", "", location(folder),
-                "archive " + folder.archiveBox() + " *", "Moved to long-term storage");
-    }
-
     public Transaction archiveEvent(FolderRecord before, FolderRecord after, String actor) throws java.io.IOException {
         authorization.requireArchiveManager(actor);
         return record("ARCHIVE", after, actor, "", "", "", location(before), location(after),
                 "Moved to long-term storage");
-    }
-
-    public Transaction restoreEvent(FolderRecord folder, String actor) throws java.io.IOException {
-        authorization.requireArchiveManager(actor);
-        return record("RESTORE", folder, actor, "", "", "", "archive " + folder.archiveBox() + " *",
-                location(folder), "Restored to shelf");
     }
 
     public Transaction restoreEvent(FolderRecord before, FolderRecord after, String actor) throws java.io.IOException {
@@ -155,12 +180,39 @@ public final class CirculationService {
                 "Restored to shelf");
     }
 
+    /**
+     * When the borrower text resolves to a known account (by employee ID,
+     * username, or display name), that account must be eligible to hold
+     * custody — active, known role, and verified when clinical. Unknown
+     * free-text names keep the legacy behavior.
+     */
+    private void requireBorrowerEligible(String borrower) throws java.io.IOException {
+        Employee resolved = storage.readList(Storage.EMPLOYEES, Employee.class).stream()
+                .filter(employee -> employee.id().equalsIgnoreCase(borrower)
+                        || employee.username().equalsIgnoreCase(borrower)
+                        || employee.displayName().equalsIgnoreCase(borrower))
+                .findFirst()
+                .orElse(null);
+        if (resolved != null && !Roles.canCheckout(resolved)) {
+            throw new SecurityException("Borrower account " + resolved.username()
+                    + " is not eligible to take custody of folders.");
+        }
+    }
+
     private FolderRecord folder(String folderNumber) throws java.io.IOException {
         return archive.findByNumber(Validation.required(folderNumber, "Folder number"))
                 .orElseThrow(() -> new IllegalArgumentException("No folder with number " + folderNumber + "."));
     }
 
     private Transaction record(String action, FolderRecord folder, String actor, String borrower,
+                               String department, String runner, String from, String to, String note)
+            throws java.io.IOException {
+        synchronized (storage) {
+            return recordLocked(action, folder, actor, borrower, department, runner, from, to, note);
+        }
+    }
+
+    private Transaction recordLocked(String action, FolderRecord folder, String actor, String borrower,
                                String department, String runner, String from, String to, String note)
             throws java.io.IOException {
         Transaction transaction = new Transaction(UuidGenerator.generateV7().toString(), action,

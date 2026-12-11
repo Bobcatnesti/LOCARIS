@@ -27,6 +27,7 @@ public record Employee(
         boolean active
 ) {
     public Employee {
+        id = id == null ? "" : id;
         username = username == null ? "" : username;
         displayName = displayName == null ? "" : displayName;
         role = role == null ? "" : role;
@@ -53,6 +54,12 @@ public record Employee(
     public Employee withPasswordHash(String nextPasswordHash) {
         return new Employee(id, username, displayName, role, hospitalId, department, schedule, verified,
                 verifiedBy, verifiedAt, nextPasswordHash, recoveryHash, createdAt, active);
+    }
+
+    /** Replaces both secrets, used when account recovery rotates the recovery code. */
+    public Employee withPasswordAndRecoveryHash(String nextPasswordHash, String nextRecoveryHash) {
+        return new Employee(id, username, displayName, role, hospitalId, department, schedule, verified,
+                verifiedBy, verifiedAt, nextPasswordHash, nextRecoveryHash, createdAt, active);
     }
 
     public boolean isActive() {

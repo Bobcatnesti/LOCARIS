@@ -76,6 +76,15 @@ public final class BarcodeService {
     }
 
     public record Barcode(String value, List<Integer> symbols, boolean[] modules) {
+        public Barcode {
+            modules = modules == null ? new boolean[0] : modules.clone();
+        }
+
+        /** Defensive copy so callers cannot mutate this barcode's modules. */
+        @Override
+        public boolean[] modules() {
+            return modules.clone();
+        }
     }
 
     /** Encodes a value with Code 128 code set B, including checksum and stop. */
@@ -133,7 +142,8 @@ public final class BarcodeService {
     /** Renders the label image in memory; no filesystem access is required. */
     public BufferedImage renderLabel(FolderRecord folder) {
         Barcode barcode = encode(folder.folderNumber());
-        int width = (barcode.modules().length + QUIET_ZONE_MODULES * 2) * MODULE_PIXELS;
+        boolean[] modules = barcode.modules();
+        int width = (modules.length + QUIET_ZONE_MODULES * 2) * MODULE_PIXELS;
         int textHeight = 90;
         BufferedImage image = new BufferedImage(width, BAR_HEIGHT + textHeight,
                 BufferedImage.TYPE_INT_RGB);
@@ -144,8 +154,8 @@ public final class BarcodeService {
             graphics.setColor(Color.WHITE);
             graphics.fillRect(0, 0, image.getWidth(), image.getHeight());
             graphics.setColor(Color.BLACK);
-            for (int i = 0; i < barcode.modules().length; i++) {
-                if (!barcode.modules()[i]) continue;
+            for (int i = 0; i < modules.length; i++) {
+                if (!modules[i]) continue;
                 graphics.fillRect((QUIET_ZONE_MODULES + i) * MODULE_PIXELS, 10,
                         MODULE_PIXELS, BAR_HEIGHT);
             }
@@ -161,21 +171,39 @@ public final class BarcodeService {
         return image;
     }
 
-    /** Writes a printable PNG label under {@code <data>/labels/}. */
+    /** Writes a printable PNG label under {@code <data>/labels/} via a temp file and atomic move. */
     public Path exportLabel(FolderRecord folder) throws IOException {
         Path directory = dataDirectory.resolve("labels");
         Files.createDirectories(directory);
         String safeName = folder.folderNumber().replaceAll("[^A-Za-z0-9._-]", "_");
         Path file = directory.resolve(safeName + ".png");
         BufferedImage image = renderLabel(folder);
-        if (!ImageIO.write(image, "png", file.toFile())) {
-            throw new IOException("No PNG writer is available.");
+        Path temporary = Files.createTempFile(directory, safeName, ".tmp.png");
+        try {
+            if (!ImageIO.write(image, "png", temporary.toFile())) {
+                throw new IOException("No PNG writer is available.");
+            }
+            try {
+                Files.move(temporary, file, java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            } catch (java.nio.file.AtomicMoveNotSupportedException e) {
+                Files.move(temporary, file, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            try {
+                Files.deleteIfExists(temporary);
+            } catch (IOException ignored) {
+                // Cleanup must never mask the real export failure.
+            }
         }
         return file;
     }
 
     /** Visible for tests: the raw element widths for a symbol. */
     public static int[] pattern(int symbol) {
+        if (symbol < 0 || symbol >= PATTERNS.length) {
+            throw new IllegalArgumentException("Code 128 symbol out of range: " + symbol);
+        }
         return PATTERNS[symbol].clone();
     }
 }

@@ -206,8 +206,9 @@ class LocarisTuiSmokeTest {
         type(tui, "F-00001");
         assertTrue(tui.view().contains("F-00001"));
         tui.update(new KeyPressMessage(new Key(KeyType.KeyUp)));
-        tui.update(new KeyPressMessage(new Key(KeyType.KeyLeft)));
-        tui.update(new KeyPressMessage(new Key(KeyType.KeyDown)));
+        assertTrue(tui.view().contains("CHECK OUT"),
+                "Up from the first field wraps to the last field instead of stranding the form in the menu zone.");
+        tui.update(new KeyPressMessage(new Key(KeyType.keyESC)));
         assertTrue(tui.view().contains("FIND FOLDER"));
 
         tui.update(new KeyPressMessage(new Key(KeyType.KeyUp)));
@@ -511,6 +512,8 @@ class LocarisTuiSmokeTest {
             assertTrue(!passwordLine.contains("\u001B[7;"),
                     "Password cursor should be hidden after its first blink tick: " + passwordLine);
         }
+        assertTrue(!usernameLine.get().isEmpty(),
+                "The username line must actually be rendered for the cursor checks.");
         assertTrue(!stripAnsi(usernameLine.get()).contains("|"),
                 "No literal pipe character should be drawn: " + usernameLine.get());
     }
@@ -619,7 +622,7 @@ class LocarisTuiSmokeTest {
         tui.update(new KeyPressMessage(new Key(KeyType.KeyDown)));
         tui.update(new KeyPressMessage(new Key(KeyType.keyCR)));
         String afterEnter = tui.view();
-        assertTrue(!afterEnter.contains("EDIT / VERIFY EMPLOYEE"),
+        assertTrue(!afterEnter.contains("Edit / verify employee"),
                 "Non-admin must not open the employee edit form: " + afterEnter);
     }
 
@@ -791,6 +794,18 @@ class LocarisTuiSmokeTest {
                 "Discarded checkout form must not stay rendered: " + after);
         assertTrue(after.contains("Demo Patient"),
                 "Patients list should render after the gated shortcut: " + after);
+
+        // The policy shortcut is gated the same way: confirming the discard
+        // must clear the checkout form, not keep it behind the gate error.
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'2'})));
+        type(tui, "F-1");
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'p'}, true)));
+        assertTrue(tui.view().contains("Discard form changes?"), tui.view());
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'y'})));
+        String policyGate = tui.view();
+        assertTrue(policyGate.contains("Administrator or Records Officer access is required"), policyGate);
+        assertTrue(!policyGate.contains("Folder no."),
+                "Discarded checkout form fields must not stay rendered behind the policy gate: " + policyGate);
     }
 
     @Test
@@ -1183,6 +1198,15 @@ class LocarisTuiSmokeTest {
         String missingView = tui.view();
         assertTrue(missingView.contains("Awaiting confirmation"), missingView);
         assertTrue(missingView.contains("Missing"), missingView);
+        assertTrue(missingView.contains("F-1"),
+                "The overdue folder itself must be listed, not only the tab headings: " + missingView);
+
+        // Digit tab switching works from the empty Missing tab back to Awaiting.
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'2'})));
+        assertTrue(tui.view().contains("No folders are marked missing."), tui.view());
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'1'})));
+        assertTrue(tui.view().contains("F-1"),
+                "Pressing 1 on the empty Missing tab must switch back to Awaiting: " + tui.view());
 
         tui.update(new KeyPressMessage(new Key(KeyType.keyESC)));
         tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'i'}, true)));
@@ -1252,8 +1276,8 @@ class LocarisTuiSmokeTest {
         DashboardService dashboard = new DashboardService(storage, shelves);
         var patient = patients.findByNumber("P-1").orElseThrow();
         FolderRecord folder = archive.create(patient.id(), "F-OLD", "A-01", admin.username());
-        archive.update(folder.withState(false, "", folder.status(), folder.borrower(), folder.department(),
-                folder.runner(), folder.dueDate(), LocalDate.now().minusMonths(7)), admin.username());
+        replaceFolder(storage, folder.withState(false, "", folder.status(), folder.borrower(), folder.department(),
+                folder.runner(), folder.dueDate(), LocalDate.now().minusMonths(7)));
         PolicyService policies = new PolicyService(storage);
         NotificationService notifications = new NotificationService(storage);
         MissingService missing = new MissingService(storage, archive, notifications, policies,
@@ -1305,10 +1329,10 @@ class LocarisTuiSmokeTest {
         var patient = patients.findByNumber("P-1").orElseThrow();
         FolderRecord first = archive.create(patient.id(), "F-OLD-1", "A-01", admin.username());
         FolderRecord second = archive.create(patient.id(), "F-OLD-2", "A-01", admin.username());
-        archive.update(first.withState(false, "", first.status(), first.borrower(), first.department(),
-                first.runner(), first.dueDate(), LocalDate.now().minusMonths(8)), admin.username());
-        archive.update(second.withState(false, "", second.status(), second.borrower(), second.department(),
-                second.runner(), second.dueDate(), LocalDate.now().minusMonths(7)), admin.username());
+        replaceFolder(storage, first.withState(false, "", first.status(), first.borrower(), first.department(),
+                first.runner(), first.dueDate(), LocalDate.now().minusMonths(8)));
+        replaceFolder(storage, second.withState(false, "", second.status(), second.borrower(), second.department(),
+                second.runner(), second.dueDate(), LocalDate.now().minusMonths(7)));
         PolicyService policies = new PolicyService(storage);
         NotificationService notifications = new NotificationService(storage);
         MissingService missing = new MissingService(storage, archive, notifications, policies,
@@ -1383,6 +1407,18 @@ class LocarisTuiSmokeTest {
 
     private static String stripAnsi(String value) {
         return value.replaceAll("\\u001B\\[[;?0-9]*[ -/]*[@-~]", "");
+    }
+
+    /** Fixture setup only: writes a folder state directly, bypassing the restricted descriptive update(). */
+    private static void replaceFolder(Storage storage, FolderRecord updated) throws Exception {
+        var folders = new java.util.ArrayList<>(storage.readList(Storage.FOLDERS, FolderRecord.class));
+        for (int i = 0; i < folders.size(); i++) {
+            if (folders.get(i).id().equals(updated.id())) {
+                folders.set(i, updated);
+                break;
+            }
+        }
+        storage.writeList(Storage.FOLDERS, folders);
     }
 }
 

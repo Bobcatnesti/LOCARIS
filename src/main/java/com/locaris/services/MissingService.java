@@ -184,6 +184,11 @@ public final class MissingService {
         Instant now = clock.instant();
         List<FolderRecord> folders = folders();
         int changed = 0;
+        // Transactions and notifications are collected during the pass and
+        // only persisted/sent after the folder transitions themselves are
+        // written, so an IO failure cannot announce unpersisted changes.
+        List<Transaction> pendingTransactions = new ArrayList<>();
+        List<String[]> pendingNotifications = new ArrayList<>();
 
         for (int i = 0; i < folders.size(); i++) {
             FolderRecord folder = folders.get(i);
@@ -196,23 +201,23 @@ public final class MissingService {
                             .clearClaim();
                     folders.set(i, missing);
                     changed++;
-                    record("MISSING", missing, "system", missing.borrower(), missing.department(),
-                            missing.runner(), CirculationService.location(folder), "missing",
-                            "Automatically marked missing after " + overdue + " overdue days");
+                    pendingTransactions.add(makeTransaction("MISSING", missing, "system", missing.borrower(),
+                            missing.department(), missing.runner(), CirculationService.location(folder), "missing",
+                            "Automatically marked missing after " + overdue + " overdue days"));
                     notifyStage(missing, NotificationService.MISSING,
                             missing.folderNumber() + " is now marked missing after " + overdue
-                                    + " overdue days.");
+                                    + " overdue days.", pendingNotifications);
                     continue;
                 }
                 if (folder.claimAt() != null && !validClaim) {
                     notifyStage(folder, NotificationService.CLAIM_EXPIRED,
                             "The claim for " + folder.folderNumber()
-                                    + " expired. Please re-confirm whether you still have it.");
+                                    + " expired. Please re-confirm whether you still have it.", pendingNotifications);
                 }
                 if (overdue >= policy.awaitingConfirmationDays()) {
                     notifyStage(folder, NotificationService.AWAITING_CONFIRMATION,
                             folder.folderNumber() + " is " + overdue
-                                    + " days overdue. Confirm whether the folder is still held.");
+                                    + " days overdue. Confirm whether the folder is still held.", pendingNotifications);
                 }
             } else if (folder.status() == FolderStatus.MISSING) {
                 if (folder.missingSince() == null) {
@@ -222,16 +227,40 @@ public final class MissingService {
                 if (folder.claimAt() != null && !folder.hasActiveClaim(now)) {
                     notifyStage(folder, NotificationService.CLAIM_EXPIRED,
                             "The claim for missing folder " + folder.folderNumber()
-                                    + " expired. Please re-confirm whether you still have it.");
+                                    + " expired. Please re-confirm whether you still have it.", pendingNotifications);
                 }
             }
         }
         if (changed > 0) storage.writeList(Storage.FOLDERS, folders);
+        if (!pendingTransactions.isEmpty()) {
+            List<Transaction> transactions = new ArrayList<>(storage.readList(Storage.TRANSACTIONS, Transaction.class));
+            transactions.addAll(pendingTransactions);
+            storage.writeList(Storage.TRANSACTIONS, transactions);
+            for (Transaction transaction : pendingTransactions) {
+                storage.appendEvent(Map.of(
+                        "id", transaction.id(),
+                        "action", transaction.action(),
+                        "folderNumber", transaction.folderNumber(),
+                        "actor", transaction.actor(),
+                        "timestamp", transaction.timestamp().toString(),
+                        "note", transaction.note()));
+            }
+        }
+        for (String[] pending : pendingNotifications) {
+            notifications.send(pending[0], pending[1], pending[2], pending[3]);
+        }
         return changed;
     }
 
     /** Records or re-confirms a claim for a borrowed or missing folder. */
     public MissingView claim(Employee actor, String folderNumber, String claimantEmployeeId)
+            throws IOException {
+        synchronized (storage) {
+            return claimLocked(actor, folderNumber, claimantEmployeeId);
+        }
+    }
+
+    private MissingView claimLocked(Employee actor, String folderNumber, String claimantEmployeeId)
             throws IOException {
         Employee staff = authorization.requireActive(actor == null ? null : actor.username());
         FolderRecord folder = folder(folderNumber);
@@ -281,6 +310,12 @@ public final class MissingService {
 
     /** Reception, Records, or Admin returns a found folder to the shelf. */
     public FolderRecord markFound(Employee actor, String folderNumber) throws IOException {
+        synchronized (storage) {
+            return markFoundLocked(actor, folderNumber);
+        }
+    }
+
+    private FolderRecord markFoundLocked(Employee actor, String folderNumber) throws IOException {
         Employee staff = authorization.requireActive(actor == null ? null : actor.username());
         if (!Roles.canMarkFound(staff)) {
             throw new SecurityException("Only reception, Records, or an administrator may mark a folder found.");
@@ -308,6 +343,12 @@ public final class MissingService {
 
     /** Records a folder that cannot be located as missing without waiting for the lifecycle. */
     public FolderRecord markMissing(Employee actor, String folderNumber) throws IOException {
+        synchronized (storage) {
+            return markMissingLocked(actor, folderNumber);
+        }
+    }
+
+    private FolderRecord markMissingLocked(Employee actor, String folderNumber) throws IOException {
         Employee staff = authorization.requireActive(actor == null ? null : actor.username());
         if (!Roles.canHandleMissing(staff)) {
             throw new SecurityException("Only reception, Records, a clerk, or an administrator may mark a folder missing.");
@@ -315,6 +356,10 @@ public final class MissingService {
         FolderRecord folder = folder(folderNumber);
         if (folder.status() == FolderStatus.MISSING) {
             throw new IllegalArgumentException("Folder " + folderNumber + " is already marked missing.");
+        }
+        if (folder.archived()) {
+            throw new IllegalArgumentException(folder.folderNumber()
+                    + " is archived. Restore it to its shelf before marking it missing.");
         }
         FolderRecord missingFolder = folder.clearClaim().clearReservation().withState(folder.archived(), folder.archiveBox(),
                 FolderStatus.MISSING, folder.borrower(), folder.department(), folder.runner(), folder.dueDate(),
@@ -328,8 +373,15 @@ public final class MissingService {
         return missingFolder;
     }
 
-    /** Sends one in-app reminder per folder per day to the chosen employee. */
+    /** Sends one in-app reminder per folder per policy cooldown to the chosen employee. */
     public Transaction remind(Employee actor, String folderNumber, String recipientEmployeeId)
+            throws IOException {
+        synchronized (storage) {
+            return remindLocked(actor, folderNumber, recipientEmployeeId);
+        }
+    }
+
+    private Transaction remindLocked(Employee actor, String folderNumber, String recipientEmployeeId)
             throws IOException {
         Employee staff = authorization.requireActive(actor == null ? null : actor.username());
         if (!Roles.canHandleMissing(staff)) {
@@ -344,9 +396,12 @@ public final class MissingService {
         if (!recipient.active()) {
             throw new IllegalArgumentException("The reminder recipient is inactive.");
         }
-        if (notifications.sentToday(folder.folderNumber(), NotificationService.REMINDER)) {
+        PolicyService.Policies policy = policies.loadOrDefaults();
+        Instant lastReminder = notifications.lastReminder(folder.folderNumber()).orElse(null);
+        if (lastReminder != null
+                && lastReminder.plusSeconds(policy.reminderCooldownHours() * 3600L).isAfter(clock.instant())) {
             throw new IllegalArgumentException("A reminder for " + folder.folderNumber()
-                    + " was already sent today.");
+                    + " was already sent within the last " + policy.reminderCooldownHours() + " hour(s).");
         }
         notifications.send(recipient.id(), NotificationService.REMINDER, folder.folderNumber(),
                 "Reminder from " + staff.displayName() + ": " + folder.folderNumber()
@@ -364,36 +419,51 @@ public final class MissingService {
     public Optional<Employee> findEmployeeByName(String name) throws IOException {
         String normalized = name == null ? "" : name.trim();
         if (normalized.isEmpty()) return Optional.empty();
-        return employees().stream()
+        List<Employee> employees = employees();
+        // Usernames are unique, display names are not: an exact username
+        // match wins before falling back to display-name matching.
+        var byUsername = employees.stream()
                 .filter(Employee::active)
-                .filter(employee -> employee.username().equalsIgnoreCase(normalized)
-                        || employee.displayName().equalsIgnoreCase(normalized))
+                .filter(employee -> employee.username().equalsIgnoreCase(normalized))
+                .findFirst();
+        if (byUsername.isPresent()) {
+            return byUsername;
+        }
+        return employees.stream()
+                .filter(Employee::active)
+                .filter(employee -> employee.displayName().equalsIgnoreCase(normalized))
                 .findFirst();
     }
 
-    private void notifyStage(FolderRecord folder, String type, String message) throws IOException {
-        if (notifications.sentToday(folder.folderNumber(), type)) return;
+    private void notifyStage(FolderRecord folder, String type, String message,
+                             List<String[]> pendingNotifications) throws IOException {
         Map<String, Employee> recipients = new LinkedHashMap<>();
         addRecipient(recipients, folder.borrower());
         addRecipient(recipients, folder.runner());
         for (Employee employee : employees()) {
             if (!employee.active()) continue;
             String role = Roles.normalize(employee.role());
-            if (Roles.RECEPTIONIST.equals(role) || Roles.RECORDS_OFFICER.equals(role)) {
+            if (Roles.RECEPTIONIST.equals(role) || Roles.RECORDS_OFFICER.equals(role) || Roles.isAdmin(employee)) {
                 recipients.putIfAbsent(employee.id(), employee);
             }
         }
         for (Employee recipient : recipients.values()) {
-            notifications.send(recipient.id(), type, folder.folderNumber(), message);
+            if (!notifications.sentToday(folder.folderNumber(), type, recipient.id())) {
+                pendingNotifications.add(new String[]{
+                        recipient.id(), type, folder.folderNumber(), message});
+            }
         }
     }
 
     private void notifyStaff(FolderRecord folder, String type, String message) throws IOException {
-        if (notifications.sentToday(folder.folderNumber(), type)) return;
         for (Employee employee : employees()) {
             if (employee.active() && (Roles.isRecordsOfficer(employee) || Roles.isAdmin(employee)
                     || Roles.RECEPTIONIST.equals(Roles.normalize(employee.role())))) {
-                notifications.send(employee.id(), type, folder.folderNumber(), message);
+                // Per-recipient dedupe: a copy sent to the claimant (or any
+                // single person) must not suppress the staff notification.
+                if (!notifications.sentToday(folder.folderNumber(), type, employee.id())) {
+                    notifications.send(employee.id(), type, folder.folderNumber(), message);
+                }
             }
         }
     }
@@ -440,12 +510,25 @@ public final class MissingService {
                 || value.equalsIgnoreCase(employee.displayName()));
     }
 
+    private Transaction makeTransaction(String action, FolderRecord folder, String actor, String borrower,
+                                        String department, String runner, String from, String to, String note) {
+        return new Transaction(UuidGenerator.generateV7().toString(), action,
+                folder.folderNumber(), Validation.optional(actor), Validation.optional(borrower),
+                Validation.optional(department), Validation.optional(runner), from, to, clock.instant(), note);
+    }
+
     private Transaction record(String action, FolderRecord folder, String actor, String borrower,
                                String department, String runner, String from, String to, String note)
             throws IOException {
-        Transaction transaction = new Transaction(UuidGenerator.generateV7().toString(), action,
-                folder.folderNumber(), Validation.optional(actor), Validation.optional(borrower),
-                Validation.optional(department), Validation.optional(runner), from, to, clock.instant(), note);
+        synchronized (storage) {
+            return recordLocked(action, folder, actor, borrower, department, runner, from, to, note);
+        }
+    }
+
+    private Transaction recordLocked(String action, FolderRecord folder, String actor, String borrower,
+                               String department, String runner, String from, String to, String note)
+            throws IOException {
+        Transaction transaction = makeTransaction(action, folder, actor, borrower, department, runner, from, to, note);
         List<Transaction> transactions = new ArrayList<>(storage.readList(Storage.TRANSACTIONS, Transaction.class));
         transactions.add(transaction);
         storage.writeList(Storage.TRANSACTIONS, transactions);

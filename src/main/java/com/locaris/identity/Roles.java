@@ -26,7 +26,8 @@ public final class Roles {
      */
     public static String normalize(String role) {
         String value = role == null ? "" : role.trim();
-        String key = value.toLowerCase(Locale.ROOT).replace('_', ' ').replace('-', ' ');
+        String key = value.toLowerCase(Locale.ROOT).replace('_', ' ').replace('-', ' ')
+                .replaceAll("\\s+", " ").trim();
         return switch (key) {
             case "admin", "administrator", "system administrator" -> ADMIN;
             case "officer", "records officer", "record officer", "records admin" -> RECORDS_OFFICER;
@@ -111,6 +112,10 @@ public final class Roles {
         if (employee == null || !employee.active()) {
             return false;
         }
+        // Unknown/legacy roles fail closed: only the known roles may borrow.
+        if (!isValid(employee.role())) {
+            return false;
+        }
         return !requiresVerification(employee.role()) || employee.verified();
     }
 
@@ -130,7 +135,8 @@ public final class Roles {
 
     /** Queue workers can fulfill or cancel requests other than their own. */
     public static boolean canWorkQueue(Employee actor) {
-        return canHandleMissing(actor) || isRecordsOfficer(actor);
+        // canHandleMissing already includes the Records Officer role.
+        return canHandleMissing(actor);
     }
 
     /** Only Records and Admin may release a reservation hold early. */

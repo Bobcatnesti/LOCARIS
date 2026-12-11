@@ -39,6 +39,10 @@ public record FolderRecord(
     }
 
     public FolderRecord {
+        id = id == null ? "" : id;
+        patientId = patientId == null ? "" : patientId;
+        folderNumber = folderNumber == null ? "" : folderNumber;
+        shelfCode = shelfCode == null ? "" : shelfCode;
         archiveBox = archiveBox == null ? "" : archiveBox;
         borrower = borrower == null ? "" : borrower;
         department = department == null ? "" : department;

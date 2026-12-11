@@ -17,6 +17,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 
@@ -59,6 +60,9 @@ public final class ArchiveService {
     }
 
     public Optional<FolderRecord> findByNumber(String number) throws java.io.IOException {
+        if (number == null) {
+            return Optional.empty();
+        }
         return list().stream().filter(f -> f.folderNumber().equalsIgnoreCase(number.trim())).findFirst();
     }
 
@@ -79,8 +83,10 @@ public final class ArchiveService {
      */
     public List<FolderRecord> candidates() throws java.io.IOException {
         Instant now = clock.instant();
+        LocalDate today = LocalDate.now(clock);
+        int months = inactiveMonths();
         return list().stream()
-                .filter(folder -> isCandidate(folder, now))
+                .filter(folder -> isCandidate(folder, now, today, months))
                 .sorted(Comparator.comparing(FolderRecord::lastActivity,
                                 Comparator.nullsLast(Comparator.naturalOrder()))
                         .thenComparing(FolderRecord::folderNumber, String.CASE_INSENSITIVE_ORDER))
@@ -88,19 +94,27 @@ public final class ArchiveService {
     }
 
     public boolean isCandidate(FolderRecord folder, Instant now) {
+        return isCandidate(folder, now, LocalDate.now(clock), inactiveMonths());
+    }
+
+    private boolean isCandidate(FolderRecord folder, Instant now, LocalDate today, int months) {
         if (folder == null || folder.archived()) return false;
         if (folder.status() != FolderStatus.ON_SHELF) return false;
         if (folder.hasActiveReservation(now)) return false;
         LocalDate activity = folder.lastActivity();
         if (activity == null) return false;
-        LocalDate threshold = LocalDate.now(clock).minusMonths(inactiveMonths());
+        LocalDate threshold = today.minusMonths(months);
         return !activity.isAfter(threshold);
     }
 
     /** Human-readable reason shown on the archive-candidate screen. */
     public String candidateReason(FolderRecord folder) {
-        if (folder.lastActivity() == null) return "No recorded activity";
-        long months = ChronoUnit.MONTHS.between(folder.lastActivity(), LocalDate.now(clock));
+        if (folder == null || folder.lastActivity() == null) return "No recorded activity";
+        LocalDate today = LocalDate.now(clock);
+        if (folder.lastActivity().isAfter(today)) {
+            return "Last activity " + folder.lastActivity() + " (in the future)";
+        }
+        long months = ChronoUnit.MONTHS.between(folder.lastActivity(), today);
         return "Inactive " + months + " month" + (months == 1 ? "" : "s")
                 + " (last activity " + folder.lastActivity() + ")";
     }
@@ -111,6 +125,13 @@ public final class ArchiveService {
      * a newly borrowed or reserved folder into the archive.
      */
     public List<FolderRecord> approveCandidates(Employee actor, Collection<String> folderIds)
+            throws java.io.IOException {
+        synchronized (storage) {
+            return approveCandidatesLocked(actor, folderIds);
+        }
+    }
+
+    private List<FolderRecord> approveCandidatesLocked(Employee actor, Collection<String> folderIds)
             throws java.io.IOException {
         authorization.requireArchiveManager(actor == null ? null : actor.username());
         if (folderIds == null || folderIds.isEmpty()) return List.of();
@@ -147,15 +168,15 @@ public final class ArchiveService {
 
     private FolderRecord createLocked(String patientId, String folderNumber, String shelfCode, String slotLabel,
                                       String actor) throws java.io.IOException {
-        authorization.requireFolderManager(actor);
+        Employee staff = authorization.requireFolderManager(actor);
         Patient patient = patients.findById(Validation.required(patientId, "Patient")).orElseThrow(
                 () -> new IllegalArgumentException("Patient does not exist."));
-        String number = Validation.required(folderNumber, "Folder number").toUpperCase();
+        String number = Validation.required(folderNumber, "Folder number").toUpperCase(Locale.ROOT);
         List<FolderRecord> folders = new ArrayList<>(list());
         if (folders.stream().anyMatch(existing -> existing.folderNumber().equalsIgnoreCase(number))) {
             throw new IllegalArgumentException("Folder number " + number + " already exists.");
         }
-        String shelf = Validation.required(shelfCode, "Shelf code").toUpperCase();
+        String shelf = Validation.required(shelfCode, "Shelf code").toUpperCase(Locale.ROOT);
         if (shelves.findByCode(shelf).isEmpty()) {
             throw new IllegalArgumentException("Shelf " + shelf + " does not exist.");
         }
@@ -165,12 +186,47 @@ public final class ArchiveService {
                 null, "", "", null, null, "", null, slotLabel);
         folders.add(folder);
         storage.writeList(Storage.FOLDERS, folders);
+        audit("FOLDER_CREATED", staff, folder);
         return folder;
     }
 
+    /**
+     * Folder-manager edit of the descriptive fields only: folder number,
+     * shelf code, and slot label. Status, borrower, archive flag, claim,
+     * and reservation fields are preserved from the stored record —
+     * circulation, missing, request, and archive services own those
+     * transitions (the package-internal {@link #save} path).
+     */
     public FolderRecord update(FolderRecord folder, String actor) throws java.io.IOException {
-        authorization.requireFolderManager(actor);
-        return save(folder);
+        synchronized (storage) {
+            Employee staff = authorization.requireFolderManager(actor);
+            FolderRecord existing = findStored(folder.id());
+            FolderRecord merged = new FolderRecord(existing.id(), existing.patientId(),
+                    folder.folderNumber(), folder.shelfCode(), existing.archived(), existing.archiveBox(),
+                    existing.status(), existing.borrower(), existing.department(), existing.runner(),
+                    existing.dueDate(), existing.lastActivity(), existing.createdAt(), existing.missingSince(),
+                    existing.claimByEmployeeId(), existing.claimRecordedBy(), existing.claimAt(),
+                    existing.claimExpiresAt(), existing.reservedForRequestId(), existing.reservedUntil(),
+                    folder.slotLabel());
+            FolderRecord saved = saveLocked(merged);
+            audit("FOLDER_UPDATED", staff, saved);
+            return saved;
+        }
+    }
+
+    private FolderRecord findStored(String folderId) throws java.io.IOException {
+        return list().stream()
+                .filter(candidate -> candidate.id().equals(folderId))
+                .findFirst()
+                .orElseThrow(() -> new IllegalArgumentException("Folder no longer exists."));
+    }
+
+    private void audit(String action, Employee actor, FolderRecord folder) throws java.io.IOException {
+        storage.appendEvent(Map.of(
+                "action", action,
+                "actor", actor.username(),
+                "folderNumber", folder.folderNumber(),
+                "timestamp", clock.instant().toString()));
     }
 
     /** Package-internal write used by circulation after its own authorization check. */
@@ -181,55 +237,88 @@ public final class ArchiveService {
     }
 
     private FolderRecord saveLocked(FolderRecord folder) throws java.io.IOException {
-        Validation.required(folder.folderNumber(), "Folder number");
+        String number = Validation.required(folder.folderNumber(), "Folder number")
+                .toUpperCase(Locale.ROOT);
+        String shelf = Validation.required(folder.shelfCode(), "Shelf code")
+                .toUpperCase(Locale.ROOT);
+        if (patients.findById(folder.patientId()).isEmpty()) {
+            throw new IllegalArgumentException("Patient does not exist.");
+        }
+        FolderRecord normalized = (number.equals(folder.folderNumber()) && shelf.equals(folder.shelfCode()))
+                ? folder
+                : new FolderRecord(folder.id(), folder.patientId(), number, shelf, folder.archived(),
+                        folder.archiveBox(), folder.status(), folder.borrower(), folder.department(),
+                        folder.runner(), folder.dueDate(), folder.lastActivity(), folder.createdAt(),
+                        folder.missingSince(), folder.claimByEmployeeId(), folder.claimRecordedBy(),
+                        folder.claimAt(), folder.claimExpiresAt(), folder.reservedForRequestId(),
+                        folder.reservedUntil(), folder.slotLabel());
         List<FolderRecord> folders = new ArrayList<>(list());
-        int index = indexOf(folders, folder.id());
+        int index = indexOf(folders, normalized.id());
         if (index < 0) throw new IllegalArgumentException("Folder no longer exists.");
-        if (folders.stream().anyMatch(existing -> !existing.id().equals(folder.id())
-                && existing.folderNumber().equalsIgnoreCase(folder.folderNumber()))) {
-            throw new IllegalArgumentException("Folder number " + folder.folderNumber() + " already exists.");
+        if (folders.stream().anyMatch(existing -> !existing.id().equals(normalized.id())
+                && existing.folderNumber().trim().equalsIgnoreCase(number))) {
+            throw new IllegalArgumentException("Folder number " + number + " already exists.");
         }
-        if (!folder.archived() && shelves.findByCode(folder.shelfCode()).isEmpty()) {
-            throw new IllegalArgumentException("Shelf " + folder.shelfCode() + " does not exist.");
+        if (!normalized.archived() && shelves.findByCode(shelf).isEmpty()) {
+            throw new IllegalArgumentException("Shelf " + shelf + " does not exist.");
         }
-        folders.set(index, folder);
+        folders.set(index, normalized);
         storage.writeList(Storage.FOLDERS, folders);
-        return folder;
+        return normalized;
     }
 
     public void delete(String folderId, String actor) throws java.io.IOException {
-        authorization.requireFolderManager(actor);
-        List<FolderRecord> folders = new ArrayList<>(list());
-        FolderRecord folder = folders.stream().filter(f -> f.id().equals(folderId)).findFirst().orElse(null);
-        if (folder == null) return;
-        if (folder.status() == FolderStatus.BORROWED) {
-            throw new IllegalArgumentException("Return the folder before deleting it.");
+        synchronized (storage) {
+            Employee staff = authorization.requireFolderManager(actor);
+            List<FolderRecord> folders = new ArrayList<>(list());
+            FolderRecord folder = folders.stream().filter(f -> f.id().equals(folderId)).findFirst().orElse(null);
+            if (folder == null) return;
+            if (folder.status() == FolderStatus.BORROWED) {
+                throw new IllegalArgumentException("Return the folder before deleting it.");
+            }
+            if (folder.status() == FolderStatus.MISSING) {
+                throw new IllegalArgumentException("Mark the folder found before deleting it.");
+            }
+            if (folder.hasActiveReservation(clock.instant())) {
+                throw new IllegalArgumentException("Release the reservation before deleting this folder.");
+            }
+            folders.remove(folder);
+            storage.writeList(Storage.FOLDERS, folders);
+            audit("FOLDER_DELETED", staff, folder);
         }
-        folders.remove(folder);
-        storage.writeList(Storage.FOLDERS, folders);
     }
 
     public FolderRecord archive(FolderRecord folder, String actor) throws java.io.IOException {
-        authorization.requireArchiveManager(actor);
-        if (folder.status() != FolderStatus.ON_SHELF) {
-            throw new IllegalArgumentException("Return the folder before archiving it.");
+        synchronized (storage) {
+            Employee staff = authorization.requireArchiveManager(actor);
+            FolderRecord fresh = findStored(folder.id());
+            if (fresh.status() != FolderStatus.ON_SHELF) {
+                throw new IllegalArgumentException("Return the folder before archiving it.");
+            }
+            if (fresh.hasActiveReservation(clock.instant())) {
+                throw new IllegalArgumentException("Release the reservation before archiving this folder.");
+            }
+            if (fresh.archived()) return fresh;
+            FolderRecord saved = saveLocked(fresh.withState(true, "ARC-01", fresh.status(), fresh.borrower(),
+                    fresh.department(), fresh.runner(), fresh.dueDate(), LocalDate.now(clock)));
+            audit("FOLDER_ARCHIVED", staff, saved);
+            return saved;
         }
-        if (folder.hasActiveReservation(clock.instant())) {
-            throw new IllegalArgumentException("Release the reservation before archiving this folder.");
-        }
-        if (folder.archived()) return folder;
-        return save(folder.withState(true, "ARC-01", folder.status(), folder.borrower(), folder.department(),
-                folder.runner(), folder.dueDate(), LocalDate.now(clock)));
     }
 
     public FolderRecord restore(FolderRecord folder, String actor) throws java.io.IOException {
-        authorization.requireArchiveManager(actor);
-        if (!folder.archived()) return folder;
-        if (shelves.findByCode(folder.shelfCode()).isEmpty()) {
-            throw new IllegalArgumentException("Original shelf " + folder.shelfCode() + " no longer exists.");
+        synchronized (storage) {
+            Employee staff = authorization.requireArchiveManager(actor);
+            FolderRecord fresh = findStored(folder.id());
+            if (!fresh.archived()) return fresh;
+            if (shelves.findByCode(fresh.shelfCode()).isEmpty()) {
+                throw new IllegalArgumentException("Original shelf " + fresh.shelfCode() + " no longer exists.");
+            }
+            FolderRecord saved = saveLocked(fresh.withState(false, "", fresh.status(), fresh.borrower(),
+                    fresh.department(), fresh.runner(), fresh.dueDate(), LocalDate.now(clock)));
+            audit("FOLDER_RESTORED", staff, saved);
+            return saved;
         }
-        return save(folder.withState(false, "", folder.status(), folder.borrower(), folder.department(),
-                folder.runner(), folder.dueDate(), LocalDate.now(clock)));
     }
 
     private static int indexOf(List<FolderRecord> folders, String id) {

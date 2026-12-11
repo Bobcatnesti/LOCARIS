@@ -12,4 +12,11 @@ public record Patient(
         String notes,
         Instant createdAt
 ) {
+    public Patient {
+        id = id == null ? "" : id;
+        patientNumber = patientNumber == null ? "" : patientNumber;
+        fullName = fullName == null ? "" : fullName;
+        phone = phone == null ? "" : phone;
+        notes = notes == null ? "" : notes;
+    }
 }

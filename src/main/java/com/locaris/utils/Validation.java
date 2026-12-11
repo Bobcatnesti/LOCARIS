@@ -8,7 +8,7 @@ public final class Validation {
     }
 
     public static String required(String value, String label) {
-        String normalized = value == null ? "" : value.trim();
+        String normalized = normalize(value);
         if (normalized.isEmpty()) {
             throw new IllegalArgumentException(label + " is required.");
         }
@@ -16,7 +16,7 @@ public final class Validation {
     }
 
     public static String optional(String value) {
-        return value == null ? "" : value.trim();
+        return normalize(value);
     }
 
     public static LocalDate date(String value, String label, boolean required) {
@@ -24,10 +24,16 @@ public final class Validation {
         if (normalized.isEmpty() && !required) {
             return null;
         }
-        try {
-            return LocalDate.parse(required(normalized, label));
-        } catch (DateTimeParseException e) {
+        String text = required(normalized, label);
+        // Strict YYYY-MM-DD: LocalDate.parse alone also accepts signed or
+        // extended years such as +10000-01-01.
+        if (!text.matches("\\d{4}-\\d{2}-\\d{2}")) {
             throw new IllegalArgumentException(label + " must use YYYY-MM-DD.");
+        }
+        try {
+            return LocalDate.parse(text);
+        } catch (DateTimeParseException e) {
+            throw new IllegalArgumentException(label + " must use YYYY-MM-DD.", e);
         }
     }
 
@@ -41,5 +47,10 @@ public final class Validation {
         } catch (NumberFormatException e) {
             throw new IllegalArgumentException(label + " must be a whole number.");
         }
+    }
+
+    /** Unicode-aware trim: {@code strip()} plus NBSP, which Java whitespace checks exclude. */
+    private static String normalize(String value) {
+        return value == null ? "" : value.replace('\u00A0', ' ').strip();
     }
 }

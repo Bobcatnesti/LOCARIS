@@ -15,6 +15,7 @@ import java.time.LocalDate;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ServiceAuthorizationAcceptanceTest {
     @TempDir
@@ -43,6 +44,12 @@ class ServiceAuthorizationAcceptanceTest {
             assertThrows(SecurityException.class,
                     () -> archive.create(patients.findByNumber("P-00001").orElseThrow().id(),
                             "F-00002", "A-01", doctor.username()));
+            assertTrue(patients.findByNumber("P-00002").isEmpty(),
+                    "A doctor-created patient must not be persisted.");
+            assertTrue(shelves.findByCode("B-01").isEmpty(),
+                    "A doctor-created shelf must not be persisted.");
+            assertTrue(archive.findByNumber("F-00002").isEmpty(),
+                    "A doctor-created folder must not be persisted.");
         }
     }
 

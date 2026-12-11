@@ -20,6 +20,7 @@ import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -113,11 +114,12 @@ public final class RequestService implements CirculationService.RequestHook {
         if (!staff.id().equals(requester.id()) && !Roles.canCreateRequestsForOthers(staff)) {
             throw new SecurityException("Only reception or an administrator may create a request for someone else.");
         }
+        // Identity is the employee ID only: two different employees who
+        // share a display name must both be able to queue for the folder.
         boolean duplicate = list().stream()
                 .filter(FolderRequest::active)
                 .filter(request -> request.folderNumber().equalsIgnoreCase(folder.folderNumber()))
-                .anyMatch(request -> request.requesterEmployeeId().equals(requester.id())
-                        || request.requesterName().equalsIgnoreCase(requester.displayName()));
+                .anyMatch(request -> request.requesterEmployeeId().equals(requester.id()));
         if (duplicate) {
             throw new IllegalArgumentException("An active request for this folder already exists for "
                     + requester.displayName() + ".");
@@ -167,6 +169,14 @@ public final class RequestService implements CirculationService.RequestHook {
         ArrayList<FolderRecord> folders = new ArrayList<>(storage.readList(Storage.FOLDERS, FolderRecord.class));
         boolean requestsChanged = false;
         boolean foldersChanged = false;
+        // Notifications are only sent after both files persist, so a failed
+        // write cannot announce transitions that never happened (and then
+        // re-announce them on the next refresh).
+        List<String[]> pendingNotifications = new ArrayList<>();
+        Map<String, Employee> employeeById = new HashMap<>();
+        for (Employee employee : storage.readList(Storage.EMPLOYEES, Employee.class)) {
+            employeeById.put(employee.id(), employee);
+        }
 
         // 1. Expire holds that passed their deadline.
         for (int i = 0; i < requests.size(); i++) {
@@ -180,7 +190,8 @@ public final class RequestService implements CirculationService.RequestHook {
                     replaceFolder(folders, folder.clearReservation());
                     foldersChanged = true;
                 }
-                notifyQuietly(request.requesterEmployeeId(), NotificationService.RESERVATION_EXPIRED,
+                queueNotification(pendingNotifications, request.requesterEmployeeId(),
+                        NotificationService.RESERVATION_EXPIRED,
                         request.folderNumber(), "The reservation for " + request.folderNumber()
                                 + " expired and was released to the next request.");
             }
@@ -195,10 +206,17 @@ public final class RequestService implements CirculationService.RequestHook {
             if (folder == null) reason = "Folder no longer exists";
             else if (folder.archived()) reason = "Folder is archived";
             else if (folder.status() == FolderStatus.MISSING) reason = "Folder is missing";
+            if (reason == null) {
+                Employee requester = employeeById.get(request.requesterEmployeeId());
+                if (requester == null || !requester.active()) {
+                    reason = "Requester account is unavailable";
+                }
+            }
             if (reason != null && request.status() != RequestStatus.UNAVAILABLE) {
                 requests.set(i, request.withStatus(RequestStatus.UNAVAILABLE, now, reason));
                 requestsChanged = true;
-                notifyQuietly(request.requesterEmployeeId(), NotificationService.REQUEST_UNAVAILABLE,
+                queueNotification(pendingNotifications, request.requesterEmployeeId(),
+                        NotificationService.REQUEST_UNAVAILABLE,
                         request.folderNumber(), "Request for " + request.folderNumber()
                                 + " is unavailable: " + reason + ".");
             }
@@ -242,7 +260,7 @@ public final class RequestService implements CirculationService.RequestHook {
                         requestsChanged = true;
                     }
                 }
-                notifyExpiring(folder, requests, now);
+                notifyExpiring(folder, requests, now, pendingNotifications);
                 continue;
             }
 
@@ -255,19 +273,27 @@ public final class RequestService implements CirculationService.RequestHook {
             FolderRequest first = active.get(0);
             int firstIndex = indexOf(requests, first.id());
             if (first.reserveOnReturn()) {
-                if (first.status() != RequestStatus.RESERVED) {
-                    Instant until = now.plus(policies.loadOrDefaults().reservationHoldHours(), ChronoUnit.HOURS);
+                Instant until = first.reservedUntil();
+                if (first.status() != RequestStatus.RESERVED || until == null) {
+                    until = now.plus(policies.loadOrDefaults().reservationHoldHours(), ChronoUnit.HOURS);
                     requests.set(firstIndex, first.withReservedUntil(until, now));
+                    requestsChanged = true;
+                    queueNotification(pendingNotifications, first.requesterEmployeeId(),
+                            NotificationService.RESERVATION_READY,
+                            first.folderNumber(), first.folderNumber() + " is reserved for you until " + until + ".");
+                }
+                // Self-heal a partially persisted promotion: an already
+                // RESERVED request whose folder reservation never reached
+                // disk gets the folder side written now.
+                if (!first.id().equals(folder.reservedForRequestId()) || !until.equals(folder.reservedUntil())) {
                     replaceFolder(folders, folder.withReservation(first.id(), until));
                     foldersChanged = true;
-                    requestsChanged = true;
-                    notifyQuietly(first.requesterEmployeeId(), NotificationService.RESERVATION_READY,
-                            first.folderNumber(), first.folderNumber() + " is reserved for you until " + until + ".");
                 }
             } else if (first.status() != RequestStatus.READY) {
                 requests.set(firstIndex, first.withStatus(RequestStatus.READY, now, ""));
                 requestsChanged = true;
-                notifyQuietly(first.requesterEmployeeId(), NotificationService.REQUEST_READY,
+                queueNotification(pendingNotifications, first.requesterEmployeeId(),
+                        NotificationService.REQUEST_READY,
                         first.folderNumber(), first.folderNumber() + " is ready for pickup.");
             }
             for (int i = 0; i < requests.size(); i++) {
@@ -282,11 +308,20 @@ public final class RequestService implements CirculationService.RequestHook {
 
         if (requestsChanged) storage.writeList(Storage.REQUESTS, requests);
         if (foldersChanged) storage.writeList(Storage.FOLDERS, folders);
+        for (String[] pending : pendingNotifications) {
+            notifyQuietly(pending[0], pending[1], pending[2], pending[3]);
+        }
         return (requestsChanged ? 1 : 0) + (foldersChanged ? 1 : 0);
     }
 
     /** Fulfills a request by checking the folder out to the requester. */
     public FolderRequest fulfill(Employee actor, String requestId, String runner) throws IOException {
+        synchronized (storage) {
+            return fulfillLocked(actor, requestId, runner);
+        }
+    }
+
+    private FolderRequest fulfillLocked(Employee actor, String requestId, String runner) throws IOException {
         Employee staff = authorization.requireActive(actor == null ? null : actor.username());
         FolderRequest request = findById(Validation.required(requestId, "Request"))
                 .orElseThrow(() -> new IllegalArgumentException("Request was not found."));
@@ -312,6 +347,15 @@ public final class RequestService implements CirculationService.RequestHook {
         if (folder.hasActiveReservation(now) && !folder.reservedForRequestId().equals(request.id())) {
             throw new SecurityException("Folder " + folder.folderNumber() + " is reserved for another request.");
         }
+        boolean reservationHolder = folder.hasActiveReservation(now)
+                && folder.reservedForRequestId().equals(request.id());
+        if (!reservationHolder) {
+            java.util.List<FolderRequest> active = activeFor(folder.folderNumber());
+            if (!active.isEmpty() && !active.get(0).id().equals(request.id())) {
+                throw new SecurityException("Another request is ahead of this one in the queue for "
+                        + folder.folderNumber() + ".");
+            }
+        }
         String nextRunner = runner == null || runner.isBlank() ? request.runner() : Validation.optional(runner);
         LocalDate due = LocalDate.now(clock).plusDays(policies.loadOrDefaults().loanDays());
         FolderRecord checkedOut = folder.clearMissingLifecycle().clearReservation().withState(
@@ -336,6 +380,12 @@ public final class RequestService implements CirculationService.RequestHook {
     }
 
     public FolderRequest cancel(Employee actor, String requestId, String reason) throws IOException {
+        synchronized (storage) {
+            return cancelLocked(actor, requestId, reason);
+        }
+    }
+
+    private FolderRequest cancelLocked(Employee actor, String requestId, String reason) throws IOException {
         Employee staff = authorization.requireActive(actor == null ? null : actor.username());
         FolderRequest request = findById(Validation.required(requestId, "Request"))
                 .orElseThrow(() -> new IllegalArgumentException("Request was not found."));
@@ -368,6 +418,12 @@ public final class RequestService implements CirculationService.RequestHook {
 
     /** Records/Admin releases a hold early with a required reason. */
     public FolderRequest release(Employee actor, String requestId, String reason) throws IOException {
+        synchronized (storage) {
+            return releaseLocked(actor, requestId, reason);
+        }
+    }
+
+    private FolderRequest releaseLocked(Employee actor, String requestId, String reason) throws IOException {
         Employee staff = authorization.requireActive(actor == null ? null : actor.username());
         if (!Roles.canReleaseHold(staff)) {
             throw new SecurityException("Only Records or an administrator may release a reservation hold.");
@@ -405,7 +461,12 @@ public final class RequestService implements CirculationService.RequestHook {
         Instant now = clock.instant();
         if (!folder.hasActiveReservation(now)) return folder;
         FolderRequest reserved = findById(folder.reservedForRequestId()).orElse(null);
-        if (reserved != null && !matchesBorrower(reserved, borrower)) {
+        if (reserved == null) {
+            // A dangling reservation must fail closed, not become checkoutable by anyone.
+            throw new SecurityException("Folder " + folder.folderNumber() + " is reserved for another request"
+                    + " until " + folder.reservedUntil() + ".");
+        }
+        if (!matchesBorrower(reserved, borrower)) {
             throw new SecurityException("Folder " + folder.folderNumber() + " is reserved for "
                     + reserved.requesterName() + " until " + folder.reservedUntil() + ".");
         }
@@ -414,25 +475,31 @@ public final class RequestService implements CirculationService.RequestHook {
 
     @Override
     public void afterCheckout(FolderRecord folder, String borrower) throws IOException {
+        synchronized (storage) {
+            afterCheckoutLocked(folder, borrower);
+        }
+    }
+
+    private void afterCheckoutLocked(FolderRecord folder, String borrower) throws IOException {
         ArrayList<FolderRequest> requests = new ArrayList<>(list());
-        boolean changed = false;
         Instant now = clock.instant();
-        for (int i = 0; i < requests.size(); i++) {
-            FolderRequest request = requests.get(i);
-            if (!request.active() || !request.folderNumber().equalsIgnoreCase(folder.folderNumber())) continue;
-            if (matchesBorrower(request, borrower)
-                    || request.id().equals(folder.reservedForRequestId())) {
-                requests.set(i, request.withFulfilled(folder.runner(), now));
-                changed = true;
+        // One physical loan fulfills at most one request: the first matching
+        // request in queue order.
+        for (FolderRequest candidate : activeFor(requests, folder.folderNumber())) {
+            if (matchesBorrower(candidate, borrower)
+                    || candidate.id().equals(folder.reservedForRequestId())) {
+                int index = indexOf(requests, candidate.id());
+                requests.set(index, candidate.withFulfilled(folder.runner(), now));
+                storage.writeList(Storage.REQUESTS, requests);
                 storage.appendEvent(Map.of(
-                        "id", request.id(),
+                        "id", candidate.id(),
                         "action", "REQUEST_FULFILLED",
-                        "folderNumber", request.folderNumber(),
+                        "folderNumber", candidate.folderNumber(),
                         "actor", Validation.optional(borrower),
                         "timestamp", now.toString()));
+                break;
             }
         }
-        if (changed) storage.writeList(Storage.REQUESTS, requests);
         refresh();
     }
 
@@ -446,10 +513,16 @@ public final class RequestService implements CirculationService.RequestHook {
         Instant now = clock.instant();
         if (!folder.hasActiveReservation(now)) return false;
         FolderRequest reserved = findById(folder.reservedForRequestId()).orElse(null);
-        return reserved != null && !matchesBorrower(reserved, borrower);
+        return reserved == null || !matchesBorrower(reserved, borrower);
     }
 
-    private void notifyExpiring(FolderRecord folder, List<FolderRequest> requests, Instant now)
+    private static void queueNotification(List<String[]> pending, String recipientId, String type,
+                                          String folderNumber, String message) {
+        pending.add(new String[]{recipientId, type, folderNumber, message});
+    }
+
+    private void notifyExpiring(FolderRecord folder, List<FolderRequest> requests, Instant now,
+                                List<String[]> pendingNotifications)
             throws IOException {
         if (folder.reservedUntil() == null) return;
         long minutes = ChronoUnit.MINUTES.between(now, folder.reservedUntil());
@@ -466,7 +539,8 @@ public final class RequestService implements CirculationService.RequestHook {
                 reserved.requesterEmployeeId())) {
             return;
         }
-        notifyQuietly(reserved.requesterEmployeeId(), NotificationService.RESERVATION_EXPIRING,
+        queueNotification(pendingNotifications, reserved.requesterEmployeeId(),
+                NotificationService.RESERVATION_EXPIRING,
                 folder.folderNumber(), "Your hold on " + folder.folderNumber()
                         + " expires at " + folder.reservedUntil() + ".");
     }
@@ -483,6 +557,18 @@ public final class RequestService implements CirculationService.RequestHook {
         String value = borrower == null ? "" : borrower.trim();
         if (value.isEmpty()) {
             return false;
+        }
+        // When the borrower text resolves to a known account, identity is
+        // that account: a display name typed for the holder by somebody
+        // else resolves to the other account and does not match.
+        Employee borrowerAccount = storage.readList(Storage.EMPLOYEES, Employee.class).stream()
+                .filter(employee -> employee.id().equalsIgnoreCase(value)
+                        || employee.username().equalsIgnoreCase(value)
+                        || employee.displayName().equalsIgnoreCase(value))
+                .findFirst()
+                .orElse(null);
+        if (borrowerAccount != null) {
+            return borrowerAccount.id().equals(request.requesterEmployeeId());
         }
         if (value.equalsIgnoreCase(request.requesterName())
                 || value.equalsIgnoreCase(request.requesterEmployeeId())) {
@@ -520,6 +606,12 @@ public final class RequestService implements CirculationService.RequestHook {
     }
 
     private void save(FolderRequest request) throws IOException {
+        synchronized (storage) {
+            saveLocked(request);
+        }
+    }
+
+    private void saveLocked(FolderRequest request) throws IOException {
         List<FolderRequest> requests = new ArrayList<>(list());
         boolean replaced = false;
         for (int i = 0; i < requests.size(); i++) {
@@ -569,6 +661,14 @@ public final class RequestService implements CirculationService.RequestHook {
     }
 
     private Transaction record(String action, FolderRecord folder, String actor, String borrower,
+                               String department, String runner, String from, String to, String note)
+            throws IOException {
+        synchronized (storage) {
+            return recordLocked(action, folder, actor, borrower, department, runner, from, to, note);
+        }
+    }
+
+    private Transaction recordLocked(String action, FolderRecord folder, String actor, String borrower,
                                String department, String runner, String from, String to, String note)
             throws IOException {
         Transaction transaction = new Transaction(UuidGenerator.generateV7().toString(), action,

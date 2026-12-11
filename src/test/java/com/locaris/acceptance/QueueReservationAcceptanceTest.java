@@ -93,11 +93,13 @@ class QueueReservationAcceptanceTest {
         FolderRequest emergency = request(world, world.reception(), "F-1", "", "Emergency", false);
         world.base().clock.advance(Duration.ofMinutes(1));
         FolderRequest urgent = request(world, world.clerk(), "F-1", "", "Urgent", false);
+        world.base().clock.advance(Duration.ofMinutes(1));
+        FolderRequest routineSecond = request(world, world.records(), "F-1", "", "Routine", false);
 
         List<FolderRequest> queue = world.requests().queue();
-        assertEquals(List.of(emergency.id(), urgent.id(), routine.id()),
+        assertEquals(List.of(emergency.id(), urgent.id(), routine.id(), routineSecond.id()),
                 queue.stream().map(FolderRequest::id).toList(),
-                "Emergency first, then Urgent, then the oldest Routine.");
+                "Emergency first, then Urgent, then Routines oldest-first (FIFO within a priority).");
 
         IllegalArgumentException duplicate = assertThrows(IllegalArgumentException.class,
                 () -> request(world, world.doctor(), "F-1", "", "Routine", false));
@@ -148,7 +150,12 @@ class QueueReservationAcceptanceTest {
         FolderRequest second = request(world, world.doctor(), "F-1", "", "Routine", true);
         world.circulation().returnFolder("F-1", world.doctor().displayName(), world.admin().username());
 
-        world.base().clock.advance(Duration.ofHours(25));
+        world.base().clock.advance(Duration.ofHours(23).plusMinutes(59));
+        world.requests().refresh();
+        assertEquals(RequestStatus.RESERVED, world.requests().findById(first.id()).orElseThrow().status(),
+                "The hold must still be live one minute before its 24-hour expiry.");
+
+        world.base().clock.advance(Duration.ofMinutes(2));
         world.requests().refresh();
 
         assertEquals(RequestStatus.EXPIRED, world.requests().findById(first.id()).orElseThrow().status());
@@ -181,9 +188,9 @@ class QueueReservationAcceptanceTest {
         assertEquals(RequestStatus.RESERVED, world.requests().findById(second.id()).orElseThrow().status());
 
         boolean audited = world.base().storage.readEvents().stream()
-                .map(JsonNode::toString)
-                .anyMatch(line -> line.contains("HOLD_OVERRIDE")
-                        && line.contains("Patient moved wards"));
+                .anyMatch(event -> "HOLD_OVERRIDE".equals(event.path("action").asText())
+                        && "Patient moved wards".equals(event.path("reason").asText())
+                        && "records".equals(event.path("actor").asText()));
         assertTrue(audited, "Hold release must be audited with its reason.");
     }
 
@@ -274,6 +281,12 @@ class QueueReservationAcceptanceTest {
                 "dr.who", "Routine", false, "", "");
         assertEquals(world.doctor().id(), byUsername.requesterEmployeeId(),
                 "The request form also accepts a username.");
+
+        folder(world, "F-3");
+        FolderRequest byAdmin = world.requests().create(world.admin(), "F-3",
+                world.clerk().id(), "Routine", false, "", "");
+        assertEquals(world.clerk().id(), byAdmin.requesterEmployeeId(),
+                "An administrator may also request on another employee's behalf.");
     }
 
     @Test
@@ -328,8 +341,9 @@ class QueueReservationAcceptanceTest {
         assertEquals(request.id(), reopened.list().get(0).id());
         assertEquals(RequestStatus.READY, reopened.queue().get(0).status());
         boolean audited = world.base().storage.readEvents().stream()
-                .map(JsonNode::toString)
-                .anyMatch(line -> line.contains("REQUEST_CREATED") && line.contains("F-1"));
+                .anyMatch(event -> "REQUEST_CREATED".equals(event.path("action").asText())
+                        && "F-1".equals(event.path("folderNumber").asText())
+                        && "dr.who".equals(event.path("actor").asText()));
         assertTrue(audited, "Request creation must be audited.");
     }
 }

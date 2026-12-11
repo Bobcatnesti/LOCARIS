@@ -50,6 +50,8 @@ class IdentityRoleAcceptanceTest {
                     () -> world.employees.create(admin, "dr.two", "Dr. Two", Roles.DOCTOR, "h-2001",
                             "", "Mon-Fri", "doctor123", "recover123"));
             assertTrue(error.getMessage().contains("already assigned"));
+            assertTrue(world.employees.findByUsername("dr.two").isEmpty(),
+                    "A rejected duplicate must not be persisted.");
         }
     }
 
@@ -77,6 +79,8 @@ class IdentityRoleAcceptanceTest {
             assertThrows(IllegalArgumentException.class,
                     () -> world.employees.create(admin, "someone", "Someone", "Wizard",
                             "H-4001", "", "", "password123", "recover123"));
+            assertTrue(world.employees.findByUsername("someone").isEmpty(),
+                    "An invalid-role account must not be persisted.");
         }
     }
 
@@ -93,6 +97,10 @@ class IdentityRoleAcceptanceTest {
             assertThrows(SecurityException.class,
                     () -> world.employees.update(clerk, clerk.id(), "Changed", Roles.CLERK,
                             "H-5001", "Front desk", "", true));
+            assertTrue(world.employees.findByUsername("dr.bad").isEmpty(),
+                    "A non-admin create must not be persisted.");
+            assertEquals("Clerk One", world.employees.findById(clerk.id()).orElseThrow().displayName(),
+                    "A non-admin edit must not change the stored record.");
         }
     }
 
@@ -163,6 +171,10 @@ class IdentityRoleAcceptanceTest {
                     () -> world.employees.update(admin, admin.id(), "Records Administrator", Roles.CLERK,
                             admin.hospitalId(), "Records", "", true));
             assertEquals(Roles.ADMIN, world.employees.findByUsername("admin").orElseThrow().role());
+            assertThrows(IllegalArgumentException.class,
+                    () -> world.employees.setActive(admin, admin.id(), false));
+            assertTrue(world.employees.findByUsername("admin").orElseThrow().active(),
+                    "The sole administrator must stay active when deactivation is refused.");
 
             // With a second active administrator, demotion is allowed.
             Employee second = world.employees.create(admin, "admin.two", "Admin Two",

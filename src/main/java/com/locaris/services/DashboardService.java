@@ -33,13 +33,19 @@ public final class DashboardService {
     }
 
     public DashboardStats stats() throws java.io.IOException {
+        synchronized (storage) {
+            return statsLocked();
+        }
+    }
+
+    private DashboardStats statsLocked() throws java.io.IOException {
         List<FolderRecord> folders = storage.readList(Storage.FOLDERS, FolderRecord.class);
         PolicyService.Policies policy = policies == null
                 ? PolicyService.defaultValues() : policies.loadOrDefaults();
         LocalDate today = LocalDate.now(clock);
         Instant now = clock.instant();
         int borrowed = (int) folders.stream().filter(f -> f.status() == FolderStatus.BORROWED).count();
-        int overdue = (int) folders.stream().filter(this::isOverdue).count();
+        int overdue = (int) folders.stream().filter(folder -> isOverdue(folder, today)).count();
         int awaiting = (int) folders.stream()
                 .filter(f -> f.status() == FolderStatus.BORROWED)
                 .filter(f -> awaitingConfirmation(f, policy, today, now))
@@ -60,8 +66,12 @@ public final class DashboardService {
     }
 
     public boolean isOverdue(FolderRecord folder) {
+        return isOverdue(folder, LocalDate.now(clock));
+    }
+
+    private boolean isOverdue(FolderRecord folder, LocalDate today) {
         return folder.status() == FolderStatus.BORROWED && folder.dueDate() != null
-                && folder.dueDate().isBefore(LocalDate.now(clock));
+                && folder.dueDate().isBefore(today);
     }
 
     private static boolean awaitingConfirmation(FolderRecord folder, PolicyService.Policies policy,

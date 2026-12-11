@@ -25,6 +25,7 @@ public record FolderRequest(
         Instant fulfilledAt
 ) {
     public FolderRequest {
+        id = id == null ? "" : id;
         folderNumber = folderNumber == null ? "" : folderNumber;
         requesterEmployeeId = requesterEmployeeId == null ? "" : requesterEmployeeId;
         requesterName = requesterName == null ? "" : requesterName;

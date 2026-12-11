@@ -17,8 +17,11 @@ import com.locaris.services.ShelfService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import com.locaris.modules.Storage;
+
 import java.nio.file.Path;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -66,6 +69,19 @@ class ShelfCapacityAcceptanceTest {
         return world.archive().create(patient.id(), number, "A-01", world.admin().username());
     }
 
+    /** Fixture setup only: writes a folder state directly, bypassing service transitions under test elsewhere. */
+    private void replaceFolder(World world, FolderRecord updated) throws Exception {
+        List<FolderRecord> folders = new ArrayList<>(
+                world.base().storage.readList(Storage.FOLDERS, FolderRecord.class));
+        for (int i = 0; i < folders.size(); i++) {
+            if (folders.get(i).id().equals(updated.id())) {
+                folders.set(i, updated);
+                break;
+            }
+        }
+        world.base().storage.writeList(Storage.FOLDERS, folders);
+    }
+
     @Test
     void classificationBoundariesAre49Available50To59Crowded60Full61Over() throws Exception {
         World world = world();
@@ -77,8 +93,6 @@ class ShelfCapacityAcceptanceTest {
         assertEquals(ShelfService.CapacityStatus.CROWDED, world.shelves().status(shelf, 59));
         assertEquals(ShelfService.CapacityStatus.FULL, world.shelves().status(shelf, 60));
         assertEquals(ShelfService.CapacityStatus.OVER_CAPACITY, world.shelves().status(shelf, 61));
-        assertTrue(ShelfService.CapacityStatus.CROWDED.name().equalsIgnoreCase("Crowded"),
-                "The 50-59 label must be Crowded, not Cramped.");
     }
 
     @Test
@@ -95,6 +109,27 @@ class ShelfCapacityAcceptanceTest {
 
         assertDoesNotThrow(() -> world.circulation().checkout("F-1", world.doctor().displayName(),
                 "Ward A", "", TODAY.plusDays(3), world.admin().username()));
+
+        // FULL (3 on shelf) must not block either.
+        world.archive().create(patient.id(), "F-3", "S-01", world.admin().username());
+        world.archive().create(patient.id(), "F-4", "S-01", world.admin().username());
+        ShelfService.ShelfView full = world.shelves().views().stream()
+                .filter(row -> row.shelf().code().equals("S-01")).findFirst().orElseThrow();
+        assertEquals(ShelfService.CapacityStatus.FULL, full.status());
+        assertDoesNotThrow(() -> world.circulation().checkout("F-3", world.doctor().displayName(),
+                "Ward A", "", TODAY.plusDays(3), world.admin().username()));
+
+        // OVER_CAPACITY (more folders than the full threshold) must not
+        // block checkout or even folder creation: classification never blocks.
+        world.archive().create(patient.id(), "F-5", "S-01", world.admin().username());
+        world.archive().create(patient.id(), "F-6", "S-01", world.admin().username());
+        ShelfService.ShelfView over = world.shelves().views().stream()
+                .filter(row -> row.shelf().code().equals("S-01")).findFirst().orElseThrow();
+        assertEquals(ShelfService.CapacityStatus.OVER_CAPACITY, over.status());
+        assertDoesNotThrow(() -> world.archive().create(patient.id(), "F-7", "S-01",
+                world.admin().username()));
+        assertDoesNotThrow(() -> world.circulation().checkout("F-2", world.doctor().displayName(),
+                "Ward A", "", TODAY.plusDays(3), world.admin().username()));
     }
 
     @Test
@@ -106,12 +141,12 @@ class ShelfCapacityAcceptanceTest {
         FolderRecord missing = folder(world, "F-MISSING");
         FolderRecord archived = folder(world, "F-ARCHIVED");
 
-        world.archive().update(reserved.withReservation("req-1",
-                world.base().clock.instant().plusSeconds(3600)), world.admin().username());
-        world.archive().update(borrowed.withState(false, "", FolderStatus.BORROWED, "Dr. Who",
-                "Ward A", "", TODAY.plusDays(3), TODAY), world.admin().username());
-        world.archive().update(missing.withState(false, "", FolderStatus.MISSING, "", "", "",
-                null, TODAY).withMissingSince(TODAY), world.admin().username());
+        replaceFolder(world, reserved.withReservation("req-1",
+                world.base().clock.instant().plusSeconds(3600)));
+        replaceFolder(world, borrowed.withState(false, "", FolderStatus.BORROWED, "Dr. Who",
+                "Ward A", "", TODAY.plusDays(3), TODAY));
+        replaceFolder(world, missing.withState(false, "", FolderStatus.MISSING, "", "", "",
+                null, TODAY).withMissingSince(TODAY));
         world.archive().archive(archived, world.admin().username());
 
         ShelfService.ShelfView view = world.shelves().views().stream()
@@ -138,17 +173,17 @@ class ShelfCapacityAcceptanceTest {
     void dashboardCountsAwaitingReservedMissingAndArchiveCandidates() throws Exception {
         World world = world();
         FolderRecord awaiting = folder(world, "F-AWAIT");
-        world.archive().update(awaiting.withState(false, "", FolderStatus.BORROWED, "Dr. Who",
-                "Ward A", "", TODAY.minusDays(4), TODAY), world.admin().username());
+        replaceFolder(world, awaiting.withState(false, "", FolderStatus.BORROWED, "Dr. Who",
+                "Ward A", "", TODAY.minusDays(4), TODAY));
         FolderRecord missing = folder(world, "F-MISSING");
-        world.archive().update(missing.withState(false, "", FolderStatus.MISSING, "", "", "",
-                null, TODAY).withMissingSince(TODAY.minusDays(8)), world.admin().username());
+        replaceFolder(world, missing.withState(false, "", FolderStatus.MISSING, "", "", "",
+                null, TODAY).withMissingSince(TODAY.minusDays(8)));
         FolderRecord reserved = folder(world, "F-RESERVED");
-        world.archive().update(reserved.withReservation("req-1",
-                world.base().clock.instant().plusSeconds(3600)), world.admin().username());
+        replaceFolder(world, reserved.withReservation("req-1",
+                world.base().clock.instant().plusSeconds(3600)));
         FolderRecord candidate = folder(world, "F-CANDIDATE");
-        world.archive().update(candidate.withState(false, "", FolderStatus.ON_SHELF, "", "", "",
-                null, TODAY.minusMonths(6)), world.admin().username());
+        replaceFolder(world, candidate.withState(false, "", FolderStatus.ON_SHELF, "", "", "",
+                null, TODAY.minusMonths(6)));
         FolderRecord archived = folder(world, "F-ARCHIVED");
         world.archive().archive(archived, world.admin().username());
 
@@ -183,8 +218,8 @@ class ShelfCapacityAcceptanceTest {
         assertEquals(0, stats.awaitingConfirmation());
         assertEquals(0, stats.reserved());
         assertEquals(0, stats.archiveCandidates());
-        assertTrue(stats.patients() >= 1);
-        assertTrue(stats.availableShelves() >= 1);
+        assertEquals(1, stats.patients());
+        assertEquals(1, stats.availableShelves());
         assertEquals(List.of(), world.archive().candidates());
     }
 }

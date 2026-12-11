@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.locaris.identity.Roles;
 import com.locaris.models.Employee;
+import com.locaris.modules.Logs;
 import com.locaris.modules.Storage;
 
 import java.io.IOException;
@@ -48,6 +49,8 @@ public final class PolicyService {
 
     private final Storage storage;
     private final Clock clock;
+    private Policies cachedPolicies;
+    private String cachedStamp;
 
     public PolicyService(Storage storage) {
         this(storage, Clock.systemDefaultZone());
@@ -73,6 +76,16 @@ public final class PolicyService {
      * start is deterministic. A missing or unreadable file is recreated.
      */
     public Policies load() throws IOException {
+        synchronized (storage) {
+            return loadLocked();
+        }
+    }
+
+    private Policies loadLocked() throws IOException {
+        String stamp = stampOf(path());
+        if (cachedPolicies != null && stamp.equals(cachedStamp)) {
+            return cachedPolicies;
+        }
         ObjectNode node;
         try {
             node = storage.readObject(path());
@@ -110,7 +123,17 @@ public final class PolicyService {
         if (!repaired.equals(loaded) || node.size() != values(repaired).size()) {
             write(repaired);
         }
+        cachedPolicies = repaired;
+        cachedStamp = stampOf(path());
         return repaired;
+    }
+
+    private static String stampOf(Path path) {
+        try {
+            return java.nio.file.Files.getLastModifiedTime(path) + "|" + java.nio.file.Files.size(path);
+        } catch (IOException e) {
+            return "";
+        }
     }
 
     /** Convenience for render paths that must never fail because of config IO. */
@@ -127,6 +150,12 @@ public final class PolicyService {
      * value individually so the history can be reconstructed.
      */
     public Policies update(Employee actor, Policies requested) throws IOException {
+        synchronized (storage) {
+            return updateLocked(actor, requested);
+        }
+    }
+
+    private Policies updateLocked(Employee actor, Policies requested) throws IOException {
         // Re-read the actor from storage: a login-time snapshot must not keep
         // policy rights after the account was demoted or deactivated.
         String actorName = actor == null ? null : actor.username();
@@ -158,7 +187,13 @@ public final class PolicyService {
             event.put("newValue", String.valueOf(entry.getValue()));
             event.put("actor", actor.username());
             event.put("at", clock.instant().toString());
-            storage.appendEvent(event);
+            try {
+                storage.appendEvent(event);
+            } catch (IOException auditFailure) {
+                // The policy itself is already persisted; a lost audit
+                // append must not turn a successful update into a failure.
+                Logs.error("Failed to audit policy change for " + entry.getKey(), auditFailure);
+            }
         }
         return requested;
     }
@@ -257,6 +292,8 @@ public final class PolicyService {
         ObjectNode node = storage.getMapper().createObjectNode();
         values(policies).forEach(node::put);
         storage.write(path(), node);
+        cachedPolicies = policies;
+        cachedStamp = stampOf(path());
     }
 
     private Path path() {

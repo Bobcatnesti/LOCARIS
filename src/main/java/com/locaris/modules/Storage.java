@@ -17,9 +17,12 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.UUID;
 
 /** Thread-safe JSON and JSONL persistence for Single Mode. */
 public class Storage implements RecordStore {
@@ -31,6 +34,9 @@ public class Storage implements RecordStore {
     public static final String NOTIFICATIONS = "notifications.json";
     public static final String REQUESTS = "requests.json";
     public static final String AUDIT = "audit.jsonl";
+
+    /** Newest snapshots kept in {@code backups/}; older ones are pruned at backup time. */
+    private static final int MAX_BACKUP_SNAPSHOTS = 10;
 
     private final Path dataDirectory;
     private final ObjectMapper mapper;
@@ -44,10 +50,6 @@ public class Storage implements RecordStore {
                 // Tolerate unknown fields so newer/hand-edited JSON does not
                 // make the whole store unreadable; writes emit only known fields.
                 .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
-    }
-
-    public Storage() {
-        this(Path.of("data"));
     }
 
     public synchronized void initialize() throws IOException {
@@ -64,12 +66,21 @@ public class Storage implements RecordStore {
             backup();
         }
 
+        // Validate files that already exist instead of letting corrupt or
+        // empty records fail later inside unrelated services. Zero-byte and
+        // malformed files get a clear restore-from-backup instruction.
+        for (String file : List.of(EMPLOYEES, PATIENTS, FOLDERS, SHELVES, TRANSACTIONS, NOTIFICATIONS, REQUESTS)) {
+            Path path = recordPath(file);
+            if (Files.exists(path)) {
+                validateRecordFile(path);
+            }
+        }
+
         for (String file : List.of(EMPLOYEES, PATIENTS, FOLDERS, SHELVES, TRANSACTIONS, NOTIFICATIONS, REQUESTS)) {
             ensureJsonArray(recordPath(file));
         }
         ensureJsonObject(dataDirectory.resolve("config/system.json"));
         ensureJsonObject(dataDirectory.resolve("config/policies.json"));
-        Files.createDirectories(dataDirectory.resolve("events"));
         if (Files.notExists(eventPath(AUDIT))) {
             Files.createFile(eventPath(AUDIT));
         }
@@ -80,7 +91,29 @@ public class Storage implements RecordStore {
     }
 
     public Path getPath(String directory, String filename) {
-        return dataDirectory.resolve(directory).resolve(filename);
+        Path resolved = dataDirectory.resolve(directory).resolve(filename).normalize();
+        if (!resolved.startsWith(dataDirectory)) {
+            throw new IllegalArgumentException("Path escapes the data directory: " + directory + "/" + filename);
+        }
+        return resolved;
+    }
+
+    private void validateRecordFile(Path path) throws IOException {
+        if (Files.size(path) == 0) {
+            throw new IOException("Record file is empty: " + path
+                    + ". Restore it from the matching snapshot in backups/ before starting.");
+        }
+        JsonNode node;
+        try {
+            node = mapper.readTree(path.toFile());
+        } catch (JsonProcessingException e) {
+            throw new IOException("Record file contains invalid JSON: " + path
+                    + ". Restore it from the matching snapshot in backups/ before starting.", e);
+        }
+        if (node == null || (!node.isArray() && !node.isObject())) {
+            throw new IOException("Record file must contain a JSON array or object: " + path
+                    + ". Restore it from the matching snapshot in backups/ before starting.");
+        }
     }
 
     public Path recordPath(String filename) {
@@ -179,13 +212,43 @@ public class Storage implements RecordStore {
         Path temporary = Files.createTempFile(path.getParent(), path.getFileName().toString(), ".tmp");
         try {
             mapper.writeValue(temporary.toFile(), data);
-            try {
-                Files.move(temporary, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            } catch (AtomicMoveNotSupportedException e) {
-                Files.move(temporary, path, StandardCopyOption.REPLACE_EXISTING);
-            }
+            // Flush the temp file (and its directory entry after the move) so
+            // an acknowledged write survives a power loss, not just a crash.
+            syncFile(temporary);
+            moveAtomic(temporary, path);
+            syncDirectory(path.getParent());
         } finally {
-            Files.deleteIfExists(temporary);
+            try {
+                Files.deleteIfExists(temporary);
+            } catch (IOException ignored) {
+                // Cleanup must never mask the real write failure.
+            }
+        }
+    }
+
+    private static void moveAtomic(Path from, Path to) throws IOException {
+        try {
+            Files.move(from, to, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } catch (AtomicMoveNotSupportedException e) {
+            Files.move(from, to, StandardCopyOption.REPLACE_EXISTING);
+        }
+    }
+
+    private static void syncFile(Path file) throws IOException {
+        try (FileChannel channel = FileChannel.open(file, StandardOpenOption.WRITE)) {
+            channel.force(true);
+        }
+    }
+
+    private static void syncDirectory(Path directory) {
+        if (directory == null) {
+            return;
+        }
+        try (FileChannel channel = FileChannel.open(directory, StandardOpenOption.READ)) {
+            channel.force(true);
+        } catch (IOException | RuntimeException ignored) {
+            // Some platforms cannot fsync directories; the file sync above
+            // still guarantees the file contents themselves.
         }
     }
 
@@ -199,8 +262,13 @@ public class Storage implements RecordStore {
     public synchronized void appendEvent(JsonNode event) throws IOException {
         Files.createDirectories(eventPath(AUDIT).getParent());
         ObjectMapper eventMapper = mapper.copy().disable(SerializationFeature.INDENT_OUTPUT);
-        Files.writeString(eventPath(AUDIT), eventMapper.writeValueAsString(event) + System.lineSeparator(),
-                StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+        byte[] line = (eventMapper.writeValueAsString(event) + System.lineSeparator())
+                .getBytes(StandardCharsets.UTF_8);
+        try (FileChannel channel = FileChannel.open(eventPath(AUDIT),
+                StandardOpenOption.CREATE, StandardOpenOption.APPEND)) {
+            channel.write(ByteBuffer.wrap(line));
+            channel.force(true);
+        }
     }
 
     public synchronized List<JsonNode> readEvents() throws IOException {
@@ -209,8 +277,14 @@ public class Storage implements RecordStore {
         }
         List<JsonNode> events = new ArrayList<>();
         for (String line : Files.readAllLines(eventPath(AUDIT), StandardCharsets.UTF_8)) {
-            if (!line.isBlank()) {
+            if (line.isBlank()) {
+                continue;
+            }
+            try {
                 events.add(mapper.readTree(line));
+            } catch (JsonProcessingException tornLine) {
+                // A crash or full disk mid-append can leave one truncated
+                // final line. Skip it instead of losing the whole audit log.
             }
         }
         return events;
@@ -219,7 +293,10 @@ public class Storage implements RecordStore {
     public synchronized void backup() throws IOException {
         Path backupDir = dataDirectory.resolve("backups");
         Files.createDirectories(backupDir);
-        String stamp = java.time.LocalDateTime.now().toString().replace(':', '-');
+        // Random suffix keeps same-tick snapshots distinct; the ".complete"
+        // marker is written last so a partial snapshot is recognizable.
+        String stamp = java.time.LocalDateTime.now().toString().replace(':', '-')
+                + "-" + UUID.randomUUID().toString().substring(0, 8);
         List<Path> sources = new ArrayList<>();
         for (String file : List.of(EMPLOYEES, PATIENTS, FOLDERS, SHELVES, TRANSACTIONS, NOTIFICATIONS, REQUESTS)) {
             sources.add(recordPath(file));
@@ -229,14 +306,70 @@ public class Storage implements RecordStore {
         sources.add(dataDirectory.resolve("config/policies.json"));
         for (Path source : sources) {
             if (Files.exists(source)) {
-                Files.copy(source, backupDir.resolve(stamp + "-" + source.getFileName()),
-                        StandardCopyOption.REPLACE_EXISTING);
+                Path target = backupDir.resolve(stamp + "-" + source.getFileName());
+                Path temporary = Files.createTempFile(backupDir, stamp, ".tmp");
+                try {
+                    Files.copy(source, temporary, StandardCopyOption.REPLACE_EXISTING);
+                    moveAtomic(temporary, target);
+                } finally {
+                    try {
+                        Files.deleteIfExists(temporary);
+                    } catch (IOException ignored) {
+                        // See write(): cleanup must not mask the real failure.
+                    }
+                }
+            }
+        }
+        Files.createFile(backupDir.resolve(stamp + ".complete"));
+        pruneBackups(backupDir);
+    }
+
+    /** Keeps the newest {@link #MAX_BACKUP_SNAPSHOTS} snapshots and deletes older file sets. */
+    private void pruneBackups(Path backupDir) throws IOException {
+        List<Path> files;
+        try (var stream = Files.list(backupDir)) {
+            files = stream.filter(Files::isRegularFile).toList();
+        }
+        java.util.Set<String> stamps = new java.util.TreeSet<>(java.util.Comparator.reverseOrder());
+        for (Path file : files) {
+            stamps.add(backupStamp(file.getFileName().toString()));
+        }
+        java.util.Set<String> keep = new java.util.HashSet<>();
+        int kept = 0;
+        for (String stamp : stamps) {
+            if (kept++ >= MAX_BACKUP_SNAPSHOTS) {
+                break;
+            }
+            keep.add(stamp);
+        }
+        for (Path file : files) {
+            if (!keep.contains(backupStamp(file.getFileName().toString()))) {
+                try {
+                    Files.deleteIfExists(file);
+                } catch (IOException ignored) {
+                    // Pruning is best-effort housekeeping.
+                }
             }
         }
     }
 
+    private static String backupStamp(String fileName) {
+        if (fileName.endsWith(".complete")) {
+            return fileName.substring(0, fileName.length() - ".complete".length());
+        }
+        for (String known : List.of(EMPLOYEES, PATIENTS, FOLDERS, SHELVES, TRANSACTIONS,
+                NOTIFICATIONS, REQUESTS, AUDIT, "system.json", "policies.json")) {
+            String suffix = "-" + known;
+            if (fileName.endsWith(suffix)) {
+                return fileName.substring(0, fileName.length() - suffix.length());
+            }
+        }
+        return fileName;
+    }
+
+    /** Returns a copy so callers cannot reconfigure the shared internal mapper. */
     public ObjectMapper getMapper() {
-        return mapper;
+        return mapper.copy();
     }
 
 }

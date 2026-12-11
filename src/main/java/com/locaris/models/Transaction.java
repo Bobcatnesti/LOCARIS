@@ -15,4 +15,16 @@ public record Transaction(
         Instant timestamp,
         String note
 ) {
+    public Transaction {
+        id = id == null ? "" : id;
+        action = action == null ? "" : action;
+        folderNumber = folderNumber == null ? "" : folderNumber;
+        actor = actor == null ? "" : actor;
+        borrower = borrower == null ? "" : borrower;
+        department = department == null ? "" : department;
+        runner = runner == null ? "" : runner;
+        fromLocation = fromLocation == null ? "" : fromLocation;
+        toLocation = toLocation == null ? "" : toLocation;
+        note = note == null ? "" : note;
+    }
 }

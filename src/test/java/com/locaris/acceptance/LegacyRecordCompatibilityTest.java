@@ -48,12 +48,29 @@ class LegacyRecordCompatibilityTest {
                   "fromLocation":"A-01","toLocation":"borrowed",
                   "timestamp":"2025-01-01T00:00:00Z","note":"legacy entry"}]
                 """);
+        Files.writeString(original.recordPath(Storage.NOTIFICATIONS), """
+                [{"id":"n-1","recipientEmployeeId":"e-1","type":"REMINDER",
+                  "folderNumber":"F-00001","message":"legacy reminder"}]
+                """);
+        Files.writeString(original.recordPath(Storage.REQUESTS), """
+                [{"id":"r-1","folderNumber":"F-00001","requesterEmployeeId":"e-1",
+                  "requesterName":"Legacy Requester","department":"Ward A",
+                  "reserveOnReturn":false,"runner":"","reason":"",
+                  "createdAt":"2025-01-01T00:00:00Z","updatedAt":"2025-01-01T00:00:00Z"}]
+                """);
 
         Storage reopened = new Storage(dataDir);
         reopened.initialize();
 
         try (var backups = Files.list(dataDir.resolve("backups"))) {
-            assertTrue(backups.findAny().isPresent(), "Existing records should be backed up on startup.");
+            var files = backups.toList();
+            assertTrue(files.stream().anyMatch(file -> file.getFileName().toString().endsWith("-folders.json")),
+                    "Existing records should be backed up on startup.");
+            Path backedUpFolders = files.stream()
+                    .filter(file -> file.getFileName().toString().endsWith("-folders.json"))
+                    .findFirst().orElseThrow();
+            assertTrue(Files.readString(backedUpFolders).contains("F-00001"),
+                    "The startup backup must snapshot the legacy folder content.");
         }
 
         PatientService patients = new PatientService(reopened);
@@ -63,6 +80,8 @@ class LegacyRecordCompatibilityTest {
         Patient patient = patients.findByNumber("P-00001").orElseThrow();
         assertEquals("Legacy Patient", patient.fullName());
         assertNull(patient.dateOfBirth());
+        assertEquals("", patient.phone());
+        assertEquals("", patient.notes());
 
         Shelf shelf = shelves.findByCode("A-01").orElseThrow();
         assertEquals(50, shelf.crampedAt());
@@ -72,9 +91,25 @@ class LegacyRecordCompatibilityTest {
         assertEquals(FolderStatus.ON_SHELF, folder.status());
         assertFalse(folder.archived());
         assertEquals("", folder.borrower());
+        assertEquals("", folder.slotLabel());
+        assertNull(folder.missingSince());
+        assertEquals("", folder.claimByEmployeeId());
+        assertEquals("", folder.reservedForRequestId());
+        assertNull(folder.reservedUntil());
 
         Transaction transaction = reopened.readList(Storage.TRANSACTIONS, Transaction.class).get(0);
         assertEquals("CHECKOUT", transaction.action());
         assertEquals("legacy entry", transaction.note());
+
+        var notification = reopened.readList(Storage.NOTIFICATIONS,
+                com.locaris.models.Notification.class).get(0);
+        assertEquals("REMINDER", notification.type());
+        assertNull(notification.createdAt());
+        assertNull(notification.readAt());
+
+        var request = reopened.readList(Storage.REQUESTS,
+                com.locaris.models.FolderRequest.class).get(0);
+        assertEquals("ROUTINE", request.priority().name());
+        assertEquals("QUEUED", request.status().name());
     }
 }

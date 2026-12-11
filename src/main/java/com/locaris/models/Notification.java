@@ -13,6 +13,7 @@ public record Notification(
         Instant readAt
 ) {
     public Notification {
+        id = id == null ? "" : id;
         recipientEmployeeId = recipientEmployeeId == null ? "" : recipientEmployeeId;
         type = type == null ? "" : type;
         folderNumber = folderNumber == null ? "" : folderNumber;

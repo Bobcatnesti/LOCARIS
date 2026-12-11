@@ -65,6 +65,8 @@ class SingleModePersistenceTest {
         assertEquals(FolderStatus.ON_SHELF, returned.status());
         assertEquals(0, new DashboardService(storage, shelves).stats().borrowed());
         assertTrue(storage.readEvents().stream().anyMatch(node -> "CHECKOUT".equals(node.get("action").asText())));
+        assertTrue(storage.readEvents().stream().anyMatch(node -> "RETURN".equals(node.get("action").asText())),
+                "Return must append a RETURN audit event.");
     }
 
     @Test
@@ -78,9 +80,20 @@ class SingleModePersistenceTest {
         assertFalse(auth.authenticate("records", "wrong-password").isPresent());
         assertThrows(IllegalArgumentException.class, () -> auth.register("records", "Duplicate", "Clerk", "correct-horse", "recovery-code"));
 
-        auth.recover("records", "recovery-code", "new-password");
+        auth.recover("records", "recovery-code", "new-password", "replacement-recovery");
         assertTrue(auth.authenticate("records", "new-password").isPresent());
-        assertNotNull(storage.readList(Storage.EMPLOYEES, com.locaris.models.Employee.class).get(0).passwordHash());
+        assertThrows(IllegalArgumentException.class,
+                () -> auth.recover("records", "recovery-code", "another-password", "another-recovery"),
+                "The pre-rotation recovery code must no longer work.");
+
+        var stored = storage.readList(Storage.EMPLOYEES, com.locaris.models.Employee.class).get(0);
+        assertNotNull(stored.passwordHash());
+        assertTrue(stored.passwordHash().startsWith("pbkdf2-sha256$120000$"),
+                "Passwords must be stored as PBKDF2 hashes: " + stored.passwordHash());
+        assertFalse(stored.passwordHash().contains("new-password"));
+        assertTrue(stored.recoveryHash().startsWith("pbkdf2-sha256$120000$"),
+                "Recovery codes must be stored as PBKDF2 hashes.");
+        assertFalse(stored.recoveryHash().contains("replacement-recovery"));
     }
 
     @Test
@@ -106,8 +119,11 @@ class SingleModePersistenceTest {
         storage.backup();
 
         try (var files = Files.list(dataDir.resolve("backups"))) {
-            assertEquals(10, files.count(),
-                    "Records (7), audit (1), and config (2) are all backed up.");
+            var all = files.toList();
+            assertEquals(11, all.size(),
+                    "Records (7), audit (1), config (2), and the completion marker are all backed up.");
+            assertTrue(all.stream().anyMatch(file -> file.getFileName().toString().endsWith(".complete")),
+                    "A completed snapshot carries its .complete marker.");
         }
     }
 

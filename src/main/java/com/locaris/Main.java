@@ -16,6 +16,10 @@ public class Main {
     public static void main(String [] args) {
         int exitCode = 0;
         try {
+            // Initialize logging before parsing config so a Config failure
+            // (bad LOCARIS_DATA_MODE/LOCARIS_NODE_PORT) still lands in a log
+            // file; it is re-initialized to the configured path right after.
+            Logs.initialize(earlyLogPath());
             Config config = new Config();
             Path logPath = config.dataDirectory().resolve("logs/locaris.log");
             Logs.initialize(logPath);
@@ -104,6 +108,15 @@ public class Main {
         } catch (RuntimeException ignored) {
             // Stderr and the log file already carry the message.
         }
+    }
+
+    /** Best-effort log location usable before {@link Config} is parsed. */
+    private static Path earlyLogPath() {
+        String configured = System.getenv("LOCARIS_DATA_DIR");
+        Path base = configured == null || configured.isBlank()
+                ? Path.of("data")
+                : Path.of(configured);
+        return base.resolve("logs/locaris.log");
     }
 
     private static boolean checkPort(Config config) {

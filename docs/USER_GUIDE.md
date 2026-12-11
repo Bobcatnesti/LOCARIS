@@ -21,7 +21,7 @@ The first launch creates the local data folders and a starter account:
 
 Sign in, then use **Ctrl+R** to create a personal account. Keep credentials and recovery codes private.
 
-At the sign-in screen, **Ctrl+F** opens account recovery. Enter the account name, its recovery code, and a new password. After creating a personal account, you can use this flow to replace the starter `admin` password with a private one; the initial recovery code is `LOCARIS1` unless it has already been changed.
+At the sign-in screen, **Ctrl+F** opens account recovery. Enter the account name, its recovery code, a new password, and a new recovery code. After creating a personal account, you can use this flow to replace the starter `admin` password and recovery code with private ones; the initial recovery code is `LOCARIS1` until it is rotated through this same recovery flow.
 
 To use a different data directory in PowerShell, set it before launching:
 
@@ -30,7 +30,7 @@ $env:LOCARIS_DATA_DIR = "C:\LOCARIS-data"
 mvn exec:java "-Dexec.mainClass=com.locaris.Main"
 ```
 
-The default data directory is `.\data` under the folder from which LOCARIS is launched. The environment variable is read by the Java process; a `.env` file is not loaded automatically.
+By default the data directory is the `data` folder beside the project/jar LOCARIS was launched from, so double-clicking the packaged jar reuses that database instead of creating one in the working directory. An explicit relative `LOCARIS_DATA_DIR` is resolved against the working directory. The environment variable is read by the Java process; a `.env` file is not loaded automatically.
 
 ## 2. Keyboard basics
 
@@ -130,7 +130,7 @@ Press **5** in the menu (or **Alt+Q**) to open the request queue. Press `n` to r
 
 ### Archive
 
-Use `a` on a selected on-shelf folder to archive it. Archived folders remain searchable. Use `a` again in Find Folder or `r` on **7 Archive** to restore a folder to its original shelf. A folder must be on the shelf before it can be archived.
+Use `a` on a selected on-shelf folder to archive it. Archived folders remain searchable, but they cannot be checked out or requested until they are restored. Use `a` again in Find Folder or `r` on **7 Archive** to restore a folder to its original shelf. A folder must be on the shelf before it can be archived.
 
 **Archive candidates (Alt+A):** folders with no activity for the configured number of months (6 by default; change it with **Alt+P**) are listed as archive candidates. Borrowed, missing, reserved, and already archived folders are never listed. A Records Officer or administrator presses Space to select folders, `a` to approve the selected folders (or the highlighted one), or `p` to approve all candidates. Every approval is audited. Archiving is never automatic.
 

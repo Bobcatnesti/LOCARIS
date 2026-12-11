@@ -31,15 +31,19 @@ public final class Config {
     public Config() {
         this.mode = Optional.ofNullable(System.getenv("LOCARIS_MODE"))
                 .orElse("single")
+                .trim()
                 .toLowerCase(Locale.ROOT);
         this.dataMode = parseDataMode(System.getenv("LOCARIS_DATA_MODE"));
 
-        this.nodeId = Optional.ofNullable(System.getenv("LOCARIS_NODE_ID"))
-                .orElse("unknown-node")
-                .toLowerCase(Locale.ROOT);
+        String configuredNodeId = System.getenv("LOCARIS_NODE_ID");
+        this.nodeId = configuredNodeId == null || configuredNodeId.isBlank()
+                ? "unknown-node"
+                : configuredNodeId.trim().toLowerCase(Locale.ROOT);
 
-        this.nodeIp = Optional.ofNullable(System.getenv("LOCARIS_NODE_IP"))
-                .orElse("127.0.0.1");
+        String configuredNodeIp = System.getenv("LOCARIS_NODE_IP");
+        this.nodeIp = configuredNodeIp == null || configuredNodeIp.isBlank()
+                ? "127.0.0.1"
+                : configuredNodeIp.trim();
 
         String configuredPort = Optional.ofNullable(System.getenv("LOCARIS_NODE_PORT")).orElse("6403");
         // Single Mode does not open a listener, so network-only configuration
@@ -62,7 +66,7 @@ public final class Config {
         }
         if (!dataDirConfigured) {
             // Default (env unset): beside the launch artifact, not the
-            // working directory — double-clicking target/locaris.jar must
+            // working directory — double-clicking the packaged jar must
             // not silently create a separate target/data database.
             Path besideCodeSource = defaultDataDirBesideCodeSource();
             if (besideCodeSource != null) {
@@ -112,6 +116,8 @@ public final class Config {
             }
             return dir.resolve("data");
         } catch (Exception e) {
+            System.err.println("LOCARIS: could not resolve the data directory beside the launch "
+                    + "artifact (" + e + "); falling back to ./data.");
             return null;
         }
     }

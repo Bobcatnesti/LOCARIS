@@ -22,15 +22,16 @@ import java.nio.file.Path;
 import java.util.List;
 
 /**
- * Creates a deterministic, clearly fictional demo dataset.
+ * Creates a clearly fictional demo dataset whose relative overdue/archived
+ * states are computed from the run date.
  *
- * <p>Target: 20 employee accounts, 4 shelves, and 153 folders. The three
+ * <p>Target: 20 employee accounts, 4 shelves, and 153 demo folders. The three
  * primary demo logins are {@code admin/admin123}, {@code doctor/doctor123}, and
  * {@code reception/reception123}. The seeder is idempotent: rerunning it fills
- * only the missing records and never overwrites user data.</p>
+ * only missing demo records, repairs a half-applied demo folder pattern, and
+ * never counts or mutates non-demo records.</p>
  */
 public final class DemoDataSeeder {
-    private static final int TARGET_ACCOUNTS = 20;
     private static final int TARGET_FOLDERS = 153;
     private static final List<String> SHELF_CODES = List.of("DEMO-A", "DEMO-B", "DEMO-C", "DEMO-D");
     private static final List<String> WARDS = List.of("Ward A", "Ward B", "Ward C", "Ward D");
@@ -43,8 +44,20 @@ public final class DemoDataSeeder {
         seed(new Config().dataDirectory());
     }
 
-    /** Seeds the deterministic demo dataset into any data directory. */
+    /**
+     * Seeds the demo dataset into any data directory under the same
+     * single-instance lock the application uses, so the standalone
+     * {@code main} can never seed underneath a running instance.
+     */
     public static void seed(Path dataDirectory) throws Exception {
+        try (LocarisApplication.InstanceLock lock =
+                     LocarisApplication.acquireSingleInstanceLock(dataDirectory)) {
+            seedLocked(dataDirectory);
+        }
+    }
+
+    /** Seeds assuming the caller already holds the data directory's instance lock. */
+    static void seedLocked(Path dataDirectory) throws Exception {
         Storage storage = new Storage(dataDirectory);
         storage.initialize();
 
@@ -91,9 +104,9 @@ public final class DemoDataSeeder {
     }
 
     private static void fillAccounts(EmployeeService employees, Employee admin) throws Exception {
-        List<DemoAccount> templates = accountTemplates();
-        for (DemoAccount template : templates) {
-            if (employees.list().size() >= TARGET_ACCOUNTS) return;
+        // Idempotent by username: every demo template is ensured regardless
+        // of how many non-demo accounts the directory already contains.
+        for (DemoAccount template : accountTemplates()) {
             ensureAccount(employees, admin, template.username(), template.displayName(), template.role(),
                     template.hospitalId(), template.department(), template.schedule(), template.password());
         }
@@ -112,14 +125,33 @@ public final class DemoDataSeeder {
                                    List<Employee> nurses) throws Exception {
         int added = 0;
         LocalDate today = LocalDate.now();
-        java.util.Set<String> existingFolders = new java.util.HashSet<>();
+        // Only demo folders count toward the demo target: pointing demo mode
+        // at a populated directory must neither skip the dataset nor mutate
+        // real records while claiming them for demo doctors.
+        java.util.Map<String, FolderRecord> existingDemoFolders = new java.util.HashMap<>();
         for (FolderRecord existing : archive.list()) {
-            existingFolders.add(existing.folderNumber());
+            if (existing.folderNumber().startsWith("DEMO-F-")) {
+                existingDemoFolders.put(existing.folderNumber(), existing);
+            }
         }
-        for (int index = 1; existingFolders.size() < TARGET_FOLDERS && index <= TARGET_FOLDERS * 2; index++) {
+        for (int index = 1; existingDemoFolders.size() < TARGET_FOLDERS && index <= TARGET_FOLDERS * 2; index++) {
             String patientNumber = String.format("DEMO-P-%04d", index);
             String folderNumber = String.format("DEMO-F-%04d", 1000 + index);
-            if (existingFolders.contains(folderNumber)) continue;
+
+            String ward = WARDS.get((index - 1) % WARDS.size());
+            String borrower = doctors.isEmpty() ? "Dr. Demo" : doctors.get(index % doctors.size()).displayName();
+            String runner = nurses.isEmpty() ? "" : nurses.get(index % nurses.size()).displayName();
+
+            FolderRecord existing = existingDemoFolders.get(folderNumber);
+            if (existing != null) {
+                // Repair a half-applied pattern from an interrupted seed:
+                // a still-fresh demo folder gets its intended state now.
+                if (!existing.archived() && existing.status() == FolderStatus.ON_SHELF) {
+                    applySeedPattern(index, existing, borrower, ward, runner,
+                            archive, circulation, admin, today);
+                }
+                continue;
+            }
 
             Patient patient = patients.findByNumber(patientNumber).orElse(null);
             if (patient == null) {
@@ -130,25 +162,29 @@ public final class DemoDataSeeder {
 
             String shelfCode = SHELF_CODES.get((index - 1) % SHELF_CODES.size());
             FolderRecord folder = archive.create(patient.id(), folderNumber, shelfCode, admin.username());
-            existingFolders.add(folderNumber);
+            existingDemoFolders.put(folderNumber, folder);
             added++;
 
-            String ward = WARDS.get((index - 1) % WARDS.size());
-            String borrower = doctors.isEmpty() ? "Dr. Demo" : doctors.get(index % doctors.size()).displayName();
-            String runner = nurses.isEmpty() ? "" : nurses.get(index % nurses.size()).displayName();
-
-            if (index % 13 == 0) {
-                FolderRecord archived = archive.archive(folder, admin.username());
-                circulation.archiveEvent(folder, archived, admin.username());
-            } else if (index % 11 == 0) {
-                circulation.checkout(folderNumber, borrower, ward, runner, today.minusDays(9), admin.username());
-            } else if (index % 7 == 0) {
-                circulation.checkout(folderNumber, borrower, ward, runner, today.minusDays(4), admin.username());
-            } else if (index % 5 == 0) {
-                circulation.checkout(folderNumber, borrower, ward, runner, today.minusDays(2), admin.username());
-            }
+            applySeedPattern(index, folder, borrower, ward, runner, archive, circulation, admin, today);
         }
         return added;
+    }
+
+    /** Applies the deterministic per-index demo state: every 13th folder archived, others loaned overdue. */
+    private static void applySeedPattern(int index, FolderRecord folder, String borrower, String ward,
+                                         String runner, ArchiveService archive,
+                                         CirculationService circulation, Employee admin,
+                                         LocalDate today) throws Exception {
+        if (index % 13 == 0) {
+            FolderRecord archived = archive.archive(folder, admin.username());
+            circulation.archiveEvent(folder, archived, admin.username());
+        } else if (index % 11 == 0) {
+            circulation.checkout(folder.folderNumber(), borrower, ward, runner, today.minusDays(9), admin.username());
+        } else if (index % 7 == 0) {
+            circulation.checkout(folder.folderNumber(), borrower, ward, runner, today.minusDays(4), admin.username());
+        } else if (index % 5 == 0) {
+            circulation.checkout(folder.folderNumber(), borrower, ward, runner, today.minusDays(2), admin.username());
+        }
     }
 
     private static void seedClaims(MissingService missing, ArchiveService archive, Employee admin,
@@ -158,6 +194,11 @@ public final class DemoDataSeeder {
         int missingClaims = 0;
         int borrowedClaims = 0;
         for (FolderRecord folder : archive.list()) {
+            // Claims are demo garnish only: never claim real folders that
+            // happen to live in the same directory.
+            if (!folder.folderNumber().startsWith("DEMO-F-")) {
+                continue;
+            }
             if (folder.status() == FolderStatus.MISSING && missingClaims < 4) {
                 missing.claim(admin, folder.folderNumber(), doctor.id());
                 missingClaims++;

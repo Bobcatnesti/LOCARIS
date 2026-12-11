@@ -82,6 +82,11 @@ class BarcodeAcceptanceTest {
         int[] stop = BarcodeService.pattern(106);
         assertEquals(7, stop.length);
         assertArrayEquals(new int[]{2, 3, 3, 1, 1, 1, 2}, stop);
+        // Exact standard patterns pin the table itself, so swapping two
+        // equal-width entries cannot pass silently.
+        assertArrayEquals(new int[]{2, 1, 2, 2, 2, 2}, BarcodeService.pattern(0), "Symbol 0 (space)");
+        assertArrayEquals(new int[]{1, 1, 1, 3, 2, 3}, BarcodeService.pattern(33), "Symbol 33 ('A')");
+        assertArrayEquals(new int[]{2, 1, 1, 2, 1, 4}, BarcodeService.pattern(104), "Start B");
     }
 
     @Test
@@ -137,6 +142,24 @@ class BarcodeAcceptanceTest {
         assertNotNull(image, "The exported label must be a readable PNG.");
         assertTrue(image.getWidth() > 100);
         assertTrue(image.getHeight() > 150);
+        assertTrue(darkPixels(image) > 1000,
+                "Label image must contain rendered bars/text, not a blank page.");
+    }
+
+    private static int darkPixels(BufferedImage image) {
+        int dark = 0;
+        for (int y = 0; y < image.getHeight(); y++) {
+            for (int x = 0; x < image.getWidth(); x++) {
+                int rgb = image.getRGB(x, y);
+                int red = (rgb >> 16) & 0xFF;
+                int green = (rgb >> 8) & 0xFF;
+                int blue = rgb & 0xFF;
+                if (red < 80 && green < 80 && blue < 80) {
+                    dark++;
+                }
+            }
+        }
+        return dark;
     }
 
     @Test
@@ -149,5 +172,9 @@ class BarcodeAcceptanceTest {
 
         assertTrue(Files.exists(label));
         assertTrue(archived.archived());
+        BufferedImage image = ImageIO.read(label.toFile());
+        assertNotNull(image, "Archived folder label must be a readable PNG.");
+        assertTrue(darkPixels(image) > 1000,
+                "Archived folder label must contain rendered bars/text.");
     }
 }

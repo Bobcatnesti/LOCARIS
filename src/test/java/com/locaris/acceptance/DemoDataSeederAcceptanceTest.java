@@ -35,6 +35,20 @@ class DemoDataSeederAcceptanceTest {
         assertLogin(auth, "nurse1", "demo1234", "Nurse", true);
         assertLogin(auth, "clerk1", "demo1234", "Clerk", true);
 
+        // Every seeded account (not just the first six) must sign in with
+        // its documented password.
+        for (Employee employee : storage.readList(Storage.EMPLOYEES, Employee.class)) {
+            String password = switch (employee.username()) {
+                case "admin" -> "admin123";
+                case "doctor" -> "doctor123";
+                case "reception" -> "reception123";
+                case "records" -> "records123";
+                default -> "demo1234";
+            };
+            assertTrue(auth.authenticate(employee.username(), password).isPresent(),
+                    employee.username() + " should be able to sign in.");
+        }
+
         assertEquals(20, storage.readList(Storage.EMPLOYEES, Employee.class).size());
         assertEquals(4, storage.readList(Storage.SHELVES, Shelf.class).size());
         assertEquals(153, storage.readList(Storage.FOLDERS, FolderRecord.class).size());

@@ -38,6 +38,6 @@ class ConfigDataModeTest {
         IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
                 () -> Config.parseDataMode("staging"));
         assertTrue(error.getMessage().contains("LOCARIS_DATA_MODE"), error.getMessage());
-        assertFalse(Config.DATA_MODE_DEMO.equals(Config.DATA_MODE_PRODUCTION));
+        assertTrue(error.getMessage().contains("staging"), error.getMessage());
     }
 }

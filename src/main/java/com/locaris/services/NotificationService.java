@@ -5,6 +5,7 @@ import com.locaris.models.Employee;
 import com.locaris.models.Notification;
 import com.locaris.modules.Storage;
 import com.locaris.storage.RecordStore;
+import com.locaris.utils.Validation;
 
 import java.io.IOException;
 import java.time.Clock;
@@ -22,7 +23,6 @@ import java.util.Optional;
  */
 public final class NotificationService {
     public static final String REMINDER = "REMINDER";
-    public static final String OVERDUE = "OVERDUE";
     public static final String AWAITING_CONFIRMATION = "AWAITING_CONFIRMATION";
     public static final String MISSING = "MISSING";
     public static final String CLAIM_RECORDED = "CLAIM_RECORDED";
@@ -81,7 +81,11 @@ public final class NotificationService {
     private Notification sendLocked(String recipientEmployeeId, String type, String folderNumber, String message)
             throws IOException {
         Notification notification = new Notification(UuidGenerator.generateV7().toString(),
-                recipientEmployeeId, type, folderNumber, message, clock.instant(), null);
+                Validation.required(recipientEmployeeId, "Recipient employee ID"),
+                Validation.required(type, "Notification type"),
+                Validation.optional(folderNumber),
+                Validation.required(message, "Notification message"),
+                clock.instant(), null);
         List<Notification> notifications = new ArrayList<>(list());
         notifications.add(notification);
         storage.writeList(Storage.NOTIFICATIONS, notifications);
@@ -94,6 +98,7 @@ public final class NotificationService {
         return list().stream()
                 .filter(notification -> notification.type().equals(type))
                 .filter(notification -> notification.folderNumber().equalsIgnoreCase(folderNumber))
+                .filter(notification -> notification.createdAt() != null)
                 .anyMatch(notification -> LocalDate.ofInstant(notification.createdAt(), clock.getZone())
                         .equals(today));
     }
@@ -103,6 +108,7 @@ public final class NotificationService {
         return list().stream()
                 .filter(notification -> notification.type().equals(type))
                 .filter(notification -> notification.folderNumber().equalsIgnoreCase(folderNumber))
+                .filter(notification -> notification.createdAt() != null)
                 .filter(notification -> notification.recipientEmployeeId().equals(recipientEmployeeId))
                 .anyMatch(notification -> LocalDate.ofInstant(notification.createdAt(), clock.getZone())
                         .equals(today));
@@ -113,6 +119,7 @@ public final class NotificationService {
         return list().stream()
                 .filter(notification -> REMINDER.equals(notification.type()))
                 .filter(notification -> notification.folderNumber().equalsIgnoreCase(folderNumber))
+                .filter(notification -> notification.createdAt() != null)
                 .map(Notification::createdAt)
                 .max(Comparator.naturalOrder());
     }
@@ -124,6 +131,9 @@ public final class NotificationService {
     }
 
     private Notification markReadLocked(Employee recipient, String notificationId) throws IOException {
+        if (recipient == null) {
+            throw new IllegalArgumentException("Recipient is required.");
+        }
         List<Notification> notifications = new ArrayList<>(list());
         for (int i = 0; i < notifications.size(); i++) {
             Notification notification = notifications.get(i);
@@ -147,6 +157,9 @@ public final class NotificationService {
     }
 
     private int markAllReadLocked(Employee recipient) throws IOException {
+        if (recipient == null) {
+            throw new IllegalArgumentException("Recipient is required.");
+        }
         List<Notification> notifications = new ArrayList<>(list());
         Instant now = clock.instant();
         int changed = 0;

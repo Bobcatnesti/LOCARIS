@@ -14,8 +14,11 @@ import com.locaris.services.ShelfService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import com.locaris.modules.Storage;
+
 import java.nio.file.Path;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -65,11 +68,25 @@ class ArchivePolicyAcceptanceTest {
         return world.archive().create(patient.id(), number, "A-01", world.admin().username());
     }
 
+    /** Fixture setup only: writes the folder state directly to storage. */
+    private void replaceFolder(World world, FolderRecord updated) throws Exception {
+        List<FolderRecord> folders = new ArrayList<>(
+                world.base().storage.readList(Storage.FOLDERS, FolderRecord.class));
+        for (int i = 0; i < folders.size(); i++) {
+            if (folders.get(i).id().equals(updated.id())) {
+                folders.set(i, updated);
+                break;
+            }
+        }
+        world.base().storage.writeList(Storage.FOLDERS, folders);
+    }
+
     private FolderRecord withActivity(World world, FolderRecord folder, LocalDate lastActivity)
             throws Exception {
         FolderRecord updated = folder.withState(folder.archived(), folder.archiveBox(), folder.status(),
                 folder.borrower(), folder.department(), folder.runner(), folder.dueDate(), lastActivity);
-        return world.archive().update(updated, world.admin().username());
+        replaceFolder(world, updated);
+        return updated;
     }
 
     @Test
@@ -95,15 +112,19 @@ class ArchivePolicyAcceptanceTest {
         FolderRecord archived = folder(world, "F-ARCHIVED");
         LocalDate old = TODAY.minusMonths(9);
 
-        borrowed = world.archive().update(borrowed.withState(false, "", FolderStatus.BORROWED,
-                "Dr. Holder", "Ward A", "", TODAY.minusDays(1), old), world.admin().username());
-        missing = world.archive().update(missing.withState(false, "", FolderStatus.MISSING,
-                "", "", "", null, old).withMissingSince(TODAY.minusDays(10)), world.admin().username());
-        reserved = world.archive().update(reserved.withReservation("req-1",
-                world.base().clock.instant().plusSeconds(3600)), world.admin().username());
+        borrowed = borrowed.withState(false, "", FolderStatus.BORROWED,
+                "Dr. Holder", "Ward A", "", TODAY.minusDays(1), old);
+        replaceFolder(world, borrowed);
+        missing = missing.withState(false, "", FolderStatus.MISSING,
+                "", "", "", null, old).withMissingSince(TODAY.minusDays(10));
+        replaceFolder(world, missing);
+        reserved = reserved.withReservation("req-1",
+                world.base().clock.instant().plusSeconds(3600));
+        replaceFolder(world, reserved);
         reserved = withActivity(world, reserved, old);
-        archived = world.archive().update(archived.withState(true, "ARC-01", FolderStatus.ON_SHELF,
-                "", "", "", null, old), world.admin().username());
+        archived = archived.withState(true, "ARC-01", FolderStatus.ON_SHELF,
+                "", "", "", null, old);
+        replaceFolder(world, archived);
 
         assertTrue(world.archive().candidates().isEmpty(),
                 "Only idle on-shelf folders without a live hold may be archived.");
@@ -130,9 +151,10 @@ class ArchivePolicyAcceptanceTest {
         assertTrue(world.archive().findByNumber("F-2").orElseThrow().archived());
         assertTrue(world.archive().candidates().isEmpty());
 
-        boolean audited = world.base().storage.readEvents().stream().map(JsonNode::toString)
-                .filter(line -> line.contains("ARCHIVE_APPROVED"))
-                .anyMatch(line -> line.contains("F-1") && line.contains("records"));
+        boolean audited = world.base().storage.readEvents().stream()
+                .anyMatch(event -> "ARCHIVE_APPROVED".equals(event.path("action").asText())
+                        && "F-1".equals(event.path("folderNumber").asText())
+                        && "records".equals(event.path("actor").asText()));
         assertTrue(audited, "Batch approval must be audited per folder with the actor.");
 
         FolderRecord restored = world.archive().restore(
@@ -161,7 +183,7 @@ class ArchivePolicyAcceptanceTest {
 
         FolderRecord borrowedNow = candidate.withState(false, "", FolderStatus.BORROWED,
                 "Dr. Holder", "Ward A", "", TODAY.plusDays(3), TODAY);
-        world.archive().update(borrowedNow, world.admin().username());
+        replaceFolder(world, borrowedNow);
 
         List<FolderRecord> approved = world.archive().approveCandidates(world.records(),
                 List.of(candidate.id()));

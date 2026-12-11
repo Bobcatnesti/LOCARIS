@@ -50,6 +50,10 @@ public final class LocarisApplication implements AutoCloseable {
     private final BarcodeService barcodes;
     private final ScheduledExecutorService lifecycle;
     private InstanceLock instanceLock;
+    private volatile boolean closed;
+
+    private static Thread.UncaughtExceptionHandler shutdownRaceHandler;
+    private static Thread.UncaughtExceptionHandler previousUncaughtExceptionHandler;
 
     private LocarisApplication(Config config, Storage storage, AuthenticationService authentication,
                                PatientService patients, ShelfService shelves, ArchiveService archive,
@@ -89,44 +93,56 @@ public final class LocarisApplication implements AutoCloseable {
         // even write a backup snapshot.
         Files.createDirectories(config.dataDirectory());
         InstanceLock lock = acquireSingleInstanceLock(config.dataDirectory());
-        Clock clock = Clock.systemDefaultZone();
-        Storage storage = new Storage(config.dataDirectory());
-        storage.initialize();
-        if (config.isDemoMode()) {
-            // Demo mode: generate the deterministic fictional dataset so the
-            // app is explorable immediately. Production mode starts empty
-            // (bootstrap administrator only) and real records are added
-            // manually through the TUI. Seeding is idempotent.
-            try {
-                DemoDataSeeder.seed(config.dataDirectory());
-            } catch (IOException failure) {
-                throw failure;
-            } catch (Exception failure) {
-                throw new IOException("Demo data seeding failed", failure);
+        try {
+            Clock clock = Clock.systemDefaultZone();
+            Storage storage = new Storage(config.dataDirectory());
+            storage.initialize();
+            if (config.isDemoMode()) {
+                // Demo mode: generate the deterministic fictional dataset so the
+                // app is explorable immediately. Production mode starts empty
+                // (bootstrap administrator only) and real records are added
+                // manually through the TUI. Seeding is idempotent and runs
+                // under the instance lock already held above.
+                try {
+                    DemoDataSeeder.seedLocked(config.dataDirectory());
+                } catch (IOException failure) {
+                    throw failure;
+                } catch (Exception failure) {
+                    throw new IOException("Demo data seeding failed", failure);
+                }
             }
+            AuthenticationService authentication = new AuthenticationService(storage, new PasswordService(), clock);
+            EmployeeService employees = new EmployeeService(storage, null, clock);
+            EmployeeInitializer.ensureDefaultEmployee(employees);
+            PatientService patients = new PatientService(storage, clock);
+            ShelfService shelves = new ShelfService(storage, clock);
+            PolicyService policies = new PolicyService(storage, clock);
+            policies.load();
+            ArchiveService archive = new ArchiveService(storage, patients, shelves, clock, policies);
+            CirculationService circulation = new CirculationService(storage, archive, clock, policies);
+            DashboardService dashboard = new DashboardService(storage, shelves, policies, archive, clock);
+            NotificationService notifications = new NotificationService(storage, clock);
+            MissingService missing = new MissingService(storage, archive, notifications, policies, clock);
+            RequestService requests = new RequestService(storage, archive, policies, notifications, clock);
+            circulation.setRequestHook(requests);
+            BarcodeService barcodes = new BarcodeService(storage.getDataDirectory(), archive);
+            missing.applyLifecycle();
+            requests.refresh();
+            Logs.log("Single Mode storage initialized at " + storage.getDataDirectory());
+            LocarisApplication application = new LocarisApplication(config, storage, authentication, patients, shelves,
+                    archive, circulation, dashboard, employees, policies, notifications, missing, requests, barcodes);
+            application.instanceLock = lock;
+            return application;
+        } catch (IOException | RuntimeException | Error failure) {
+            // Release the lock on any startup failure after acquisition;
+            // otherwise an in-JVM caller stays locked out until GC/exit.
+            try {
+                lock.close();
+            } catch (IOException closeFailure) {
+                failure.addSuppressed(closeFailure);
+            }
+            throw failure;
         }
-        AuthenticationService authentication = new AuthenticationService(storage, new PasswordService(), clock);
-        EmployeeService employees = new EmployeeService(storage, null, clock);
-        EmployeeInitializer.ensureDefaultEmployee(employees);
-        PatientService patients = new PatientService(storage, clock);
-        ShelfService shelves = new ShelfService(storage, clock);
-        PolicyService policies = new PolicyService(storage, clock);
-        policies.load();
-        ArchiveService archive = new ArchiveService(storage, patients, shelves, clock, policies);
-        CirculationService circulation = new CirculationService(storage, archive, clock, policies);
-        DashboardService dashboard = new DashboardService(storage, shelves, policies, archive, clock);
-        NotificationService notifications = new NotificationService(storage, clock);
-        MissingService missing = new MissingService(storage, archive, notifications, policies, clock);
-        RequestService requests = new RequestService(storage, archive, policies, notifications, clock);
-        circulation.setRequestHook(requests);
-        BarcodeService barcodes = new BarcodeService(storage.getDataDirectory(), archive);
-        missing.applyLifecycle();
-        requests.refresh();
-        Logs.log("Single Mode storage initialized at " + storage.getDataDirectory());
-        LocarisApplication application = new LocarisApplication(config, storage, authentication, patients, shelves,
-                archive, circulation, dashboard, employees, policies, notifications, missing, requests, barcodes);
-        application.instanceLock = lock;
-        return application;
     }
 
     /** Holds the per-data-directory lock for the lifetime of the process. */
@@ -152,18 +168,30 @@ public final class LocarisApplication implements AutoCloseable {
     static InstanceLock acquireSingleInstanceLock(Path dataDir) throws IOException {
         Path lockFile = dataDir.resolve("locaris.lock");
         FileChannel channel = FileChannel.open(lockFile, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+        String alreadyRunning = "LOCARIS is already running for data directory " + dataDir
+                + ". Close the other terminal window first.";
         try {
-            FileLock lock = channel.tryLock();
+            FileLock lock;
+            try {
+                lock = channel.tryLock();
+            } catch (OverlappingFileLockException e) {
+                throw new IOException(alreadyRunning, e);
+            }
             if (lock == null) {
-                channel.close();
-                throw new IOException("LOCARIS is already running for data directory " + dataDir
-                        + ". Close the other terminal window first.");
+                throw new IOException(alreadyRunning);
             }
             return new InstanceLock(channel, lock);
-        } catch (OverlappingFileLockException e) {
+        } catch (IOException | RuntimeException failure) {
+            closeQuietly(channel, failure);
+            throw failure;
+        }
+    }
+
+    private static void closeQuietly(FileChannel channel, Throwable primary) {
+        try {
             channel.close();
-            throw new IOException("LOCARIS is already running for data directory " + dataDir
-                    + ". Close the other terminal window first.", e);
+        } catch (IOException closeFailure) {
+            primary.addSuppressed(closeFailure);
         }
     }
 
@@ -189,18 +217,26 @@ public final class LocarisApplication implements AutoCloseable {
      * keeps the default uncaught-exception behavior.
      */
     static void installShutdownRaceGuard() {
-        Thread.setDefaultUncaughtExceptionHandler((thread, error) -> {
-            if (isBenignCommandExecutorShutdownRace(error)) {
-                try {
-                    Logs.log("Suppressed tui4j command-executor shutdown race in "
-                            + thread.getName() + ": " + error);
-                } catch (RuntimeException ignored) {
-                    // Logging must never break thread teardown.
+        if (shutdownRaceHandler == null) {
+            previousUncaughtExceptionHandler = Thread.getDefaultUncaughtExceptionHandler();
+            shutdownRaceHandler = (thread, error) -> {
+                if (isBenignCommandExecutorShutdownRace(error)) {
+                    try {
+                        Logs.log("Suppressed tui4j command-executor shutdown race in "
+                                + thread.getName() + ": " + error);
+                    } catch (RuntimeException ignored) {
+                        // Logging must never break thread teardown.
+                    }
+                    return;
                 }
-                return;
-            }
-            error.printStackTrace();
-        });
+                if (previousUncaughtExceptionHandler != null) {
+                    previousUncaughtExceptionHandler.uncaughtException(thread, error);
+                } else {
+                    error.printStackTrace();
+                }
+            };
+        }
+        Thread.setDefaultUncaughtExceptionHandler(shutdownRaceHandler);
     }
 
     /** True only for a rejected command execution from tui4j's CommandExecutor. */
@@ -222,14 +258,31 @@ public final class LocarisApplication implements AutoCloseable {
         try {
             missing.applyLifecycle();
             requests.refresh();
-        } catch (Exception failure) {
+        } catch (Exception | Error failure) {
+            // An Error escaping scheduleAtFixedRate would silently cancel
+            // every future run; log it and let the next cycle proceed.
             Logs.error("Scheduled missing/reminder/queue lifecycle failed", failure);
         }
     }
 
     @Override
     public void close() {
+        if (closed) {
+            return;
+        }
+        closed = true;
         lifecycle.shutdownNow();
+        try {
+            // Let an in-flight lifecycle pass finish before backing up and
+            // releasing the instance lock to a possible next process.
+            lifecycle.awaitTermination(5, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        if (shutdownRaceHandler != null
+                && Thread.getDefaultUncaughtExceptionHandler() == shutdownRaceHandler) {
+            Thread.setDefaultUncaughtExceptionHandler(previousUncaughtExceptionHandler);
+        }
         try {
             storage.backup();
         } catch (IOException e) {

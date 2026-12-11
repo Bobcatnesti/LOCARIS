@@ -1,6 +1,7 @@
 package com.locaris.services;
 
 import com.locaris.identity.UuidGenerator;
+import com.locaris.models.Employee;
 import com.locaris.models.FolderRecord;
 import com.locaris.models.FolderStatus;
 import com.locaris.models.Shelf;
@@ -13,6 +14,8 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 
 public final class ShelfService {
@@ -55,12 +58,21 @@ public final class ShelfService {
     }
 
     public Optional<Shelf> findByCode(String code) throws java.io.IOException {
+        if (code == null) {
+            return Optional.empty();
+        }
         return list().stream().filter(s -> s.code().equalsIgnoreCase(code.trim())).findFirst();
     }
 
     public Shelf create(String code, int crampedAt, int fullAt, String actor) throws java.io.IOException {
-        authorization.requireFolderManager(actor);
-        String normalizedCode = Validation.required(code, "Shelf code").toUpperCase();
+        synchronized (storage) {
+            return createLocked(code, crampedAt, fullAt, actor);
+        }
+    }
+
+    private Shelf createLocked(String code, int crampedAt, int fullAt, String actor) throws java.io.IOException {
+        Employee staff = authorization.requireFolderManager(actor);
+        String normalizedCode = Validation.required(code, "Shelf code").toUpperCase(Locale.ROOT);
         validateThresholds(crampedAt, fullAt);
         if (findByCode(normalizedCode).isPresent()) {
             throw new IllegalArgumentException("Shelf " + normalizedCode + " already exists.");
@@ -69,24 +81,45 @@ public final class ShelfService {
         List<Shelf> shelves = new ArrayList<>(list());
         shelves.add(shelf);
         storage.writeList(Storage.SHELVES, shelves);
+        audit("SHELF_CREATED", staff, shelf);
         return shelf;
     }
 
     public Shelf update(Shelf shelf, String actor) throws java.io.IOException {
-        authorization.requireFolderManager(actor);
+        synchronized (storage) {
+            return updateLocked(shelf, actor);
+        }
+    }
+
+    private Shelf updateLocked(Shelf shelf, String actor) throws java.io.IOException {
+        Employee staff = authorization.requireFolderManager(actor);
         validateThresholds(shelf.crampedAt(), shelf.fullAt());
+        String code = Validation.required(shelf.code(), "Shelf code").toUpperCase(Locale.ROOT);
         List<Shelf> shelves = new ArrayList<>(list());
         int index = indexOf(shelves, shelf.id());
         if (index < 0) {
             throw new IllegalArgumentException("Shelf no longer exists.");
         }
-        shelves.set(index, shelf);
+        if (shelves.stream().anyMatch(existing -> !existing.id().equals(shelf.id())
+                && existing.code().trim().equalsIgnoreCase(code))) {
+            throw new IllegalArgumentException("Shelf " + code + " already exists.");
+        }
+        Shelf existing = shelves.get(index);
+        Shelf stored = new Shelf(existing.id(), code, shelf.crampedAt(), shelf.fullAt(), existing.createdAt());
+        shelves.set(index, stored);
         storage.writeList(Storage.SHELVES, shelves);
-        return shelf;
+        audit("SHELF_UPDATED", staff, stored);
+        return stored;
     }
 
     public void delete(String shelfId, String actor) throws java.io.IOException {
-        authorization.requireFolderManager(actor);
+        synchronized (storage) {
+            deleteLocked(shelfId, actor);
+        }
+    }
+
+    private void deleteLocked(String shelfId, String actor) throws java.io.IOException {
+        Employee staff = authorization.requireFolderManager(actor);
         List<Shelf> shelves = new ArrayList<>(list());
         Shelf shelf = shelves.stream().filter(s -> s.id().equals(shelfId)).findFirst().orElse(null);
         if (shelf == null) {
@@ -98,6 +131,15 @@ public final class ShelfService {
         }
         shelves.remove(shelf);
         storage.writeList(Storage.SHELVES, shelves);
+        audit("SHELF_DELETED", staff, shelf);
+    }
+
+    private void audit(String action, Employee actor, Shelf shelf) throws java.io.IOException {
+        storage.appendEvent(Map.of(
+                "action", action,
+                "actor", actor.username(),
+                "shelfCode", shelf.code(),
+                "timestamp", Instant.now(clock).toString()));
     }
 
     public CapacityStatus status(Shelf shelf, int occupied) {

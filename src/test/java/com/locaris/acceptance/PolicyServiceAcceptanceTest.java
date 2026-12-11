@@ -99,7 +99,9 @@ class PolicyServiceAcceptanceTest {
             assertEquals(policies.defaults(), policies.load());
 
             Policies current = policies.load();
-            assertFalse(current.equals(new Policies(3, 8, 7, 6, 24, 24, 50, 60)));
+            assertEquals(3, current.awaitingConfirmationDays());
+            assertEquals(7, current.missingAfterDays(),
+                    "Rejected policy edits must leave the stored values untouched.");
         }
     }
 
