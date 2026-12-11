@@ -88,7 +88,7 @@ On the Patients page, use Up / Down to select a row, Enter to edit, `n` to add, 
 
 ### Find a folder
 
-Open **1 Find folder**, type any part of a folder number or patient/location details, then press Down to enter the results with the first matching row selected. Further Up / Down presses change the selected row. Press Enter to return to the search box. The selected row shows the folder’s current location and status.
+Open **1 Find folder**, type any part of a folder number or patient/location details, then press Down to enter the results with the first matching row selected. Further Up / Down presses change the selected row. Press Enter to return to the search box. The selected row shows the folder’s current location and status. The results table ends with a **Barcode** column previewing each folder's label, and scanning a barcode into the Search box matches like typed text, tolerating stray spaces and lowercase letters.
 
 From a selected folder:
 

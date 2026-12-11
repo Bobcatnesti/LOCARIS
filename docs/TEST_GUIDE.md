@@ -48,7 +48,7 @@ Shared infrastructure:
   no real terminal needed. Style assertions compare ANSI opening codes
   (`TuiStyles.openingCode(...)`) when colours are emitted.
 
-119 tests total across 15 suites:
+120 tests total across 15 suites:
 
 | Suite | Tests | Area |
 |---|---:|---|
@@ -63,7 +63,7 @@ Shared infrastructure:
 | `LegacyRecordCompatibilityTest` | 2 | Old JSON shapes still load, missing timestamps |
 | `DemoDataSeederAcceptanceTest` | 2 | Demo dataset + every demo login, reseed-after-return |
 | `SingleModePersistenceTest` | 8 | Storage, hashing, backups, null-element tolerance |
-| `LocarisTuiSmokeTest` | 27 | TUI model: rendering, keys, forms, overlays |
+| `LocarisTuiSmokeTest` | 28 | TUI model: rendering, keys, forms, overlays, barcode column |
 | `ShutdownRaceGuardTest` | 5 | tui4j shutdown-race suppression |
 | `SingleInstanceLockTest` | 2 | One running instance per data directory |
 | `ConfigDataModeTest` | 4 | `LOCARIS_DATA_MODE` (production vs demo) parsing |
@@ -184,7 +184,7 @@ Shared infrastructure:
 7. `unknownJsonFieldsAreIgnoredOnRead` — an extra unknown field in `patients.json` no longer crashes reads; known fields load normally.
 8. `readListFiltersJsonNullElementsInArrayAndKeyedObjectShapes` — JSON `null` elements are filtered on read in both the array shape and the legacy keyed-object shape, so services never receive null records; real records load normally.
 
-### TUI smoke tests — `LocarisTuiSmokeTest` (27)
+### TUI smoke tests — `LocarisTuiSmokeTest` (28)
 
 These drive the real `LocarisTui` model with window-size and key events:
 
@@ -215,6 +215,7 @@ These drive the real `LocarisTui` model with window-size and key events:
 25. `patientEditFailureLeavesPatientRecordUnchanged` — editing a patient name together with a duplicate folder number fails on the folder change first, leaving the stored patient record untouched.
 26. `gatedAltShortcutClearsDiscardedForm` — a Doctor discarding a dirty checkout form via Alt+N lands on a clean Patients list with the gate error, not the stale checkout form; the same holds for the gated Alt+P policy shortcut.
 27. `patientEditWithFutureDobLeavesPatientAndFolderUnchanged` — editing a patient with a future date of birth (and a new folder number) is rejected up front: the stored patient name/DOB and folder number are all unchanged, so no partial folder-only update is applied or audited.
+28. `findViewShowsBarcodeColumnAndFindsScannedFolderNumber` — the Find table shows a `BARCODE` column with a block-character preview in each folder row at 120×34, and keeps the column at 80×24, with no line wider than the terminal at either size; a scanned-style query (`f- 1`, lowercase with an internal space) is scan-normalized to find `F-1` (preview row visible) and filter out `F-2`.
 
 ### Shutdown race guard — `ShutdownRaceGuardTest` (5)
 

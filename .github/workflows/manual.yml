@@ -1,0 +1,26 @@
+name: Build JAR
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - name: Build, test, and shade-package
+        run: mvn -B clean verify
+      - name: Upload shaded JAR
+        uses: actions/upload-artifact@v4
+        with:
+          name: locaris-jar
+          path: target/locaris-1.0-SNAPSHOT.jar
+          if-no-files-found: error

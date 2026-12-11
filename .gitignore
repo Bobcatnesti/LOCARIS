@@ -20,6 +20,7 @@ replay_pid*
 # LOCARIS local runtime data: patient indexes, account hashes, audit history,
 # configuration, logs, and backups must stay outside version control.
 /data/
+/data-demo/
 /locaris-data/
 /logs/
 /backups/

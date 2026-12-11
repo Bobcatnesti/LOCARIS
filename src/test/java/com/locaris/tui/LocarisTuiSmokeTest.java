@@ -451,6 +451,69 @@ class LocarisTuiSmokeTest {
     }
 
     @Test
+    void findViewShowsBarcodeColumnAndFindsScannedFolderNumber() throws Exception {
+        Storage storage = new Storage(dataDir);
+        storage.initialize();
+        AuthenticationService auth = new AuthenticationService(storage);
+        PatientService patients = new PatientService(storage);
+        ShelfService shelves = new ShelfService(storage);
+        EmployeeService employees = new EmployeeService(storage);
+        employees.ensureBootstrapAdmin("admin", "Records Administrator", "admin123", "LOCARIS1");
+        shelves.create("A-01", 50, 60, "admin");
+        patients.create("P-1", "Demo Patient", null, "", "", "admin");
+        ArchiveService archive = new ArchiveService(storage, patients, shelves);
+        CirculationService circulation = new CirculationService(storage, archive);
+        DashboardService dashboard = new DashboardService(storage, shelves);
+        var patient = patients.findByNumber("P-1").orElseThrow();
+        archive.create(patient.id(), "F-1", "A-01", "admin");
+        archive.create(patient.id(), "F-2", "A-01", "admin");
+        PolicyService policies = new PolicyService(storage);
+        NotificationService notifications = new NotificationService(storage);
+        MissingService missing = new MissingService(storage, archive, notifications, policies, java.time.Clock.systemDefaultZone());
+        RequestService requests = new RequestService(storage, archive, policies, notifications, java.time.Clock.systemDefaultZone());
+        circulation.setRequestHook(requests);
+        BarcodeService barcodes = new BarcodeService(dataDir, archive);
+        LocarisTui tui = new LocarisTui(new Config(), storage, auth, patients, shelves, archive,
+                circulation, dashboard, employees, policies, notifications, missing, requests, barcodes);
+
+        tui.update(new WindowSizeMessage(120, 34));
+        type(tui, "admin");
+        tui.update(new KeyPressMessage(new Key(KeyType.keyHT)));
+        type(tui, "admin123");
+        tui.update(new KeyPressMessage(new Key(KeyType.keyCR)));
+
+        String wide = stripAnsi(tui.view());
+        assertTrue(wide.contains("BARCODE"), "Find view should show the barcode column header: " + wide);
+        assertTrue(wide.lines().anyMatch(line -> line.contains("F-1")
+                        && (line.contains("█") || line.contains("░"))),
+                "Find row should render a barcode preview: " + wide);
+        var oversizedWide = wide.lines().filter(line -> line.length() > 120).toList();
+        assertTrue(oversizedWide.isEmpty(), () -> "Oversized lines at 120x34: " + oversizedWide);
+
+        // At 80 columns the column minimums sum to the available inner
+        // width, so the extra column must not push any line past 80.
+        tui.update(new WindowSizeMessage(80, 24));
+        String narrow = stripAnsi(tui.view());
+        assertTrue(narrow.contains("BARCODE"), "Find view should keep the barcode column at 80x24: " + narrow);
+        var oversizedNarrow = narrow.lines().filter(line -> line.length() > 80).toList();
+        assertTrue(oversizedNarrow.isEmpty(), () -> "Oversized lines at 80x24: " + oversizedNarrow);
+
+        tui.update(new WindowSizeMessage(120, 34));
+        // Lowercase with an internal space, as a scanner might deliver it:
+        // only the whitespace-stripped, upper-cased match can find F-1.
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyDown)));
+        type(tui, "f- 1");
+        String scanned = stripAnsi(tui.view());
+        assertTrue(!scanned.contains("No folders to display."),
+                "Scanned query should match F-1 via scan normalization: " + scanned);
+        assertTrue(scanned.lines().anyMatch(line -> line.contains("F-1")
+                        && (line.contains("█") || line.contains("░"))),
+                "Scanned query should leave the F-1 row (with preview) visible: " + scanned);
+        assertTrue(!scanned.contains("F-2"),
+                "Scanned query should filter out the other folder: " + scanned);
+    }
+
+    @Test
     void focusedInputCursorBlinks() throws Exception {
         Storage storage = new Storage(dataDir);
         storage.initialize();
@@ -581,7 +644,7 @@ class LocarisTuiSmokeTest {
         tui.update(new KeyPressMessage(new Key(KeyType.keyCR)));
         String clearedLine = tui.view().lines()
                 .filter(line -> stripAnsi(line).contains("Search")).findFirst().orElse("");
-        assertTrue(stripAnsi(clearedLine).contains("folder no., patient"),
+        assertTrue(stripAnsi(clearedLine).contains("folder/barcode, patient"),
                 "Search placeholder should be back after re-login: " + clearedLine);
         assertTrue(!stripAnsi(clearedLine).contains("F-9"),
                 "Previous user's search text must not survive logout: " + clearedLine);

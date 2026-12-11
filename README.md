@@ -246,7 +246,7 @@ The TUI follows the dark terminal reference in `latestUIReference.html`: teal fo
 | Requests | MENU item 5 (or `Alt+Q`) opens the request queue; `n` new request, `f` fulfill, `c` cancel, `x` release a reservation hold with a reason |
 | Archive candidates | `Alt+A` (Records Officer/Admin); `space` select, `a` approve selected, `p` approve all |
 | Shelves | `n` add, `Enter` edit thresholds, `d` delete |
-| Find folder | `c` check out, `r` return, `t` transfer, `a` archive/restore, `m` mark missing, `b` export barcode label, `Alt+Q` queue (type the folder number in the request form) |
+| Find folder | type/scan in Search (last column previews the barcode), `c` check out, `r` return, `t` transfer, `a` archive/restore, `m` mark missing, `b` export barcode label, `Alt+Q` queue (type the folder number in the request form) |
 | Archive | `a` archive, `r` restore, `b` export barcode label, `Alt+A` candidates |
 | Movement log | MENU item 8; `↑`/`↓` scroll, `l` log out |
 | Authentication | `Ctrl+R` register (account stays inactive until an administrator activates it in **0 Employees**), `Ctrl+F` recover, `Ctrl+L` login, `Esc` back/quit |
@@ -284,7 +284,7 @@ Centralized and decentralized modes remain intentionally unimplemented. Their ex
 
 ### Verification
 
-The test suite (119 tests) covers JSON persistence after reopening storage, identity/roles and doctor verification, policy configuration, the missing-folder lifecycle and reminders, the request queue and reservations, Code 128 barcode labels, the six-month archive schedule, shelf capacity boundaries and dashboard counts, authorization, legacy migration, and TUI model interaction. `mvn clean verify` passes on Java 21 (see [docs/TEST_REPORT.md](docs/TEST_REPORT.md)).
+The test suite (120 tests) covers JSON persistence after reopening storage, identity/roles and doctor verification, policy configuration, the missing-folder lifecycle and reminders, the request queue and reservations, Code 128 barcode labels, the six-month archive schedule, shelf capacity boundaries and dashboard counts, authorization, legacy migration, and TUI model interaction. `mvn clean verify` passes on Java 21 (see [docs/TEST_REPORT.md](docs/TEST_REPORT.md)).
 
 ## Documentation
 
