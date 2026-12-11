@@ -46,12 +46,16 @@ public final class ShelfService {
 
     public List<ShelfView> views() throws java.io.IOException {
         List<FolderRecord> folders = storage.readList(Storage.FOLDERS, FolderRecord.class);
+        // Single pass over the folders instead of one stream per shelf.
+        Map<String, Integer> occupiedByCode = new java.util.HashMap<>();
+        for (FolderRecord folder : folders) {
+            if (!folder.archived() && folder.status() == FolderStatus.ON_SHELF) {
+                occupiedByCode.merge(folder.shelfCode().toUpperCase(Locale.ROOT), 1, Integer::sum);
+            }
+        }
         List<ShelfView> result = new ArrayList<>();
         for (Shelf shelf : list()) {
-            int occupied = (int) folders.stream()
-                    .filter(f -> !f.archived() && f.status() == FolderStatus.ON_SHELF)
-                    .filter(f -> shelf.code().equalsIgnoreCase(f.shelfCode()))
-                    .count();
+            int occupied = occupiedByCode.getOrDefault(shelf.code().toUpperCase(Locale.ROOT), 0);
             result.add(new ShelfView(shelf, occupied, status(shelf, occupied)));
         }
         return result;

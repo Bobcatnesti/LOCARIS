@@ -188,7 +188,7 @@ public final class MissingService {
         // only persisted/sent after the folder transitions themselves are
         // written, so an IO failure cannot announce unpersisted changes.
         List<Transaction> pendingTransactions = new ArrayList<>();
-        List<String[]> pendingNotifications = new ArrayList<>();
+        List<Notification> pendingNotifications = new ArrayList<>();
 
         for (int i = 0; i < folders.size(); i++) {
             FolderRecord folder = folders.get(i);
@@ -246,9 +246,7 @@ public final class MissingService {
                         "note", transaction.note()));
             }
         }
-        for (String[] pending : pendingNotifications) {
-            notifications.send(pending[0], pending[1], pending[2], pending[3]);
-        }
+        notifications.sendAll(pendingNotifications);
         return changed;
     }
 
@@ -436,7 +434,7 @@ public final class MissingService {
     }
 
     private void notifyStage(FolderRecord folder, String type, String message,
-                             List<String[]> pendingNotifications) throws IOException {
+                             List<Notification> pendingNotifications) throws IOException {
         Map<String, Employee> recipients = new LinkedHashMap<>();
         addRecipient(recipients, folder.borrower());
         addRecipient(recipients, folder.runner());
@@ -449,8 +447,8 @@ public final class MissingService {
         }
         for (Employee recipient : recipients.values()) {
             if (!notifications.sentToday(folder.folderNumber(), type, recipient.id())) {
-                pendingNotifications.add(new String[]{
-                        recipient.id(), type, folder.folderNumber(), message});
+                pendingNotifications.add(new Notification(UuidGenerator.generateV7().toString(),
+                        recipient.id(), type, folder.folderNumber(), message, clock.instant(), null));
             }
         }
     }

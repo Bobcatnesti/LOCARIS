@@ -2,10 +2,13 @@ package com.locaris.core;
 
 import com.locaris.Config;
 import com.locaris.identity.Roles;
+import com.locaris.identity.UuidGenerator;
 import com.locaris.models.Employee;
 import com.locaris.models.FolderRecord;
 import com.locaris.models.FolderStatus;
+import com.locaris.models.Notification;
 import com.locaris.models.Patient;
+import com.locaris.models.Transaction;
 import com.locaris.modules.Storage;
 import com.locaris.services.ArchiveService;
 import com.locaris.services.CirculationService;
@@ -17,11 +20,19 @@ import com.locaris.services.PolicyService;
 import com.locaris.services.ShelfService;
 
 import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.temporal.ChronoUnit;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -78,7 +89,6 @@ public final class DemoDataSeeder {
         PatientService patients = new PatientService(storage);
         ShelfService shelves = new ShelfService(storage);
         ArchiveService archive = new ArchiveService(storage, patients, shelves);
-        CirculationService circulation = new CirculationService(storage, archive);
         PolicyService policies = new PolicyService(storage);
         NotificationService notifications = new NotificationService(storage);
         MissingService missing = new MissingService(storage, archive, notifications, policies,
@@ -95,9 +105,9 @@ public final class DemoDataSeeder {
         List<Employee> nurses = employees.list().stream().filter(employee -> Roles.isNurse(employee)
                 && employee.active()).toList();
 
-        int added = seedFolders(patients, shelves, archive, circulation, admin, doctors, nurses);
+        int added = seedFolders(storage, admin, doctors, nurses);
         missing.applyLifecycle();
-        seedClaims(missing, archive, admin, doctors);
+        seedClaims(storage, admin, doctors);
 
         System.out.printf("Demo data ready: %d employees, %d shelves, %d patients, %d folders (%d added).%n",
                 employees.list().size(), shelves.list().size(), patients.list().size(),
@@ -188,21 +198,42 @@ public final class DemoDataSeeder {
                 password, RECOVERY);
     }
 
-    private static int seedFolders(PatientService patients, ShelfService shelves, ArchiveService archive,
-                                   CirculationService circulation, Employee admin, List<Employee> doctors,
+    /**
+     * Builds missing demo patients/folders (and their archive/checkout
+     * pattern states) in memory and writes each file once. The previous
+     * service-per-record version rewrote the whole folders/patients/
+     * transactions files hundreds of times; the resulting records are the
+     * same, including the audit and movement events.
+     */
+    private static int seedFolders(Storage storage, Employee admin, List<Employee> doctors,
                                    List<Employee> nurses) throws Exception {
         int added = 0;
         LocalDate today = LocalDate.now();
+        List<Patient> patientList = new ArrayList<>(storage.readList(Storage.PATIENTS, Patient.class));
+        Map<String, Patient> patientByNumber = new HashMap<>();
+        for (Patient patient : patientList) {
+            patientByNumber.putIfAbsent(patient.patientNumber().toUpperCase(Locale.ROOT), patient);
+        }
+        List<FolderRecord> folders = new ArrayList<>(storage.readList(Storage.FOLDERS, FolderRecord.class));
+        Map<String, Integer> folderPosition = new HashMap<>();
         // Only demo folders count toward the demo target: pointing demo mode
         // at a populated directory must neither skip the dataset nor mutate
         // real records while claiming them for demo doctors.
-        java.util.Map<String, FolderRecord> existingDemoFolders = new java.util.HashMap<>();
-        for (FolderRecord existing : archive.list()) {
+        Map<String, FolderRecord> demoFolders = new HashMap<>();
+        for (int i = 0; i < folders.size(); i++) {
+            FolderRecord existing = folders.get(i);
+            folderPosition.put(existing.folderNumber(), i);
             if (existing.folderNumber().startsWith("DEMO-F-")) {
-                existingDemoFolders.put(existing.folderNumber(), existing);
+                demoFolders.put(existing.folderNumber(), existing);
             }
         }
-        for (int index = 1; existingDemoFolders.size() < TARGET_FOLDERS && index <= TARGET_FOLDERS * 2; index++) {
+        List<Transaction> transactions = new ArrayList<>(storage.readList(Storage.TRANSACTIONS, Transaction.class));
+        int initialTransactions = transactions.size();
+        List<Map<String, String>> events = new ArrayList<>();
+        boolean patientsDirty = false;
+        boolean foldersDirty = false;
+
+        for (int index = 1; demoFolders.size() < TARGET_FOLDERS && index <= TARGET_FOLDERS * 2; index++) {
             String patientNumber = String.format("DEMO-P-%04d", index);
             String folderNumber = String.format("DEMO-F-%04d", 1000 + index);
 
@@ -210,75 +241,233 @@ public final class DemoDataSeeder {
             String borrower = doctors.isEmpty() ? "Dr. Demo" : doctors.get(index % doctors.size()).displayName();
             String runner = nurses.isEmpty() ? "" : nurses.get(index % nurses.size()).displayName();
 
-            FolderRecord existing = existingDemoFolders.get(folderNumber);
+            FolderRecord existing = demoFolders.get(folderNumber);
             if (existing != null) {
                 // Repair a half-applied pattern from an interrupted seed:
                 // a still-fresh demo folder gets its intended state now.
                 if (!existing.archived() && existing.status() == FolderStatus.ON_SHELF) {
-                    applySeedPattern(index, existing, borrower, ward, runner,
-                            archive, circulation, admin, today);
+                    FolderRecord updated = applySeedPattern(index, existing, borrower, ward, runner,
+                            admin, today, transactions, events);
+                    if (updated != existing) {
+                        folders.set(folderPosition.get(folderNumber), updated);
+                        demoFolders.put(folderNumber, updated);
+                        foldersDirty = true;
+                    }
                 }
                 continue;
             }
 
-            Patient patient = patients.findByNumber(patientNumber).orElse(null);
+            Patient patient = patientByNumber.get(patientNumber);
             if (patient == null) {
-                patient = patients.create(patientNumber, "Demo Patient " + String.format("%03d", index),
+                patient = new Patient(UuidGenerator.generateV7().toString(), patientNumber,
+                        "Demo Patient " + String.format("%03d", index),
                         LocalDate.of(1950 + (index % 50), 1 + (index % 12), 1 + (index % 27)),
-                        "", "FICTIONAL DEMO DATA — not a real patient.", admin.username());
+                        "", "FICTIONAL DEMO DATA — not a real patient.", Instant.now());
+                patientList.add(patient);
+                patientByNumber.put(patientNumber, patient);
+                patientsDirty = true;
+                events.add(Map.of("action", "PATIENT_CREATED", "actor", admin.username(),
+                        "patientNumber", patientNumber, "timestamp", Instant.now().toString()));
             }
 
             String shelfCode = SHELF_CODES.get((index - 1) % SHELF_CODES.size());
-            FolderRecord folder = archive.create(patient.id(), folderNumber, shelfCode, admin.username());
-            existingDemoFolders.put(folderNumber, folder);
+            FolderRecord folder = new FolderRecord(UuidGenerator.generateV7().toString(), patient.id(),
+                    folderNumber, shelfCode, false, "", FolderStatus.ON_SHELF, "", "", "", null, today,
+                    Instant.now(), null, "", "", null, null, "", null, "");
+            folders.add(folder);
+            folderPosition.put(folderNumber, folders.size() - 1);
+            demoFolders.put(folderNumber, folder);
             added++;
+            foldersDirty = true;
+            events.add(Map.of("action", "FOLDER_CREATED", "actor", admin.username(),
+                    "folderNumber", folderNumber, "timestamp", Instant.now().toString()));
 
-            applySeedPattern(index, folder, borrower, ward, runner, archive, circulation, admin, today);
+            FolderRecord updated = applySeedPattern(index, folder, borrower, ward, runner,
+                    admin, today, transactions, events);
+            if (updated != folder) {
+                folders.set(folders.size() - 1, updated);
+                demoFolders.put(folderNumber, updated);
+            }
+        }
+
+        if (patientsDirty) {
+            storage.writeList(Storage.PATIENTS, patientList);
+        }
+        if (foldersDirty) {
+            storage.writeList(Storage.FOLDERS, folders);
+        }
+        if (transactions.size() > initialTransactions) {
+            storage.writeList(Storage.TRANSACTIONS, transactions);
+        }
+        for (Map<String, String> event : events) {
+            storage.appendEvent(event);
         }
         return added;
     }
 
-    /** Applies the deterministic per-index demo state: every 13th folder archived, others loaned overdue. */
-    private static void applySeedPattern(int index, FolderRecord folder, String borrower, String ward,
-                                         String runner, ArchiveService archive,
-                                         CirculationService circulation, Employee admin,
-                                         LocalDate today) throws Exception {
+    /**
+     * Applies the per-index demo state in memory (every 13th folder
+     * archived, others loaned overdue) and records the same movement
+     * transactions and audit events the service calls used to write.
+     * Returns the folder unchanged when its index has no pattern.
+     */
+    private static FolderRecord applySeedPattern(int index, FolderRecord folder, String borrower, String ward,
+                                                 String runner, Employee admin, LocalDate today,
+                                                 List<Transaction> transactions,
+                                                 List<Map<String, String>> events) {
         if (index % 13 == 0) {
-            FolderRecord archived = archive.archive(folder, admin.username());
-            circulation.archiveEvent(folder, archived, admin.username());
-        } else if (index % 11 == 0) {
-            circulation.checkout(folder.folderNumber(), borrower, ward, runner, today.minusDays(9), admin.username());
-        } else if (index % 7 == 0) {
-            circulation.checkout(folder.folderNumber(), borrower, ward, runner, today.minusDays(4), admin.username());
-        } else if (index % 5 == 0) {
-            circulation.checkout(folder.folderNumber(), borrower, ward, runner, today.minusDays(2), admin.username());
+            if (folder.hasActiveReservation(Instant.now())) {
+                return folder;
+            }
+            FolderRecord archived = folder.withState(true, "ARC-01", folder.status(), folder.borrower(),
+                    folder.department(), folder.runner(), folder.dueDate(), today);
+            Transaction transaction = new Transaction(UuidGenerator.generateV7().toString(), "ARCHIVE",
+                    folder.folderNumber(), admin.username(), "", "", "",
+                    CirculationService.location(folder), CirculationService.location(archived),
+                    Instant.now(), "Moved to long-term storage");
+            transactions.add(transaction);
+            events.add(Map.of("action", "FOLDER_ARCHIVED", "actor", admin.username(),
+                    "folderNumber", folder.folderNumber(), "timestamp", transaction.timestamp().toString()));
+            events.add(Map.of("id", transaction.id(), "action", "ARCHIVE",
+                    "folderNumber", folder.folderNumber(), "actor", admin.username(),
+                    "timestamp", transaction.timestamp().toString(), "note", transaction.note()));
+            return archived;
         }
+        LocalDate due = index % 11 == 0 ? today.minusDays(9)
+                : index % 7 == 0 ? today.minusDays(4)
+                : index % 5 == 0 ? today.minusDays(2)
+                : null;
+        if (due == null) {
+            return folder;
+        }
+        FolderRecord borrowed = folder.clearMissingLifecycle().clearReservation()
+                .withState(folder.archived(), folder.archiveBox(), FolderStatus.BORROWED, borrower, ward,
+                        runner, due, today);
+        Transaction transaction = new Transaction(UuidGenerator.generateV7().toString(), "CHECKOUT",
+                folder.folderNumber(), admin.username(), borrower, ward, runner,
+                CirculationService.location(folder), "borrowed", Instant.now(),
+                "Checked out until " + due);
+        transactions.add(transaction);
+        events.add(Map.of("id", transaction.id(), "action", "CHECKOUT",
+                "folderNumber", folder.folderNumber(), "actor", admin.username(),
+                "timestamp", transaction.timestamp().toString(), "note", transaction.note()));
+        return borrowed;
     }
 
-    private static void seedClaims(MissingService missing, ArchiveService archive, Employee admin,
+    /**
+     * Records the demo claims in memory and writes each file once. Same
+     * targets as the service path: up to 4 claimed missing folders and 6
+     * claimed overdue borrowed folders for the first demo doctor, skipping
+     * folders that already carry an active claim. Restart seeds therefore
+     * stay near-free instead of re-recording the same claims.
+     */
+    private static void seedClaims(Storage storage, Employee admin,
                                   List<Employee> doctors) throws Exception {
         if (doctors.isEmpty()) return;
         Employee doctor = doctors.get(0);
+        Instant now = Instant.now();
+        LocalDate today = LocalDate.now();
+        Instant expires = now.plus(7, ChronoUnit.DAYS);
+
+        List<FolderRecord> folders = new ArrayList<>(storage.readList(Storage.FOLDERS, FolderRecord.class));
+        List<Notification> notifications = new ArrayList<>(
+                storage.readList(Storage.NOTIFICATIONS, Notification.class));
+        List<Transaction> transactions = new ArrayList<>(
+                storage.readList(Storage.TRANSACTIONS, Transaction.class));
+        List<Employee> employees = storage.readList(Storage.EMPLOYEES, Employee.class);
+        int initialTransactions = transactions.size();
+
+        Set<String> sentToday = new HashSet<>();
+        for (Notification notification : notifications) {
+            if (notification.createdAt() != null
+                    && LocalDate.ofInstant(notification.createdAt(), ZoneId.systemDefault()).equals(today)) {
+                sentToday.add(sentKey(notification.folderNumber(), notification.type(),
+                        notification.recipientEmployeeId()));
+            }
+        }
+
+        List<Map<String, String>> events = new ArrayList<>();
+        boolean foldersDirty = false;
         int missingClaims = 0;
         int borrowedClaims = 0;
-        for (FolderRecord folder : archive.list()) {
+        for (int i = 0; i < folders.size(); i++) {
+            FolderRecord folder = folders.get(i);
             // Claims are demo garnish only: never claim real folders that
             // happen to live in the same directory.
             if (!folder.folderNumber().startsWith("DEMO-F-")) {
                 continue;
             }
-            if (folder.status() == FolderStatus.MISSING && missingClaims < 4
-                    && !folder.hasActiveClaim(java.time.Instant.now())) {
-                missing.claim(admin, folder.folderNumber(), doctor.id());
+            boolean missingTarget = folder.status() == FolderStatus.MISSING && missingClaims < 4
+                    && !folder.hasActiveClaim(now);
+            boolean borrowedTarget = !missingTarget && folder.status() == FolderStatus.BORROWED
+                    && borrowedClaims < 6 && folder.dueDate() != null && !folder.hasActiveClaim(now)
+                    && folder.dueDate().isBefore(today.minusDays(2));
+            if (!missingTarget && !borrowedTarget) {
+                continue;
+            }
+            if (missingTarget) {
                 missingClaims++;
-            } else if (folder.status() == FolderStatus.BORROWED && borrowedClaims < 6
-                    && folder.dueDate() != null
-                    && !folder.hasActiveClaim(java.time.Instant.now())
-                    && folder.dueDate().isBefore(LocalDate.now().minusDays(2))) {
-                missing.claim(admin, folder.folderNumber(), doctor.id());
+            } else {
                 borrowedClaims++;
             }
+
+            FolderRecord claimed = folder.withClaim(doctor.id(), admin.username(), now, expires);
+            folders.set(i, claimed);
+            foldersDirty = true;
+
+            Transaction transaction = new Transaction(UuidGenerator.generateV7().toString(), "CLAIM",
+                    folder.folderNumber(), admin.username(), folder.borrower(), folder.department(),
+                    folder.runner(), CirculationService.location(folder), CirculationService.location(claimed),
+                    now, "Claim recorded for " + doctor.displayName() + " until " + expires);
+            transactions.add(transaction);
+            events.add(Map.of("id", transaction.id(), "action", "CLAIM",
+                    "folderNumber", folder.folderNumber(), "actor", admin.username(),
+                    "timestamp", now.toString(), "note", transaction.note()));
+
+            notifications.add(new Notification(UuidGenerator.generateV7().toString(), doctor.id(),
+                    NotificationService.CLAIM_RECORDED, folder.folderNumber(),
+                    "Claim recorded for " + folder.folderNumber() + ". It stays valid until " + expires + ".",
+                    now, null));
+            sentToday.add(sentKey(folder.folderNumber(), NotificationService.CLAIM_RECORDED, doctor.id()));
+
+            if (missingTarget) {
+                for (Employee employee : employees) {
+                    if (!employee.active()) {
+                        continue;
+                    }
+                    boolean staff = Roles.isRecordsOfficer(employee) || Roles.isAdmin(employee)
+                            || Roles.RECEPTIONIST.equals(Roles.normalize(employee.role()));
+                    if (!staff) {
+                        continue;
+                    }
+                    if (sentToday.add(sentKey(folder.folderNumber(),
+                            NotificationService.CLAIM_RECORDED, employee.id()))) {
+                        notifications.add(new Notification(UuidGenerator.generateV7().toString(), employee.id(),
+                                NotificationService.CLAIM_RECORDED, folder.folderNumber(),
+                                "Missing folder " + folder.folderNumber() + " was claimed by "
+                                        + doctor.displayName() + ". Verify and mark it found.",
+                                now, null));
+                    }
+                }
+            }
         }
+
+        if (foldersDirty) {
+            storage.writeList(Storage.FOLDERS, folders);
+        }
+        if (transactions.size() > initialTransactions) {
+            storage.writeList(Storage.TRANSACTIONS, transactions);
+        }
+        if (foldersDirty) {
+            storage.writeList(Storage.NOTIFICATIONS, notifications);
+        }
+        for (Map<String, String> event : events) {
+            storage.appendEvent(event);
+        }
+    }
+
+    private static String sentKey(String folderNumber, String type, String recipientId) {
+        return folderNumber.toUpperCase(Locale.ROOT) + "|" + type + "|" + recipientId;
     }
 
     private static List<DemoAccount> accountTemplates() {

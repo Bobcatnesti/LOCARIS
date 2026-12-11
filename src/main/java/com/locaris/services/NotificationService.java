@@ -78,6 +78,18 @@ public final class NotificationService {
         }
     }
 
+    /** Persists many already-constructed notifications with one file write. */
+    public void sendAll(java.util.Collection<Notification> toSend) throws IOException {
+        synchronized (storage) {
+            if (toSend == null || toSend.isEmpty()) {
+                return;
+            }
+            List<Notification> notifications = new ArrayList<>(list());
+            notifications.addAll(toSend);
+            storage.writeList(Storage.NOTIFICATIONS, notifications);
+        }
+    }
+
     private Notification sendLocked(String recipientEmployeeId, String type, String folderNumber, String message)
             throws IOException {
         Notification notification = new Notification(UuidGenerator.generateV7().toString(),
