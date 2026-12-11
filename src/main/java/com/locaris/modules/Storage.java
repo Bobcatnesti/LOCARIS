@@ -50,6 +50,8 @@ public class Storage implements RecordStore {
 
     private final Map<String, CachedList> readCache = new HashMap<>();
     private int bulkDepth;
+    private final java.util.Set<Path> bulkDirtyFiles = new java.util.HashSet<>();
+    private final java.util.Set<Path> bulkDirtyDirs = new java.util.HashSet<>();
 
     public Storage(Path dataDirectory) {
         this.dataDirectory = dataDirectory.toAbsolutePath().normalize();
@@ -220,7 +222,9 @@ public class Storage implements RecordStore {
             throw new IOException("Expected array or object in " + filename);
         }
         if (stamp != null) {
-            readCache.put(key, new CachedList(List.copyOf(result), stamp));
+            // unmodifiableList (not List.copyOf): a hand-edited file may
+            // contain JSON null elements, which copyOf would reject with NPE.
+            readCache.put(key, new CachedList(Collections.unmodifiableList(new ArrayList<>(result)), stamp));
         }
         return result;
     }
@@ -246,10 +250,13 @@ public class Storage implements RecordStore {
     }
 
     /**
-     * Defers fsyncs until {@link #endBulkLoad()}; used by demo seeding,
+     * Defers fsyncs until {@link #endBulkLoad()}, which flushes every file
+     * and directory written during the bulk load. Used by demo seeding,
      * which performs hundreds of writes whose intermediate states do not
-     * need power-loss durability (the dataset is regenerable). Atomic
-     * temp-file moves still protect against torn files throughout.
+     * need power-loss durability (the dataset is regenerable), while
+     * atomic temp-file moves still protect against torn files throughout.
+     * Only for the instance-lock-holding seeder: other writers on the same
+     * Storage instance during a bulk load share the deferral.
      */
     public synchronized void beginBulkLoad() {
         bulkDepth++;
@@ -258,6 +265,22 @@ public class Storage implements RecordStore {
     public synchronized void endBulkLoad() {
         if (bulkDepth > 0) {
             bulkDepth--;
+        }
+        if (bulkDepth == 0 && (!bulkDirtyFiles.isEmpty() || !bulkDirtyDirs.isEmpty())) {
+            // Untrack each path only after its sync succeeds, so a failed
+            // flush stays tracked for the next endBulkLoad() call.
+            for (Path file : new ArrayList<>(bulkDirtyFiles)) {
+                try {
+                    syncFile(file);
+                    bulkDirtyFiles.remove(file);
+                } catch (Exception ignored) {
+                    // Best-effort flush at seed end; the data is regenerable.
+                }
+            }
+            for (Path dir : new ArrayList<>(bulkDirtyDirs)) {
+                syncDirectory(dir);
+                bulkDirtyDirs.remove(dir);
+            }
         }
     }
 
@@ -275,6 +298,14 @@ public class Storage implements RecordStore {
             moveAtomic(temporary, path);
             if (bulkDepth == 0) {
                 syncDirectory(path.getParent());
+            } else {
+                bulkDirtyFiles.add(path);
+                if (path.getParent() != null) {
+                    bulkDirtyDirs.add(path.getParent());
+                }
+            }
+            if (path.getFileName() != null) {
+                readCache.keySet().removeIf(key -> key.startsWith(path.getFileName() + "|"));
             }
         } finally {
             try {
@@ -324,9 +355,15 @@ public class Storage implements RecordStore {
                 .getBytes(StandardCharsets.UTF_8);
         try (FileChannel channel = FileChannel.open(eventPath(AUDIT),
                 StandardOpenOption.CREATE, StandardOpenOption.APPEND)) {
-            channel.write(ByteBuffer.wrap(line));
+            ByteBuffer buffer = ByteBuffer.wrap(line);
+            while (buffer.hasRemaining()) {
+                channel.write(buffer);
+            }
             if (bulkDepth == 0) {
                 channel.force(true);
+            } else {
+                bulkDirtyFiles.add(eventPath(AUDIT));
+                bulkDirtyDirs.add(eventPath(AUDIT).getParent());
             }
         }
     }

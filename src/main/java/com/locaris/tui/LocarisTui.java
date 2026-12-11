@@ -219,11 +219,20 @@ public final class LocarisTui implements Model {
         if (focused == null) {
             return UpdateResult.from(this);
         }
-        Command command = focused.update(message).command();
-        if (command == null) {
-            command = focused.cursor().blinkCommand();
+        try {
+            Command command = focused.update(message).command();
+            if (command == null) {
+                command = focused.cursor().blinkCommand();
+            }
+            return UpdateResult.from(this, command);
+        } catch (Exception error) {
+            Logs.error("Focused input update failed", error);
+            try {
+                return UpdateResult.from(this, focused.cursor().blinkCommand());
+            } catch (Exception ignored) {
+                return UpdateResult.from(this);
+            }
         }
-        return UpdateResult.from(this, command);
     }
 
     private TextInput focusedInput() {
@@ -231,7 +240,7 @@ public final class LocarisTui implements Model {
             return authInputs.length == 0 ? null : authInputs[authFocus];
         }
         if (formKind != FormKind.NONE && !fields.isEmpty()) {
-            return fields.get(fieldFocus);
+            return fieldFocus >= 0 && fieldFocus < fields.size() ? fields.get(fieldFocus) : null;
         }
         return queryFocused ? queryInput : null;
     }
@@ -276,7 +285,13 @@ public final class LocarisTui implements Model {
             submitAuth();
             return UpdateResult.from(this);
         }
-        return UpdateResult.from(this, authInputs[authFocus].update(message).command());
+        try {
+            return UpdateResult.from(this, authInputs[authFocus].update(message).command());
+        } catch (Exception error) {
+            showError(error.getMessage());
+            Logs.error("Sign-in input update failed", error);
+            return UpdateResult.from(this);
+        }
     }
 
     private UpdateResult<? extends Model> updateApplication(KeyPressMessage message, String key) {
@@ -1074,7 +1089,7 @@ public final class LocarisTui implements Model {
             Shelf existing = shelves.list().stream().filter(s -> s.id().equals(editingId)).findFirst()
                     .orElseThrow(() -> new IllegalArgumentException("Shelf no longer exists."));
             String code = Validation.required(values[0], "Shelf code").toUpperCase(Locale.ROOT);
-            if (!code.equals(existing.code())) {
+            if (!existing.code().trim().equalsIgnoreCase(code)) {
                 throw new IllegalArgumentException(
                         "Shelf code cannot be changed here; edit only the thresholds.");
             }
@@ -1198,8 +1213,20 @@ public final class LocarisTui implements Model {
 
     private void openPolicyForm() {
         if (!Roles.canManageOperationalPolicies(user)) {
-            if (formKind != FormKind.NONE) {
-                clearForm();
+            if (formKind != FormKind.NONE && isFormDirty()) {
+                // The user confirmed discarding this form (or it was dirty
+                // when the shortcut arrived): honour the discard instead of
+                // leaving it rendered behind the gate error. A clean form
+                // is kept open and usable. On the folder screens, restart
+                // that screen's (now clean) form so the landing is coherent.
+                if (screen >= 1 && screen <= 3) {
+                    FormKind kind = screen == 1 ? FormKind.CHECKOUT
+                            : screen == 2 ? FormKind.RETURN : FormKind.TRANSFER;
+                    clearForm();
+                    startFolderForm(kind, null);
+                } else {
+                    clearForm();
+                }
             }
             showError("Administrator or Records Officer access is required to edit policies.");
             return;
@@ -2248,9 +2275,13 @@ public final class LocarisTui implements Model {
 
     private void markMissingSelected() throws IOException {
         FolderRecord folder = selectedFolderForFind();
-        if (folder == null) return;
+        if (folder == null) {
+            showError("Select a folder first.");
+            return;
+        }
         // Same guarded, notifying path as the missing dashboard.
         missing.markMissing(user, folder.folderNumber());
+        tableCursor = 0;
         showSuccess(folder.folderNumber() + " marked missing.");
     }
 

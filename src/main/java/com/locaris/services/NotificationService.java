@@ -3,6 +3,7 @@ package com.locaris.services;
 import com.locaris.identity.UuidGenerator;
 import com.locaris.models.Employee;
 import com.locaris.models.Notification;
+import com.locaris.modules.Logs;
 import com.locaris.modules.Storage;
 import com.locaris.storage.RecordStore;
 import com.locaris.utils.Validation;
@@ -78,15 +79,49 @@ public final class NotificationService {
         }
     }
 
-    /** Persists many already-constructed notifications with one file write. */
+    /**
+     * Persists many already-constructed notifications with one file write.
+     * Null elements and blank recipient/type/message entries are skipped
+     * rather than persisted, so a bad batch can never poison the file.
+     */
     public void sendAll(java.util.Collection<Notification> toSend) throws IOException {
         synchronized (storage) {
             if (toSend == null || toSend.isEmpty()) {
                 return;
             }
+            List<Notification> valid = new ArrayList<>();
+            int skipped = 0;
+            for (Notification notification : toSend) {
+                if (notification != null
+                        && !notification.recipientEmployeeId().isBlank()
+                        && !notification.type().isBlank()
+                        && !notification.message().isBlank()) {
+                    valid.add(notification);
+                } else {
+                    skipped++;
+                }
+            }
+            if (skipped > 0) {
+                Logs.error("Dropped " + skipped + " invalid notification(s) in batch send", null);
+            }
+            if (valid.isEmpty()) {
+                return;
+            }
             List<Notification> notifications = new ArrayList<>(list());
-            notifications.addAll(toSend);
+            notifications.addAll(valid);
             storage.writeList(Storage.NOTIFICATIONS, notifications);
+        }
+    }
+
+    /** Removes one notification by ID (compensation for a failed follow-up write). */
+    public void delete(String notificationId) throws IOException {
+        synchronized (storage) {
+            List<Notification> notifications = new ArrayList<>(list());
+            boolean removed = notifications.removeIf(notification -> notification != null
+                    && notification.id().equals(notificationId));
+            if (removed) {
+                storage.writeList(Storage.NOTIFICATIONS, notifications);
+            }
         }
     }
 

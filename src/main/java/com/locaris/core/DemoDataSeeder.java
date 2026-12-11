@@ -86,6 +86,15 @@ public final class DemoDataSeeder {
 
         EmployeeService employees = new EmployeeService(storage);
         Employee admin = employees.ensureBootstrapAdmin("admin", "Records Administrator", "admin123", "LOCARIS1");
+        Employee bootstrap = employees.list().stream()
+                .filter(employee -> Roles.isAdmin(employee) && employee.active())
+                .findFirst()
+                .orElse(null);
+        if (bootstrap == null || !Roles.canManageFolders(bootstrap)) {
+            throw new IllegalStateException("Demo seeding requires an active administrator account; "
+                    + "reactivate one or choose another data directory.");
+        }
+        admin = bootstrap;
         PatientService patients = new PatientService(storage);
         ShelfService shelves = new ShelfService(storage);
         ArchiveService archive = new ArchiveService(storage, patients, shelves);
@@ -94,20 +103,25 @@ public final class DemoDataSeeder {
         MissingService missing = new MissingService(storage, archive, notifications, policies,
                 Clock.systemDefaultZone());
 
-        ensureAccountsParallel(employees, admin);
+        ensureAccountsParallel(storage, employees, admin);
 
         for (String code : SHELF_CODES) {
             if (shelves.findByCode(code).isEmpty()) shelves.create(code, 50, 60, admin.username());
         }
 
         List<Employee> doctors = employees.list().stream().filter(employee -> Roles.isDoctor(employee)
-                && employee.active()).toList();
+                && Roles.canCheckout(employee)).toList();
         List<Employee> nurses = employees.list().stream().filter(employee -> Roles.isNurse(employee)
                 && employee.active()).toList();
 
-        int added = seedFolders(storage, admin, doctors, nurses);
+        int added;
+        synchronized (storage) {
+            added = seedFolders(storage, admin, doctors, nurses);
+        }
         missing.applyLifecycle();
-        seedClaims(storage, admin, doctors);
+        synchronized (storage) {
+            seedClaims(storage, admin, policies.loadOrDefaults().claimValidityDays(), doctors);
+        }
 
         System.out.printf("Demo data ready: %d employees, %d shelves, %d patients, %d folders (%d added).%n",
                 employees.list().size(), shelves.list().size(), patients.list().size(),
@@ -132,7 +146,8 @@ public final class DemoDataSeeder {
      * Usernames and hospital IDs are distinct across templates, and the
      * storage-locked insert makes duplicate races impossible regardless.
      */
-    private static void ensureAccountsParallel(EmployeeService employees, Employee admin) throws Exception {
+    private static void ensureAccountsParallel(Storage storage, EmployeeService employees, Employee admin)
+            throws Exception {
         List<DemoAccount> accounts = new ArrayList<>(List.of(
                 new DemoAccount("doctor", "Dr. Demo", Roles.DOCTOR, "DEMO-H-0002", "Ward A",
                         "Mon-Fri 08:00-17:00", "doctor123"),
@@ -147,6 +162,7 @@ public final class DemoDataSeeder {
             for (DemoAccount account : accounts) {
                 ensureAccount(employees, admin, account);
             }
+            reorderEmployeesByUsername(storage, employees);
             return;
         }
         ExecutorService pool = Executors.newFixedThreadPool(parallelism, runnable -> {
@@ -154,8 +170,9 @@ public final class DemoDataSeeder {
             thread.setDaemon(true);
             return thread;
         });
+        List<Future<?>> futures = new ArrayList<>();
+        boolean failed = false;
         try {
-            List<Future<?>> futures = new ArrayList<>();
             for (DemoAccount account : accounts) {
                 futures.add(pool.submit(() -> {
                     ensureAccount(employees, admin, account);
@@ -174,13 +191,54 @@ public final class DemoDataSeeder {
                         throw error;
                     }
                     throw e;
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    throw e;
                 }
             }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            failed = true;
+            throw e;
+        } catch (Exception | Error e) {
+            failed = true;
+            throw e;
         } finally {
-            pool.shutdown();
+            if (failed) {
+                // Stop and drain workers before unwinding: orphaned tasks
+                // would otherwise keep writing employees.json through this
+                // Storage instance after the caller released the lock.
+                futures.forEach(future -> future.cancel(true));
+                pool.shutdownNow();
+                // Tasks are finite (queued ones cancelled; running ones are
+                // bounded CPU hashing plus a locked write), so drain until
+                // the workers are really done instead of giving up after a
+                // fixed wait and releasing the instance lock under them.
+                boolean terminated = false;
+                while (!terminated) {
+                    try {
+                        terminated = pool.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
+            } else {
+                pool.shutdown();
+            }
+        }
+        reorderEmployeesByUsername(storage, employees);
+    }
+
+    /**
+     * Rewrites employees.json in stable username order. Parallel inserts
+     * land in completion order, and borrower/claimant rotation walks the
+     * employee list, so a canonical order keeps fresh seeds identical on
+     * every machine (and identical to the sequential path).
+     */
+    private static void reorderEmployeesByUsername(Storage storage, EmployeeService employees)
+            throws Exception {
+        List<Employee> ordered = new ArrayList<>(employees.list());
+        ordered.sort(java.util.Comparator.comparing(Employee::username));
+        if (!ordered.equals(employees.list())) {
+            storage.writeList(Storage.EMPLOYEES, ordered);
         }
     }
 
@@ -222,9 +280,10 @@ public final class DemoDataSeeder {
         Map<String, FolderRecord> demoFolders = new HashMap<>();
         for (int i = 0; i < folders.size(); i++) {
             FolderRecord existing = folders.get(i);
-            folderPosition.put(existing.folderNumber(), i);
-            if (existing.folderNumber().startsWith("DEMO-F-")) {
-                demoFolders.put(existing.folderNumber(), existing);
+            folderPosition.put(existing.folderNumber().toUpperCase(Locale.ROOT), i);
+            String upperNumber = existing.folderNumber().toUpperCase(Locale.ROOT);
+            if (upperNumber.startsWith("DEMO-F-")) {
+                demoFolders.put(upperNumber, existing);
             }
         }
         List<Transaction> transactions = new ArrayList<>(storage.readList(Storage.TRANSACTIONS, Transaction.class));
@@ -361,13 +420,13 @@ public final class DemoDataSeeder {
      * folders that already carry an active claim. Restart seeds therefore
      * stay near-free instead of re-recording the same claims.
      */
-    private static void seedClaims(Storage storage, Employee admin,
+    private static void seedClaims(Storage storage, Employee admin, int claimValidityDays,
                                   List<Employee> doctors) throws Exception {
         if (doctors.isEmpty()) return;
         Employee doctor = doctors.get(0);
         Instant now = Instant.now();
         LocalDate today = LocalDate.now();
-        Instant expires = now.plus(7, ChronoUnit.DAYS);
+        Instant expires = now.plus(claimValidityDays, ChronoUnit.DAYS);
 
         List<FolderRecord> folders = new ArrayList<>(storage.readList(Storage.FOLDERS, FolderRecord.class));
         List<Notification> notifications = new ArrayList<>(
@@ -394,7 +453,21 @@ public final class DemoDataSeeder {
             FolderRecord folder = folders.get(i);
             // Claims are demo garnish only: never claim real folders that
             // happen to live in the same directory.
-            if (!folder.folderNumber().startsWith("DEMO-F-")) {
+            if (!folder.folderNumber().toUpperCase(Locale.ROOT).startsWith("DEMO-F-")) {
+                continue;
+            }
+            // Already-claimed demo folders count toward the quota without
+            // being recorded again, so a restart seed claims nothing new
+            // instead of rotating claims onto the next folders each launch.
+            boolean alreadyClaimed = folder.hasActiveClaim(now)
+                    && folder.claimByEmployeeId().equals(doctor.id());
+            if (folder.status() == FolderStatus.MISSING && missingClaims < 4 && alreadyClaimed) {
+                missingClaims++;
+                continue;
+            }
+            if (folder.status() == FolderStatus.BORROWED && borrowedClaims < 6 && alreadyClaimed
+                    && folder.dueDate() != null && folder.dueDate().isBefore(today.minusDays(2))) {
+                borrowedClaims++;
                 continue;
             }
             boolean missingTarget = folder.status() == FolderStatus.MISSING && missingClaims < 4

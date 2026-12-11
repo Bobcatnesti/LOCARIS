@@ -73,6 +73,19 @@ public class EmployeeService {
                            String hospitalId, String department, String schedule,
                            String password, String recoveryCode) throws IOException {
         requireAdmin(actor, "create employee accounts");
+        // Fail fast on pure validation and duplicate pre-checks so an
+        // invalid request does not burn two PBKDF2 hashes first. These are
+        // rechecked atomically inside the lock in insertPrepared.
+        Validation.required(displayName, "Full name");
+        requiredSchedule(role, schedule);
+        String checkedUsername = Validation.required(username, "Username").toLowerCase(Locale.ROOT);
+        String checkedHospitalId = Validation.required(hospitalId, "Hospital ID").trim();
+        List<Employee> existingEmployees = list();
+        if (existingEmployees.stream().anyMatch(employee -> employee.username()
+                .equalsIgnoreCase(checkedUsername))) {
+            throw new IllegalArgumentException("Username " + checkedUsername + " is already registered.");
+        }
+        ensureHospitalIdAvailable(checkedHospitalId, null, existingEmployees);
         // PBKDF2 hashing is the expensive part and is pure CPU work: do it
         // outside the storage monitor so concurrent creates (e.g. demo
         // seeding) can hash in parallel across available cores. The
@@ -243,7 +256,7 @@ public class EmployeeService {
         return insertPrepared(prepared, displayName, department, schedule, verifiedBy, verifiedAt, auditActorName);
     }
 
-    /** Validated, pre-hashed inputs for {@link #insertPrepared}; hashing stays outside the storage lock. */
+    /** Validated, pre-hashed inputs for {@link #insertPrepared}; hashing happens outside the storage lock on the create() path. */
     private record PreparedCredentials(String normalizedUsername, String normalizedRole, String hospitalId,
                                        String passwordHash, String recoveryHash) {
     }

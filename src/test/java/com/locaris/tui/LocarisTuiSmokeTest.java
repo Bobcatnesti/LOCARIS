@@ -804,8 +804,10 @@ class LocarisTuiSmokeTest {
         tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'y'})));
         String policyGate = tui.view();
         assertTrue(policyGate.contains("Administrator or Records Officer access is required"), policyGate);
-        assertTrue(!policyGate.contains("Folder no."),
-                "Discarded checkout form fields must not stay rendered behind the policy gate: " + policyGate);
+        assertTrue(!policyGate.contains("F-1"),
+                "The discarded checkout form's typed value must be gone behind the policy gate: " + policyGate);
+        assertTrue(policyGate.contains("Folder no."),
+                "A fresh, empty checkout form should be shown after the confirmed discard: " + policyGate);
     }
 
     @Test

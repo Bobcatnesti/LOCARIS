@@ -183,6 +183,8 @@ public final class MissingService {
         LocalDate today = LocalDate.now(clock);
         Instant now = clock.instant();
         List<FolderRecord> folders = folders();
+        List<Transaction> existingTransactions = storage.readList(Storage.TRANSACTIONS, Transaction.class);
+        List<Notification> existingNotifications = notifications.list();
         int changed = 0;
         // Transactions and notifications are collected during the pass and
         // only persisted/sent after the folder transitions themselves are
@@ -220,9 +222,47 @@ public final class MissingService {
                                     + " days overdue. Confirm whether the folder is still held.", pendingNotifications);
                 }
             } else if (folder.status() == FolderStatus.MISSING) {
-                if (folder.missingSince() == null) {
+                boolean sinceKnown = folder.missingSince() != null;
+                if (!sinceKnown) {
                     folders.set(i, folder.withMissingSince(today));
                     changed++;
+                }
+                // Backfill a lost MISSING transaction/notification: if a
+                // previous pass persisted the folder transition but failed
+                // before the transaction or notification write, retry the
+                // missing pieces here. Transactions and notifications are
+                // retried independently, and when the transition date was
+                // itself just fabricated (sinceKnown == false) any existing
+                // MISSING record counts, whatever its date.
+                FolderRecord current = folders.get(i);
+                LocalDate since = current.missingSince();
+                if (since != null) {
+                    boolean hasTransaction = existingTransactions.stream().anyMatch(t ->
+                            t != null
+                                    && "MISSING".equals(t.action())
+                                    && t.folderNumber().equalsIgnoreCase(current.folderNumber())
+                                    && t.timestamp() != null
+                                    && (!sinceKnown
+                                            || !LocalDate.ofInstant(t.timestamp(), clock.getZone()).isBefore(since)));
+                    boolean hasNotification = existingNotifications.stream().anyMatch(n ->
+                            n != null
+                                    && NotificationService.MISSING.equals(n.type())
+                                    && n.folderNumber().equalsIgnoreCase(current.folderNumber())
+                                    && n.createdAt() != null
+                                    && (!sinceKnown
+                                            || !LocalDate.ofInstant(n.createdAt(), clock.getZone()).isBefore(since)));
+                    long overdue = overdueDays(current, today);
+                    if (!hasTransaction) {
+                        pendingTransactions.add(makeTransaction("MISSING", current, "system",
+                                current.borrower(), current.department(), current.runner(),
+                                CirculationService.location(current), "missing",
+                                "Automatically marked missing after " + overdue + " overdue days"));
+                    }
+                    if (!hasNotification) {
+                        notifyStage(current, NotificationService.MISSING,
+                                current.folderNumber() + " is now marked missing after " + overdue
+                                        + " overdue days.", pendingNotifications);
+                    }
                 }
                 if (folder.claimAt() != null && !folder.hasActiveClaim(now)) {
                     notifyStage(folder, NotificationService.CLAIM_EXPIRED,
@@ -233,7 +273,7 @@ public final class MissingService {
         }
         if (changed > 0) storage.writeList(Storage.FOLDERS, folders);
         if (!pendingTransactions.isEmpty()) {
-            List<Transaction> transactions = new ArrayList<>(storage.readList(Storage.TRANSACTIONS, Transaction.class));
+            List<Transaction> transactions = new ArrayList<>(existingTransactions);
             transactions.addAll(pendingTransactions);
             storage.writeList(Storage.TRANSACTIONS, transactions);
             for (Transaction transaction : pendingTransactions) {
@@ -287,18 +327,30 @@ public final class MissingService {
         record("CLAIM", claimed, staff.username(), folder.borrower(), folder.department(), folder.runner(),
                 CirculationService.location(folder), CirculationService.location(claimed),
                 "Claim recorded for " + claimant.displayName() + " until " + expires);
-        notifications.send(claimant.id(), NotificationService.CLAIM_RECORDED, folder.folderNumber(),
+        sendQuietly(claimant.id(), NotificationService.CLAIM_RECORDED, folder.folderNumber(),
                 "Claim recorded for " + folder.folderNumber() + ". It stays valid until " + expires + ".");
         if (folder.status() == FolderStatus.MISSING) {
             notifyStaff(claimed, NotificationService.CLAIM_RECORDED,
                     "Missing folder " + claimed.folderNumber() + " was claimed by "
                             + claimant.displayName() + ". Verify and mark it found.");
         }
-        return view(claimed);
+        try {
+            return view(claimed);
+        } catch (IOException | RuntimeException viewFailure) {
+            // The claim is already persisted; a failed re-read for the
+            // return view must not turn the successful claim into an error.
+            return view(claimed, policy, Map.of(), Map.of());
+        }
     }
 
     /** Re-confirms the existing claimant without requiring the employee to be chosen again. */
     public MissingView reconfirmClaim(Employee actor, String folderNumber) throws IOException {
+        synchronized (storage) {
+            return reconfirmClaimLocked(actor, folderNumber);
+        }
+    }
+
+    private MissingView reconfirmClaimLocked(Employee actor, String folderNumber) throws IOException {
         FolderRecord folder = folder(folderNumber);
         if (folder.claimByEmployeeId().isBlank()) {
             throw new IllegalArgumentException("This folder has no claim to re-confirm.");
@@ -401,12 +453,23 @@ public final class MissingService {
             throw new IllegalArgumentException("A reminder for " + folder.folderNumber()
                     + " was already sent within the last " + policy.reminderCooldownHours() + " hour(s).");
         }
-        notifications.send(recipient.id(), NotificationService.REMINDER, folder.folderNumber(),
+        Notification sent = notifications.send(recipient.id(), NotificationService.REMINDER, folder.folderNumber(),
                 "Reminder from " + staff.displayName() + ": " + folder.folderNumber()
                         + " is overdue. Return it or confirm that you still have it.");
-        return record("REMINDER", folder, staff.username(), recipient.displayName(), folder.department(),
-                folder.runner(), CirculationService.location(folder), CirculationService.location(folder),
-                "In-app reminder sent to " + recipient.displayName());
+        try {
+            return record("REMINDER", folder, staff.username(), recipient.displayName(), folder.department(),
+                    folder.runner(), CirculationService.location(folder), CirculationService.location(folder),
+                    "In-app reminder sent to " + recipient.displayName());
+        } catch (IOException | RuntimeException failure) {
+            // Undo the just-sent reminder so neither the cooldown nor the
+            // audit trail claims a delivery the recipient never recorded.
+            try {
+                notifications.delete(sent.id());
+            } catch (Exception ignored) {
+                // Best-effort compensation; the original failure surfaces.
+            }
+            throw failure;
+        }
     }
 
     /** Resolves the borrower or runner name to an active employee account. */
@@ -460,7 +523,7 @@ public final class MissingService {
                 // Per-recipient dedupe: a copy sent to the claimant (or any
                 // single person) must not suppress the staff notification.
                 if (!notifications.sentToday(folder.folderNumber(), type, employee.id())) {
-                    notifications.send(employee.id(), type, folder.folderNumber(), message);
+                    sendQuietly(employee.id(), type, folder.folderNumber(), message);
                 }
             }
         }
@@ -473,8 +536,11 @@ public final class MissingService {
     private void sendQuietly(String recipientId, String type, String folderNumber, String message) {
         try {
             notifications.send(recipientId, type, folderNumber, message);
-        } catch (IOException ignored) {
-            // A failed notification must not undo the folder recovery.
+        } catch (IOException failure) {
+            // A failed notification must not undo the folder recovery, but
+            // it must not vanish silently either.
+            com.locaris.modules.Logs.error("Failed to send " + type + " notification to " + recipientId,
+                    failure);
         }
     }
 
