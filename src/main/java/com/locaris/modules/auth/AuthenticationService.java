@@ -25,7 +25,7 @@ public class AuthenticationService {
      * real credential.
      */
     private static final String DUMMY_HASH =
-            "pbkdf2-sha256$120000$AAAAAAAAAAAAAAAAAAAAAA==$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+            "pbkdf2-sha256$600000$AAAAAAAAAAAAAAAAAAAAAA==$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
 
     private final RecordStore storage;
     private final PasswordService passwords;
@@ -117,6 +117,40 @@ public class AuthenticationService {
     public void recover(String username, String recoveryCode, String newPassword,
                         String newRecoveryCode) throws IOException {
         String normalized = Validation.required(username, "Username").toLowerCase(Locale.ROOT);
+        // Snapshot the candidate under the storage monitor, then do the
+        // PBKDF2 verify/hashes OUTSIDE it (as register() does) so a slow
+        // hash does not block every other storage reader/writer. The write
+        // below re-acquires the monitor and re-checks the snapshot is
+        // still current before persisting.
+        Employee candidate = null;
+        synchronized (storage) {
+            for (Employee employee : storage.readList(Storage.EMPLOYEES, Employee.class)) {
+                if (employee.username().equalsIgnoreCase(normalized)) {
+                    candidate = employee;
+                    break;
+                }
+            }
+        }
+        if (candidate == null) {
+            // Unknown username: burn the same verify work before failing so
+            // account existence is not revealed by timing.
+            passwords.verify(recoveryCode, DUMMY_HASH);
+            throw new IllegalArgumentException("Recovery code is incorrect.");
+        }
+        if (!candidate.active()) {
+            // Same PBKDF2 cost as a wrong code (see authenticate()):
+            // a pending/inactive account must not be distinguishable
+            // by timing, and even the correct code cannot recover it.
+            passwords.verify(recoveryCode, DUMMY_HASH);
+            throw new IllegalArgumentException("Recovery code is incorrect.");
+        }
+        if (!passwords.verify(recoveryCode, candidate.recoveryHash())) {
+            throw new IllegalArgumentException("Recovery code is incorrect.");
+        }
+        String nextRecovery = Validation.required(newRecoveryCode, "New recovery code");
+        requireRecoveryLength(nextRecovery);
+        String newPasswordHash = passwords.hash(newPassword);
+        String newRecoveryHash = passwords.hash(nextRecovery);
         synchronized (storage) {
             List<Employee> employees = new ArrayList<>(storage.readList(Storage.EMPLOYEES, Employee.class));
             for (int i = 0; i < employees.size(); i++) {
@@ -124,27 +158,19 @@ public class AuthenticationService {
                 if (!employee.username().equalsIgnoreCase(normalized)) {
                     continue;
                 }
-                if (!employee.active()) {
-                    // Same PBKDF2 cost as a wrong code (see authenticate()):
-                    // a pending/inactive account must not be distinguishable
-                    // by timing, and even the correct code cannot recover it.
-                    passwords.verify(recoveryCode, DUMMY_HASH);
+                // The account changed while hashing outside the monitor
+                // (recovery rotated, deactivated, or replaced): fail with
+                // the same generic message instead of overwriting it.
+                if (!employee.active()
+                        || !java.util.Objects.equals(employee.recoveryHash(), candidate.recoveryHash())
+                        || !java.util.Objects.equals(employee.id(), candidate.id())) {
                     throw new IllegalArgumentException("Recovery code is incorrect.");
                 }
-                if (!passwords.verify(recoveryCode, employee.recoveryHash())) {
-                    throw new IllegalArgumentException("Recovery code is incorrect.");
-                }
-                String nextRecovery = Validation.required(newRecoveryCode, "New recovery code");
-                requireRecoveryLength(nextRecovery);
-                employees.set(i, employee.withPasswordAndRecoveryHash(
-                        passwords.hash(newPassword), passwords.hash(nextRecovery)));
+                employees.set(i, employee.withPasswordAndRecoveryHash(newPasswordHash, newRecoveryHash));
                 storage.writeList(Storage.EMPLOYEES, employees);
                 auditQuietly("ACCOUNT_RECOVERED", normalized);
                 return;
             }
-            // Unknown username: burn the same verify work before failing so
-            // account existence is not revealed by timing.
-            passwords.verify(recoveryCode, DUMMY_HASH);
             throw new IllegalArgumentException("Recovery code is incorrect.");
         }
     }

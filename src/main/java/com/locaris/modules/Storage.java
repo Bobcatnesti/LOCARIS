@@ -10,7 +10,10 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.locaris.storage.RecordStore;
 
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.StringReader;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
@@ -73,21 +76,24 @@ public class Storage implements RecordStore {
         Files.createDirectories(dataDirectory.resolve("backups"));
         Files.createDirectories(dataDirectory.resolve("config"));
 
-        // Preserve the previous on-disk shape before any new fields, indexes, or
-        // migrations touch it. Fresh directories skip this step.
-        if (List.of(EMPLOYEES, PATIENTS, FOLDERS, SHELVES, TRANSACTIONS, NOTIFICATIONS, REQUESTS).stream()
-                .anyMatch(file -> Files.exists(recordPath(file)))) {
-            backup();
-        }
-
         // Validate files that already exist instead of letting corrupt or
         // empty records fail later inside unrelated services. Zero-byte and
         // malformed files get a clear restore-from-backup instruction.
+        // Validation is read-only and runs BEFORE backup(): a corrupt file
+        // must fail launch without creating (and pruning to) a new snapshot,
+        // so repeated failed launches cannot evict good snapshots.
         for (String file : List.of(EMPLOYEES, PATIENTS, FOLDERS, SHELVES, TRANSACTIONS, NOTIFICATIONS, REQUESTS)) {
             Path path = recordPath(file);
             if (Files.exists(path)) {
                 validateRecordFile(path);
             }
+        }
+
+        // Preserve the previous on-disk shape before any new fields, indexes, or
+        // migrations touch it. Fresh directories skip this step.
+        if (List.of(EMPLOYEES, PATIENTS, FOLDERS, SHELVES, TRANSACTIONS, NOTIFICATIONS, REQUESTS).stream()
+                .anyMatch(file -> Files.exists(recordPath(file)))) {
+            backup();
         }
 
         for (String file : List.of(EMPLOYEES, PATIENTS, FOLDERS, SHELVES, TRANSACTIONS, NOTIFICATIONS, REQUESTS)) {
@@ -411,16 +417,47 @@ public class Storage implements RecordStore {
         if (Files.notExists(eventPath(AUDIT))) {
             return Collections.emptyList();
         }
+        // Decode leniently: a crash-torn final append may split a multi-byte
+        // UTF-8 character, and strict decoding would lose every valid event.
+        // REPLACE turns the torn tail into a malformed last line, which the
+        // last-non-blank tolerance below then skips; mid-file corrupt JSON
+        // still fails with its line number.
+        String content = StandardCharsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPLACE)
+                .onUnmappableCharacter(CodingErrorAction.REPLACE)
+                .decode(ByteBuffer.wrap(Files.readAllBytes(eventPath(AUDIT))))
+                .toString();
+        List<String> lines = new ArrayList<>();
+        try (BufferedReader reader = new BufferedReader(new StringReader(content))) {
+            for (String line = reader.readLine(); line != null; line = reader.readLine()) {
+                lines.add(line);
+            }
+        }
+        // Only the last non-blank line may be a torn append (crash or full
+        // disk mid-append leaves one truncated final line); a malformed
+        // line anywhere earlier is real corruption and must fail loudly.
+        int lastNonBlank = -1;
+        for (int i = lines.size() - 1; i >= 0; i--) {
+            if (!lines.get(i).isBlank()) {
+                lastNonBlank = i;
+                break;
+            }
+        }
         List<JsonNode> events = new ArrayList<>();
-        for (String line : Files.readAllLines(eventPath(AUDIT), StandardCharsets.UTF_8)) {
+        for (int i = 0; i < lines.size(); i++) {
+            String line = lines.get(i);
             if (line.isBlank()) {
                 continue;
             }
             try {
                 events.add(mapper.readTree(line));
             } catch (JsonProcessingException tornLine) {
-                // A crash or full disk mid-append can leave one truncated
-                // final line. Skip it instead of losing the whole audit log.
+                if (i == lastNonBlank) {
+                    // A crash or full disk mid-append can leave one truncated
+                    // final line. Skip it instead of losing the whole audit log.
+                    continue;
+                }
+                throw new IOException("Invalid JSON on line " + (i + 1) + " of " + eventPath(AUDIT), tornLine);
             }
         }
         return events;
@@ -446,6 +483,7 @@ public class Storage implements RecordStore {
                 Path temporary = Files.createTempFile(backupDir, stamp, ".tmp");
                 try {
                     Files.copy(source, temporary, StandardCopyOption.REPLACE_EXISTING);
+                    syncFile(temporary);
                     moveAtomic(temporary, target);
                 } finally {
                     try {
@@ -457,6 +495,7 @@ public class Storage implements RecordStore {
             }
         }
         Files.createFile(backupDir.resolve(stamp + ".complete"));
+        syncDirectory(backupDir);
         pruneBackups(backupDir);
     }
 

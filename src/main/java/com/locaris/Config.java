@@ -4,7 +4,6 @@ import java.net.URL;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Locale;
-import java.util.Optional;
 
 /**
  * Runtime configuration for a LOCARIS node.
@@ -29,34 +28,65 @@ public final class Config {
     private final boolean dataDirConfigured;
 
     public Config() {
-        this.mode = Optional.ofNullable(System.getenv("LOCARIS_MODE"))
-                .orElse("single")
-                .trim()
-                .toLowerCase(Locale.ROOT);
-        this.dataMode = parseDataMode(System.getenv("LOCARIS_DATA_MODE"));
+        this.mode = parseMode(envTrimmed("LOCARIS_MODE"));
+        this.dataMode = parseDataMode(envTrimmed("LOCARIS_DATA_MODE"));
 
-        String configuredNodeId = System.getenv("LOCARIS_NODE_ID");
+        String configuredNodeId = envTrimmed("LOCARIS_NODE_ID");
         this.nodeId = configuredNodeId == null || configuredNodeId.isBlank()
                 ? "unknown-node"
-                : configuredNodeId.trim().toLowerCase(Locale.ROOT);
+                : configuredNodeId.toLowerCase(Locale.ROOT);
 
-        String configuredNodeIp = System.getenv("LOCARIS_NODE_IP");
+        String configuredNodeIp = envTrimmed("LOCARIS_NODE_IP");
         this.nodeIp = configuredNodeIp == null || configuredNodeIp.isBlank()
                 ? "127.0.0.1"
-                : configuredNodeIp.trim();
+                : configuredNodeIp;
 
-        String configuredPort = Optional.ofNullable(System.getenv("LOCARIS_NODE_PORT")).orElse("6403");
+        String configuredPort = envTrimmed("LOCARIS_NODE_PORT");
         // Single Mode does not open a listener, so network-only configuration
         // must not prevent it from starting.
         this.nodePort = isSingleMode() ? 6403 : parsePort(configuredPort);
 
-        String configuredDataDir = System.getenv("LOCARIS_DATA_DIR");
-        this.dataDirConfigured = configuredDataDir != null && !configuredDataDir.isBlank();
+        String configuredDataDir = trimmedDataDir(envTrimmed("LOCARIS_DATA_DIR"));
+        this.dataDirConfigured = configuredDataDir != null;
         this.nodeDir = dataDirConfigured ? configuredDataDir : "./data";
 
-        this.debug = Boolean.parseBoolean(
-                Optional.ofNullable(System.getenv("LOCARIS_DEBUG"))
-                        .orElse("false"));
+        this.debug = parseDebug(envTrimmed("LOCARIS_DEBUG"));
+    }
+
+    /** Reads an environment value once, trimmed; null when unset. */
+    private static String envTrimmed(String name) {
+        String value = System.getenv(name);
+        return value == null ? null : value.trim();
+    }
+
+    /** Parses {@code LOCARIS_MODE}; unset/blank means single mode. */
+    public static String parseMode(String value) {
+        if (value == null || value.isBlank()) {
+            return "single";
+        }
+        return value.trim().toLowerCase(Locale.ROOT);
+    }
+
+    /**
+     * Trims {@code LOCARIS_DATA_DIR}; blank-after-trim means unset (null),
+     * so the default beside-the-artifact directory applies.
+     */
+    public static String trimmedDataDir(String value) {
+        if (value == null) {
+            return null;
+        }
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
+    }
+
+    /** Parses {@code LOCARIS_DEBUG}; true/1/yes/on (case-insensitive) enable it. */
+    public static boolean parseDebug(String value) {
+        if (value == null) {
+            return false;
+        }
+        String normalized = value.trim().toLowerCase(Locale.ROOT);
+        return normalized.equals("true") || normalized.equals("1")
+                || normalized.equals("yes") || normalized.equals("on");
     }
 
     public Path dataDirectory() {
@@ -149,15 +179,20 @@ public final class Config {
                 "LOCARIS_DATA_MODE must be 'production' or 'demo', was: " + value);
     }
 
-    private static int parsePort(String value) {
+    /** Parses {@code LOCARIS_NODE_PORT}; unset/blank means the default 6403. */
+    public static int parsePort(String value) {
+        if (value == null || value.isBlank()) {
+            return 6403;
+        }
+        String trimmed = value.trim();
         try {
-            int port = Integer.parseInt(value);
+            int port = Integer.parseInt(trimmed);
             if (port < 1 || port > 65_535) {
                 throw new IllegalArgumentException("LOCARIS_NODE_PORT must be between 1 and 65535");
             }
             return port;
         } catch (NumberFormatException e) {
-            throw new IllegalArgumentException("Invalid LOCARIS_NODE_PORT: " + value, e);
+            throw new IllegalArgumentException("Invalid LOCARIS_NODE_PORT: " + trimmed, e);
         }
     }
 }

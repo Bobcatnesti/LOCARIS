@@ -225,6 +225,10 @@ public final class RequestService implements CirculationService.RequestHook {
             if (reason != null && request.status() != RequestStatus.UNAVAILABLE) {
                 requests.set(i, request.withStatus(RequestStatus.UNAVAILABLE, now, reason));
                 requestsChanged = true;
+                if (folder != null && request.id().equals(folder.reservedForRequestId())) {
+                    replaceFolder(folders, folder.clearReservation());
+                    foldersChanged = true;
+                }
                 queueNotification(pendingNotifications, request.requesterEmployeeId(),
                         NotificationService.REQUEST_UNAVAILABLE,
                         request.folderNumber(), "Request for " + request.folderNumber()
@@ -261,17 +265,37 @@ public final class RequestService implements CirculationService.RequestHook {
             if (folder.status() != FolderStatus.ON_SHELF) continue;
 
             if (folder.hasActiveReservation(now)) {
-                for (int i = 0; i < requests.size(); i++) {
-                    FolderRequest request = requests.get(i);
-                    if (request.folderNumber().equalsIgnoreCase(number) && request.active()
-                            && request.status() == RequestStatus.READY
-                            && !request.id().equals(folder.reservedForRequestId())) {
-                        requests.set(i, request.withStatus(RequestStatus.QUEUED, now, ""));
-                        requestsChanged = true;
+                // Validate the holder against the in-memory requests: legacy
+                // or partially persisted state can leave the folder pointing
+                // at a request that is already terminal (or gone), which
+                // steps 1-2 no longer touch. Clear such a dangling
+                // reservation and fall through to promotion instead of
+                // stalling the queue until reservedUntil passes.
+                FolderRequest holder = null;
+                for (FolderRequest request : requests) {
+                    if (request.id().equals(folder.reservedForRequestId())) {
+                        holder = request;
+                        break;
                     }
                 }
-                notifyExpiring(folder, requests, now, pendingNotifications);
-                continue;
+                if (holder == null || holder.status() != RequestStatus.RESERVED) {
+                    FolderRecord cleared = folder.clearReservation();
+                    replaceFolder(folders, cleared);
+                    foldersChanged = true;
+                    folder = cleared;
+                } else {
+                    for (int i = 0; i < requests.size(); i++) {
+                        FolderRequest request = requests.get(i);
+                        if (request.folderNumber().equalsIgnoreCase(number) && request.active()
+                                && request.status() == RequestStatus.READY
+                                && !request.id().equals(folder.reservedForRequestId())) {
+                            requests.set(i, request.withStatus(RequestStatus.QUEUED, now, ""));
+                            requestsChanged = true;
+                        }
+                    }
+                    notifyExpiring(folder, requests, now, pendingNotifications);
+                    continue;
+                }
             }
 
             if (!folder.reservedForRequestId().isBlank()) {
@@ -333,6 +357,10 @@ public final class RequestService implements CirculationService.RequestHook {
 
     private FolderRequest fulfillLocked(Employee actor, String requestId, String runner) throws IOException {
         Employee staff = authorization.requireActive(actor == null ? null : actor.username());
+        // Reconcile first so an expired hold cannot be fulfilled from stale
+        // state: refresh expires it and promotes the next request before we
+        // read the request or check head-of-queue.
+        refreshLocked();
         FolderRequest request = findById(Validation.required(requestId, "Request"))
                 .orElseThrow(() -> new IllegalArgumentException("Request was not found."));
         if (!request.active() || request.status() == RequestStatus.UNAVAILABLE) {
@@ -544,7 +572,7 @@ public final class RequestService implements CirculationService.RequestHook {
                 break;
             }
         }
-        if (reserved == null) return;
+        if (reserved == null || reserved.status() != RequestStatus.RESERVED) return;
         if (notifications.sentToday(folder.folderNumber(), NotificationService.RESERVATION_EXPIRING,
                 reserved.requesterEmployeeId())) {
             return;

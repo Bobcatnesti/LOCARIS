@@ -177,6 +177,9 @@ class LocarisTuiSmokeTest {
         type(tui, "admin");
         tui.update(new KeyPressMessage(new Key(KeyType.keyHT)));
         type(tui, "admin123");
+        // Alt+Q at sign-in is a shortcut key, not typed text: it must not
+        // append 'q' to the password, or this Enter would fail to sign in.
+        pressAltRune(tui, 'q');
         tui.update(new KeyPressMessage(new Key(KeyType.keyCR)));
 
         String rendered = tui.view();
@@ -604,7 +607,7 @@ class LocarisTuiSmokeTest {
     }
 
     @Test
-    void logoutClearsFindSearch() throws Exception {
+    void altQLogoutClearsFindSearch() throws Exception {
         Storage storage = new Storage(dataDir);
         storage.initialize();
         AuthenticationService auth = new AuthenticationService(storage);
@@ -639,8 +642,17 @@ class LocarisTuiSmokeTest {
         assertTrue(stripAnsi(searchLine).contains("F-9"),
                 "Search text should be present before logout: " + searchLine);
 
+        // Plain q typed in the focused search box is text, not the queue shortcut.
+        type(tui, "q");
+        String searchWithQ = tui.view().lines()
+                .filter(line -> stripAnsi(line).contains("Search")).findFirst().orElse("");
+        assertTrue(stripAnsi(searchWithQ).contains("F-9q"),
+                "Plain q in the search box should be typed as text: " + searchWithQ);
+        assertTrue(tui.view().contains("FIND FOLDER"), tui.view());
+
         tui.update(new KeyPressMessage(new Key(KeyType.KeyUp)));
-        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'q'})));
+        // Alt+Q logs out (plain q would open the request queue here).
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'q'}, true)));
         assertTrue(tui.view().contains("SIGN IN"), tui.view());
 
         type(tui, "admin");
@@ -869,20 +881,30 @@ class LocarisTuiSmokeTest {
         assertTrue(keptView.contains("CHECK OUT"), keptView);
         assertTrue(keptView.contains("F-1"), keptView);
 
-        // Asking again and confirming discards the form and opens the queue.
+        // Asking again and confirming discards the form and logs out (Alt+Q).
         tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'q'}, true)));
         tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'y'})));
-        assertTrue(tui.view().contains("REQUEST QUEUE"), tui.view());
+        String afterConfirm = tui.view();
+        assertTrue(afterConfirm.contains("SIGN IN"),
+                "Confirming the discard for Alt+Q should log out: " + afterConfirm);
+        assertTrue(!afterConfirm.contains("CHECK OUT"),
+                "The discarded checkout form must not stay rendered: " + afterConfirm);
 
-        // During a delete confirmation, Alt+Q cancels the prompt and opens the queue.
-        tui.update(new KeyPressMessage(new Key(KeyType.keyESC)));
+        // Sign back in for the delete-confirmation segment.
+        type(tui, "admin");
+        tui.update(new KeyPressMessage(new Key(KeyType.keyHT)));
+        type(tui, "admin123");
+        tui.update(new KeyPressMessage(new Key(KeyType.keyCR)));
+
+        // During a delete confirmation, Alt+Q cancels the prompt and logs out.
         tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'9'})));
         tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'d'})));
         assertTrue(tui.view().contains("Delete this patient?"), tui.view());
         tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'q'}, true)));
         String afterAlt = tui.view();
-        assertTrue(afterAlt.contains("REQUEST QUEUE"), afterAlt);
+        assertTrue(afterAlt.contains("SIGN IN"), afterAlt);
         assertTrue(!afterAlt.contains("Delete this patient?"), afterAlt);
+        assertTrue(!afterAlt.contains("REQUEST QUEUE"), afterAlt);
     }
 
     @Test
@@ -948,7 +970,7 @@ class LocarisTuiSmokeTest {
     }
 
     @Test
-    void qLogsOutToLoginInsteadOfQuitting() throws Exception {
+    void altQLogsOutToLoginInsteadOfQuitting() throws Exception {
         Storage storage = new Storage(dataDir);
         storage.initialize();
         AuthenticationService auth = new AuthenticationService(storage);
@@ -977,11 +999,11 @@ class LocarisTuiSmokeTest {
         tui.update(new KeyPressMessage(new Key(KeyType.keyCR)));
         assertTrue(tui.view().contains("FIND FOLDER"), tui.view());
 
-        // q returns to the sign-in screen instead of exiting the program.
-        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'q'})));
+        // Alt+Q returns to the sign-in screen instead of exiting the program.
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'q'}, true)));
         assertTrue(tui.view().contains("SIGN IN"), tui.view());
 
-        // Signing back in works, and q logs out from an overlay too.
+        // Signing back in works, and Alt+Q logs out from an overlay too.
         type(tui, "admin");
         tui.update(new KeyPressMessage(new Key(KeyType.keyHT)));
         type(tui, "admin123");
@@ -989,7 +1011,7 @@ class LocarisTuiSmokeTest {
         assertTrue(tui.view().contains("FIND FOLDER"), tui.view());
         tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'i'}, true)));
         assertTrue(tui.view().contains("NOTIFICATION INBOX"), tui.view());
-        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'q'})));
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'q'}, true)));
         assertTrue(tui.view().contains("SIGN IN"), tui.view());
     }
 
@@ -1023,7 +1045,7 @@ class LocarisTuiSmokeTest {
         tui.update(new KeyPressMessage(new Key(KeyType.keyCR)));
 
         // Menu item 5 is the request queue (it replaced the old Overdue screen;
-        // Alt+Q still opens the same queue as an overlay).
+        // plain q still opens the same queue as an overlay).
         tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'5'})));
         String queueView = tui.view();
         assertTrue(queueView.contains("REQUEST QUEUE"), queueView);
@@ -1264,12 +1286,19 @@ class LocarisTuiSmokeTest {
         AuthenticationService auth = new AuthenticationService(storage);
         PatientService patients = new PatientService(storage);
         ShelfService shelves = new ShelfService(storage);
-        ArchiveService archive = new ArchiveService(storage, patients, shelves);
+        PolicyService policies = new PolicyService(storage);
+        ArchiveService archive = new ArchiveService(storage, patients, shelves,
+                java.time.Clock.systemDefaultZone(), policies);
         CirculationService circulation = new CirculationService(storage, archive);
         DashboardService dashboard = new DashboardService(storage, shelves);
         EmployeeService employees = new EmployeeService(storage);
         employees.ensureBootstrapAdmin("admin", "Records Administrator", "admin123", "LOCARIS1");
-        PolicyService policies = new PolicyService(storage);
+        shelves.create("A-01", 50, 60, "admin");
+        patients.create("P-1", "Demo Patient", null, "", "", "admin");
+        var patient = patients.findByNumber("P-1").orElseThrow();
+        FolderRecord folder = archive.create(patient.id(), "F-OLD", "A-01", "admin");
+        replaceFolder(storage, folder.withState(false, "", folder.status(), folder.borrower(), folder.department(),
+                folder.runner(), folder.dueDate(), LocalDate.now().minusMonths(7)));
         NotificationService notifications = new NotificationService(storage);
         MissingService missing = new MissingService(storage, archive, notifications, policies, java.time.Clock.systemDefaultZone());
         RequestService requests = new RequestService(storage, archive, policies, notifications, java.time.Clock.systemDefaultZone());
@@ -1284,18 +1313,34 @@ class LocarisTuiSmokeTest {
         type(tui, "admin123");
         tui.update(new KeyPressMessage(new Key(KeyType.keyCR)));
 
-        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'p'}, true)));
+        // The 7-month inactive folder is a candidate under the default 6 months.
+        pressAltRune(tui, 'a');
+        assertTrue(tui.view().contains("F-OLD"),
+                "7-month inactive folder should be a candidate under the default 6 months: " + tui.view());
+        pressKey(tui, KeyType.keyESC);
+
+        pressAltRune(tui, 'p');
         assertTrue(tui.view().contains("OPERATIONAL POLICIES"));
 
-        tui.update(new KeyPressMessage(new Key(KeyType.keyBS)));
-        type(tui, "4");
-        for (int i = 0; i < 9; i++) {
-            tui.update(new KeyPressMessage(new Key(KeyType.keyCR)));
+        for (int i = 0; i < 3; i++) {
+            pressKey(tui, KeyType.keyCR); // -> archive inactive months field
+        }
+        pressKey(tui, KeyType.keyBS);
+        type(tui, "12");
+        for (int i = 0; i < 6; i++) {
+            pressKey(tui, KeyType.keyCR); // remaining fields, then submit
         }
 
-        assertEquals(4, policies.load().awaitingConfirmationDays());
+        assertEquals(12, policies.load().archiveInactiveMonths());
         String renderedPolicy = tui.view();
         assertTrue(renderedPolicy.contains("Operational policies updated."), renderedPolicy);
+
+        // Raising the threshold must refresh the candidates table (no stale row).
+        pressAltRune(tui, 'a');
+        String candidates = stripAnsi(tui.view());
+        assertTrue(!candidates.contains("F-OLD"),
+                "Raising the inactivity threshold must refresh the candidates table, not show the stale row:\n" + candidates);
+        assertTrue(candidates.contains("No folders meet the archive inactivity rule"), candidates);
     }
 
     @Test
@@ -1353,7 +1398,7 @@ class LocarisTuiSmokeTest {
     }
 
     @Test
-    void requestQueueOpensFromShortcutAndShowsRequestForm() throws Exception {
+    void requestQueueOpensFromQShortcutAndShowsRequestForm() throws Exception {
         Storage storage = new Storage(dataDir);
         storage.initialize();
         AuthenticationService auth = new AuthenticationService(storage);
@@ -1361,13 +1406,31 @@ class LocarisTuiSmokeTest {
         ShelfService shelves = new ShelfService(storage);
         EmployeeService employees = new EmployeeService(storage);
         Employee admin = employees.ensureBootstrapAdmin("admin", "Records Administrator", "admin123", "LOCARIS1");
-        shelves.create("A-01", 50, 60, admin.username());
+        Employee doctor = employees.create(admin, "dr.who", "Dr. Who", Roles.DOCTOR, "H-77", "Ward A",
+                "Mon-Fri", "doctor123", "recover123");
+        // Shelf code collides with a capacity label; with two folders on a
+        // cramped-at-1/full-at-2 shelf its real status is FULL.
+        shelves.create("AVAILABLE", 1, 2, admin.username());
         patients.create("P-1", "Demo Patient", null, "", "", "admin");
         ArchiveService archive = new ArchiveService(storage, patients, shelves);
         CirculationService circulation = new CirculationService(storage, archive);
         DashboardService dashboard = new DashboardService(storage, shelves);
         var patient = patients.findByNumber("P-1").orElseThrow();
-        archive.create(patient.id(), "F-1", "A-01", admin.username());
+        archive.create(patient.id(), "F-1", "AVAILABLE", admin.username());
+        archive.create(patient.id(), "F-2", "AVAILABLE", admin.username());
+        // Extra shelves for the scrolled-coloring segment below. views()
+        // sorts by code, so the overall order is AVAILABLE (FULL), then
+        // SH01 (AVAILABLE), SH02 (FULL), ... Odd SH numbers stay empty;
+        // even ones carry two folders on a cramped-at-1/full-at-2 shelf.
+        for (int n = 1; n <= 15; n++) {
+            boolean full = n % 2 == 0;
+            String code = String.format("SH%02d", n);
+            shelves.create(code, full ? 1 : 50, full ? 2 : 60, admin.username());
+            if (full) {
+                archive.create(patient.id(), "F-" + code + "A", code, admin.username());
+                archive.create(patient.id(), "F-" + code + "B", code, admin.username());
+            }
+        }
         PolicyService policies = new PolicyService(storage);
         NotificationService notifications = new NotificationService(storage);
         MissingService missing = new MissingService(storage, archive, notifications, policies,
@@ -1375,6 +1438,9 @@ class LocarisTuiSmokeTest {
         RequestService requests = new RequestService(storage, archive, policies, notifications,
                 java.time.Clock.systemDefaultZone());
         circulation.setRequestHook(requests);
+        circulation.checkout("F-1", doctor.displayName(), "Ward A", "", LocalDate.now().plusDays(3), "admin");
+        requests.create(doctor, "F-1", "", "Routine", true, "", "");
+        circulation.returnFolder("F-1", doctor.displayName(), "admin");
         BarcodeService barcodes = new BarcodeService(dataDir, archive);
         LocarisTui tui = new LocarisTui(new Config(), storage, auth, patients, shelves, archive,
                 circulation, dashboard, employees, policies, notifications, missing, requests, barcodes);
@@ -1385,18 +1451,120 @@ class LocarisTuiSmokeTest {
         type(tui, "admin123");
         tui.update(new KeyPressMessage(new Key(KeyType.keyCR)));
 
+        // F-1 came back with an active reservation: the selected detail
+        // line must say Reserved, like the table row does.
+        String selectedLine = tui.view().lines().map(LocarisTuiSmokeTest::stripAnsi)
+                .filter(line -> line.contains("Selected")).findFirst().orElse("");
+        assertTrue(selectedLine.contains("F-1") && selectedLine.contains("Reserved"),
+                "Detail line should mirror the table's Reserved label: " + selectedLine);
+
+        // The shelf row is colored by its actual FULL status, not by the
+        // AVAILABLE word in its shelf code. Unfocus first: while the table
+        // is focused the selected row keeps its solid highlight instead.
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'6'})));
+        tui.update(new KeyPressMessage(new Key(KeyType.keyESC)));
+        String shelfView = tui.view();
+        String shelfLine = shelfView.lines()
+                .filter(line -> stripAnsi(line).contains("AVAILABLE") && stripAnsi(line).contains("FULL"))
+                .findFirst().orElse("");
+        assertTrue(!shelfLine.isEmpty(), "Shelf row should render: " + stripAnsi(shelfView));
+        String critCode = TuiStyles.openingCode(TuiStyles.CRIT_STYLE);
+        String okCode = TuiStyles.openingCode(TuiStyles.OK_STYLE);
+        if (!critCode.isEmpty()) {
+            assertTrue(shelfLine.contains(critCode + "FULL"),
+                    "Trailing FULL status should be colored critical: " + shelfLine);
+            assertTrue(!shelfLine.contains(okCode + "AVAILABLE"),
+                    "Shelf code AVAILABLE must not be colored as an available status: " + shelfLine);
+        }
+
+        // Scrolled shelf coloring (N2): move down until the viewport start
+        // is an odd row index (an even shift of this alternating pattern
+        // would coincidentally match the wrong statuses), then unfocus the
+        // table so the cursor row is colored like every other row.
+        List<String> extraShelfCodes = new java.util.ArrayList<>();
+        for (int n = 1; n <= 15; n++) {
+            extraShelfCodes.add(String.format("SH%02d", n));
+        }
+        boolean scrolledToOddStart = false;
+        for (int cursor = 1; cursor <= 15 && !scrolledToOddStart; cursor++) {
+            tui.update(new KeyPressMessage(new Key(KeyType.KeyDown)));
+            String view = tui.view();
+            String stripped = stripAnsi(view);
+            boolean firstRowVisible = view.lines().map(LocarisTuiSmokeTest::stripAnsi)
+                    .anyMatch(line -> line.contains("AVAILABLE") && line.contains("FULL"));
+            List<String> visibleNow = extraShelfCodes.stream()
+                    .filter(code -> stripped.contains(code)).toList();
+            int start = firstRowVisible || visibleNow.isEmpty() ? 0
+                    : Integer.parseInt(visibleNow.get(0).substring(2));
+            scrolledToOddStart = start > 0 && start % 2 == 1;
+        }
+        assertTrue(scrolledToOddStart,
+                "Shelf viewport should scroll to an odd start row: " + stripAnsi(tui.view()));
+        tui.update(new KeyPressMessage(new Key(KeyType.keyESC)));
+        String scrolledView = tui.view();
+        String scrolledStripped = stripAnsi(scrolledView);
+        List<String> visibleCodes = extraShelfCodes.stream()
+                .filter(code -> scrolledStripped.contains(code)).toList();
+        if (!critCode.isEmpty()) {
+            assertTrue(visibleCodes.size() >= 2,
+                    "Scrolled viewport should show several shelf rows: " + visibleCodes);
+            for (String code : visibleCodes) {
+                boolean full = Integer.parseInt(code.substring(2)) % 2 == 0;
+                String line = scrolledView.lines()
+                        .filter(candidate -> stripAnsi(candidate).contains(code))
+                        .findFirst().orElse("");
+                assertTrue(!line.isEmpty(), "Visible shelf row should render for " + code);
+                if (full) {
+                    assertTrue(line.contains(critCode + "FULL"),
+                            code + " trailing FULL should be colored critical: " + line);
+                } else {
+                    assertTrue(line.contains(okCode + "AVAILABLE"),
+                            code + " trailing AVAILABLE should be colored ok: " + line);
+                }
+            }
+            String lastCode = visibleCodes.get(visibleCodes.size() - 1);
+            boolean lastFull = Integer.parseInt(lastCode.substring(2)) % 2 == 0;
+            String lastLine = scrolledView.lines()
+                    .filter(candidate -> stripAnsi(candidate).contains(lastCode))
+                    .findFirst().orElse("");
+            assertTrue(lastFull ? lastLine.contains(critCode + "FULL")
+                            : lastLine.contains(okCode + "AVAILABLE"),
+                    "Last visible shelf row " + lastCode + " should be colored by its own status: "
+                            + lastLine);
+        }
+        tui.update(new KeyPressMessage(new Key(KeyType.keyESC)));
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'1'})));
+        tui.update(new KeyPressMessage(new Key(KeyType.keyESC)));
+
         tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'b'})));
         assertTrue(java.nio.file.Files.exists(dataDir.resolve("labels").resolve("F-1.png")),
                 "Pressing b should export a Code 128 label PNG.");
         assertTrue(tui.view().contains("saved to"), tui.view());
 
-        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'q'}, true)));
+        // Plain q (not Alt+Q, which now logs out) opens the request queue.
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'q'})));
         String queueView = tui.view();
         assertTrue(queueView.contains("REQUEST QUEUE"), queueView);
         assertTrue(queueView.contains("Active requests"), queueView);
 
         tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'n'})));
         assertTrue(tui.view().contains("New folder request"), tui.view());
+
+        // An ambiguous reserve answer is rejected before any request is created.
+        int requestsBefore = requests.queue().size();
+        for (int i = 0; i < "F-1".length(); i++) {
+            tui.update(new KeyPressMessage(new Key(KeyType.keyBS))); // clear prefilled selected folder
+        }
+        type(tui, "F-2");
+        for (int i = 0; i < 5; i++) {
+            tui.update(new KeyPressMessage(new Key(KeyType.keyCR))); // -> reserve-when-returned field
+        }
+        tui.update(new KeyPressMessage(new Key(KeyType.keyBS)));
+        type(tui, "yellow");
+        tui.update(new KeyPressMessage(new Key(KeyType.keyCR))); // submit
+        assertTrue(tui.view().contains("Reserve when returned must be yes or no."), stripAnsi(tui.view()));
+        assertEquals(requestsBefore, requests.queue().size(),
+                "An ambiguous reserve answer must not create a request.");
     }
 
     @Test
@@ -1524,8 +1692,14 @@ class LocarisTuiSmokeTest {
                 java.time.Clock.systemDefaultZone());
         circulation.setRequestHook(requests);
         BarcodeService barcodes = new BarcodeService(dataDir, archive);
+        EmployeeService employees = new EmployeeService(storage);
+        employees.ensureBootstrapAdmin("admin", "Records Administrator", "admin123", "LOCARIS1");
+        shelves.create("A-01", 50, 60, "admin");
+        patients.create("P-1", "Demo Patient", null, "", "", "admin");
+        var patient = patients.findByNumber("P-1").orElseThrow();
+        archive.create(patient.id(), "F-1", "A-01", "admin");
         LocarisTui tui = new LocarisTui(new Config(), storage, auth, patients, shelves, archive,
-                circulation, dashboard, new EmployeeService(storage), policies,
+                circulation, dashboard, employees, policies,
                 notifications, missing, requests, barcodes);
 
         for (int[] size : new int[][]{{80, 24}, {120, 34}}) {
@@ -1536,6 +1710,123 @@ class LocarisTuiSmokeTest {
                     .filter(line -> line.length() > size[0]).toList();
             assertTrue(oversized.isEmpty(), () -> "Oversized lines at " + size[0] + "x" + size[1] + ": " + oversized);
         }
+
+        // After login, every main screen (plus the policy/patient forms)
+        // must fit the terminal height at both small and reference sizes:
+        // no footer or notice lines clipped below the last row.
+        tui.update(new WindowSizeMessage(80, 24));
+        type(tui, "admin");
+        tui.update(new KeyPressMessage(new Key(KeyType.keyHT)));
+        type(tui, "admin123");
+        tui.update(new KeyPressMessage(new Key(KeyType.keyCR)));
+        tourScreensFittingHeight(tui, 80, 24, false);
+
+        tui.update(new WindowSizeMessage(120, 34));
+        tourScreensFittingHeight(tui, 120, 34, true);
+    }
+
+    /** Visits every main screen/form and asserts the view fits the terminal height and width. */
+    private void tourScreensFittingHeight(LocarisTui tui, int width, int height, boolean resetFirst) {
+        if (resetFirst) {
+            pressKey(tui, KeyType.keyESC); // request form -> queue overlay table
+            pressKey(tui, KeyType.keyESC); // overlay -> underlying screen, menu zone
+            pressRune(tui, '1'); // Find screen (enters its search box)
+            pressKey(tui, KeyType.keyESC); // back to the menu zone so digits navigate again
+        }
+        assertScreenFits(tui, "Find", "FIND FOLDER", width, height);
+        pressRune(tui, '2');
+        assertScreenFits(tui, "Check out form", "CHECK OUT", width, height);
+        pressKey(tui, KeyType.keyESC);
+        pressKey(tui, KeyType.KeyUp);
+        pressRune(tui, '3');
+        assertScreenFits(tui, "Return form", "RETURN", width, height);
+        pressKey(tui, KeyType.keyESC);
+        pressKey(tui, KeyType.KeyUp);
+        pressRune(tui, '4');
+        assertScreenFits(tui, "Transfer form", "WARD TRANSFER", width, height);
+        pressKey(tui, KeyType.keyESC);
+        pressKey(tui, KeyType.KeyUp);
+        pressRune(tui, '5');
+        assertScreenFits(tui, "Request queue screen", "REQUEST QUEUE", width, height);
+        pressKey(tui, KeyType.keyESC);
+        pressKey(tui, KeyType.KeyUp);
+        pressRune(tui, '6');
+        assertScreenFits(tui, "Shelf capacity", "SHELF CAPACITY", width, height);
+        pressKey(tui, KeyType.keyESC);
+        pressKey(tui, KeyType.KeyUp);
+        pressRune(tui, '7');
+        assertScreenFits(tui, "Archive", "restore to original shelf", width, height);
+        pressKey(tui, KeyType.keyESC);
+        pressKey(tui, KeyType.KeyUp);
+        pressRune(tui, '8');
+        assertScreenFits(tui, "Movement log", "MOVEMENT LOG", width, height);
+        pressKey(tui, KeyType.keyESC);
+        pressKey(tui, KeyType.KeyUp);
+        pressRune(tui, '9');
+        assertScreenFits(tui, "Patients", "PATIENT NO", width, height);
+        if (width == 80) {
+            String menuLine = compactMenuLine(tui);
+            assertTrue(menuLine.contains("9 Patients"),
+                    "Compact menu at 80 cols should show the selected Patients token: " + menuLine);
+        }
+        pressKey(tui, KeyType.keyESC);
+        pressKey(tui, KeyType.KeyUp);
+        pressRune(tui, '0');
+        assertScreenFits(tui, "Employees", "USERNAME", width, height);
+        if (width == 80) {
+            String menuLine = compactMenuLine(tui);
+            assertTrue(menuLine.contains("0 Employees"),
+                    "Compact menu at 80 cols should show the selected Employees token: " + menuLine);
+        }
+        pressKey(tui, KeyType.keyESC);
+        pressAltRune(tui, 'm');
+        assertScreenFits(tui, "Missing overlay", "Awaiting confirmation", width, height);
+        pressKey(tui, KeyType.keyESC);
+        pressAltRune(tui, 'i');
+        assertScreenFits(tui, "Inbox overlay", "NOTIFICATION INBOX", width, height);
+        pressKey(tui, KeyType.keyESC);
+        pressAltRune(tui, 'a');
+        assertScreenFits(tui, "Archive candidates", "ARCHIVE CANDIDATES", width, height);
+        pressKey(tui, KeyType.keyESC);
+        pressAltRune(tui, 'p');
+        assertScreenFits(tui, "Policy form", "OPERATIONAL POLICIES", width, height);
+        pressKey(tui, KeyType.keyESC);
+        pressAltRune(tui, 'n');
+        assertScreenFits(tui, "Patient form", "ADD PATIENT AND FOLDER", width, height);
+        pressKey(tui, KeyType.keyESC);
+        pressRune(tui, 'q');
+        assertScreenFits(tui, "Request queue overlay", "REQUEST QUEUE", width, height);
+        pressRune(tui, 'n');
+        assertScreenFits(tui, "Request form", "New folder request", width, height);
+    }
+
+    private static void assertScreenFits(LocarisTui tui, String label, String expected, int width, int height) {
+        String view = tui.view();
+        long lines = view.lines().count();
+        assertTrue(lines <= height, label + " at " + width + "x" + height + " rendered " + lines
+                + " lines (terminal height " + height + "):\n" + stripAnsi(view));
+        var oversized = view.lines().map(LocarisTuiSmokeTest::stripAnsi)
+                .filter(line -> line.length() > width).toList();
+        assertTrue(oversized.isEmpty(), () -> label + " oversized lines at " + width + "x" + height + ": " + oversized);
+        assertTrue(stripAnsi(view).contains(expected),
+                label + " screen should show '" + expected + "':\n" + stripAnsi(view));
+    }
+
+    private static String compactMenuLine(LocarisTui tui) {
+        return tui.view().lines().map(LocarisTuiSmokeTest::stripAnsi)
+                .filter(line -> line.contains("MENU")).findFirst().orElse("");
+    }
+
+    private static void pressKey(LocarisTui tui, KeyType type) {
+        tui.update(new KeyPressMessage(new Key(type)));
+    }
+
+    private static void pressRune(LocarisTui tui, char character) {
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{character})));
+    }
+
+    private static void pressAltRune(LocarisTui tui, char character) {
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{character}, true)));
     }
 
     private static void type(LocarisTui tui, String value) {

@@ -46,10 +46,13 @@ import com.williamcallahan.tui4j.compat.lipgloss.Position;
 import com.williamcallahan.tui4j.compat.lipgloss.Style;
 
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -125,6 +128,10 @@ public final class LocarisTui implements Model {
     private String tableCacheKey;
     private List<Column> tableCacheColumns;
     private List<Row> tableCacheRows;
+    private List<ShelfService.CapacityStatus> shelfStatuses;
+    private List<ShelfService.CapacityStatus> tableCacheShelfStatuses;
+    private boolean compactLayout;
+    private boolean ultraLayout;
 
     public LocarisTui(Config config, RecordStore storage, AuthenticationService authentication, PatientService patients,
                       ShelfService shelves, ArchiveService archive, CirculationService circulation,
@@ -288,6 +295,13 @@ public final class LocarisTui implements Model {
             submitAuth();
             return UpdateResult.from(this);
         }
+        if (message.alt()) {
+            // Alt-modified keys are shortcuts, never typed text: tui4j's
+            // TextInput would otherwise insert the rune (e.g. Alt+Q would
+            // append 'q' to the password). Ctrl combos above are distinct
+            // modifiers and keep working.
+            return UpdateResult.from(this);
+        }
         try {
             return UpdateResult.from(this, authInputs[authFocus].update(message).command());
         } catch (Exception error) {
@@ -419,7 +433,9 @@ public final class LocarisTui implements Model {
             tableCursor = 0;
             return UpdateResult.from(this, command);
         }
-        if ("q".equals(key)) { logout(); return UpdateResult.from(this); }
+        // Plain q opens the request queue here (menu/content zones only:
+        // form fields above and the search box capture q as typed text).
+        if ("q".equals(key)) { openRequests(); return UpdateResult.from(this); }
         Integer directScreen = menuIndex(key);
         if (directScreen != null) { setScreen(directScreen, true); return UpdateResult.from(this); }
         if ("esc".equals(key)) { contentZone = false; tableFocused = false; blurContentInputs(); return UpdateResult.from(this); }
@@ -486,7 +502,7 @@ public final class LocarisTui implements Model {
         } else if ("alt+i".equals(key)) {
             openInbox();
         } else if ("alt+q".equals(key)) {
-            openRequests();
+            logout();
         } else if ("alt+a".equals(key)) {
             openCandidates();
         }
@@ -588,7 +604,7 @@ public final class LocarisTui implements Model {
     }
 
     private UpdateResult<? extends Model> updateOverlay(KeyPressMessage message, String key) {
-        if ("q".equals(key)) { logout(); return UpdateResult.from(this); }
+        if ("q".equals(key)) { openRequests(); return UpdateResult.from(this); }
         if ("esc".equals(key)) {
             closeOverlay();
             return UpdateResult.from(this);
@@ -777,7 +793,7 @@ public final class LocarisTui implements Model {
     }
 
     private void submitRequest(String[] values) throws IOException {
-        boolean reserve = values[5].toLowerCase(Locale.ROOT).startsWith("y");
+        boolean reserve = reserveWhenReturned(values[5]);
         FolderRequest request = requests.create(user, values[0], values[1], values[2], reserve,
                 values[3], values[4]);
         showSuccess("Request for " + request.folderNumber() + " is "
@@ -1376,7 +1392,7 @@ public final class LocarisTui implements Model {
         authView = next;
         List<String> placeholders = switch (next) {
             case LOGIN -> List.of("username", "password");
-            case REGISTER -> List.of("username", "display name", "role / department", "password (8+ chars)", "recovery code (8+ chars)");
+            case REGISTER -> List.of("username", "display name", "role (Clerk or Receptionist)", "password (8+ chars)", "recovery code (8+ chars)");
             case RECOVER -> List.of("username", "recovery code", "new password (8+ chars)", "new recovery code (8+ chars)");
         };
         authInputs = new TextInput[placeholders.size()];
@@ -1477,7 +1493,7 @@ public final class LocarisTui implements Model {
         overlay = Overlay.NONE;
         screen = Math.max(0, Math.min(MENU.size() - 1, next));
         if (screen == 4 && enterContent) {
-            // Entering the menu-item queue refreshes like the Alt+Q overlay
+            // Entering the menu-item queue refreshes like the q overlay
             // does, so expired holds/promotions are never shown stale.
             // Merely hovering the menu item (enterContent=false) must not
             // refresh: that would expire holds and send notifications from
@@ -1555,6 +1571,7 @@ public final class LocarisTui implements Model {
         if (cacheKey != null && cacheKey.equals(tableCacheKey) && tableCacheRows != null) {
             columns = tableCacheColumns;
             rows = tableCacheRows;
+            shelfStatuses = tableCacheShelfStatuses;
             table = makeTable(columns, rows);
             if (table != null) table.setCursor(Math.min(tableCursor, Math.max(0, table.getRows().size() - 1)));
             return;
@@ -1591,6 +1608,9 @@ public final class LocarisTui implements Model {
             rows = tableRows;
         } else if (screen == 5) {
             List<ShelfService.ShelfView> views = shelves.views();
+            // Track each row's actual status so coloring follows the row,
+            // not a status word appearing in the shelf code.
+            shelfStatuses = views.stream().map(ShelfService.ShelfView::status).toList();
             columns = List.of(new Column("SHELF", 10), new Column("FOLDERS", 13), new Column("FILL", 26), new Column("STATUS", 16));
             rows = views.stream().map(this::shelfRow).toList();
         } else if (screen == 6) {
@@ -1613,10 +1633,14 @@ public final class LocarisTui implements Model {
             rows = tableRows;
         } else if (screen == 7) {
             List<Transaction> movements = transactions();
-            columns = List.of(new Column("WHEN", 20), new Column("ACTION", 12), new Column("FOLDER", 12), new Column("DETAIL", 48));
-            rows = movements.stream().map(t -> new Row(
+            List<Row> tableRows = movements.stream().map(t -> new Row(
                     t.timestamp() == null ? "-" : t.timestamp().toString().replace('T', ' '),
-                    t.action(), t.folderNumber(), t.note())).toList();
+                    " " + t.action(), " " + t.folderNumber(), " " + t.note())).toList();
+            // Minimums sum to 48 (<= the 76 available at 80 columns) so
+            // fitColumns can always shrink this table to fit narrow widths.
+            columns = fitColumns(List.of("WHEN", " ACTION", " FOLDER", " DETAIL"),
+                    tableRows, new int[]{12, 7, 8, 21});
+            rows = tableRows;
         } else if (screen == 9) {
             List<Employee> employeeList = employees.list();
             List<Row> tableRows = employeeList.stream().map(this::employeeRow).toList();
@@ -1632,6 +1656,14 @@ public final class LocarisTui implements Model {
             tableCacheKey = cacheKey;
             tableCacheColumns = columns;
             tableCacheRows = rows;
+            tableCacheShelfStatuses = screen == 5 && overlay == Overlay.NONE ? shelfStatuses : null;
+            if (screen == 5 && overlay == Overlay.NONE) {
+                // shelfStatuses already set by the shelf branch above.
+            } else {
+                shelfStatuses = null;
+            }
+        } else if (!(screen == 5 && overlay == Overlay.NONE)) {
+            shelfStatuses = null;
         }
         table = makeTable(columns, rows);
         if (table != null) table.setCursor(Math.min(tableCursor, Math.max(0, table.getRows().size() - 1)));
@@ -1647,10 +1679,45 @@ public final class LocarisTui implements Model {
             }
             stamps.append(stamp).append(';');
         }
+        // Policy-derived rows (archive candidates, missing-stage labels)
+        // must refresh when config/policies.json changes (e.g. an Alt+P
+        // edit), even though no record file changed. Stamp the config
+        // file itself; adding "policies.json" to the record list above
+        // would wrongly stamp records/policies.json.
+        String policyStamp = policiesStamp();
+        if (policyStamp == null) {
+            return null;
+        }
+        stamps.append("policies:").append(policyStamp).append(';');
+        // Minute precision so Reserved/claim labels refresh after an
+        // intra-day hold expiry, not only at midnight.
+        String minute = Instant.now(Clock.systemDefaultZone()).truncatedTo(ChronoUnit.MINUTES).toString();
         return screen + "|" + overlay + "|" + missingTab + "|" + (user == null ? "" : user.id())
                 + "|" + (queryInput == null ? "" : queryInput.value())
                 + "|" + candidateSelection.hashCode() + "|" + width
-                + "|" + LocalDate.now(Clock.systemDefaultZone()) + "|" + stamps;
+                + "|" + LocalDate.now(Clock.systemDefaultZone()) + "|" + minute + "|" + stamps;
+    }
+
+    /**
+     * mtime+size stamp of {@code config/policies.json}, mirroring
+     * {@code Storage.recordStamp} (which only stamps record files).
+     * Empty string when the file does not exist yet; null when it cannot
+     * be stamped (callers must not cache then).
+     */
+    private String policiesStamp() {
+        if (!(storage instanceof Storage concrete)) {
+            // RecordStore exposes no config path; never cache blind.
+            return null;
+        }
+        Path path = concrete.getPath("config", PolicyService.FILE);
+        if (Files.notExists(path)) {
+            return "";
+        }
+        try {
+            return Files.getLastModifiedTime(path) + "|" + Files.size(path);
+        } catch (IOException e) {
+            return null;
+        }
     }
 
     private Table makeTable(List<Column> columns, List<Row> rows) {
@@ -1893,7 +1960,49 @@ public final class LocarisTui implements Model {
     private String tableView() {
         String selected = TuiStyles.openingCode(TuiStyles.SELECTED);
         String[] lines = table.view().split("\n", -1);
+        // Shelf rows: the first line carrying the fill bar ends the header,
+        // and the table viewport shows only rows from its scrolled start
+        // (tui4j updateViewport: clamp(cursor-visibleRows+1, 0, cursor)).
+        // Mirror that start instead of assuming row 0 is visible, and count
+        // data rows positionally after the header (up to the visible count,
+        // skipping blank padding) rather than by bar characters on each
+        // line, so a shelf code containing a bar character cannot miscount.
+        // In the ultra header-only case there is no bar line: headerLines
+        // is all lines and no data rows are counted.
+        int shelfHeaderLines = lines.length;
+        int shelfVisibleRows = 0;
+        int shelfRowIndex = 0;
+        if (screen == 5) {
+            for (int i = 0; i < lines.length; i++) {
+                if (lines[i].contains("█") || lines[i].contains("░")) {
+                    shelfHeaderLines = i;
+                    break;
+                }
+            }
+            if (table != null) {
+                shelfVisibleRows = Math.max(1, table.height() - shelfHeaderLines);
+                int rowCount = shelfStatuses != null ? shelfStatuses.size()
+                        : table.getRows() == null ? 0 : table.getRows().size();
+                if (rowCount > 0) {
+                    int effectiveCursor = Math.max(0, Math.min(tableCursor, rowCount - 1));
+                    shelfRowIndex = Math.max(0,
+                            Math.min(effectiveCursor, effectiveCursor - shelfVisibleRows + 1));
+                }
+            }
+        }
+        int shelfRowsSeen = 0;
         for (int i = 0; i < lines.length; i++) {
+            // Count shelf data rows in order (before any continue below) so
+            // each row is colored by its own tracked status, not by a status
+            // word appearing in the shelf code of an earlier/later row.
+            ShelfService.CapacityStatus shelfStatus = null;
+            if (screen == 5 && i >= shelfHeaderLines && shelfRowsSeen < shelfVisibleRows
+                    && !lines[i].replaceAll("\\u001B\\[[;?0-9]*[ -/]*[@-~]", "").isBlank()) {
+                shelfStatus = shelfStatuses != null && shelfRowIndex < shelfStatuses.size()
+                        ? shelfStatuses.get(shelfRowIndex) : null;
+                shelfRowIndex++;
+                shelfRowsSeen++;
+            }
             if (!selected.isEmpty() && lines[i].contains(selected)) {
                 if (tableFocused) {
                     // The selected row keeps one solid highlight.
@@ -1903,9 +2012,10 @@ public final class LocarisTui implements Model {
                 // the selection style so only a focused table highlights a row.
                 lines[i] = lines[i].replace(selected, "");
             }
+            final ShelfService.CapacityStatus rowShelfStatus = shelfStatus;
             lines[i] = switch (screen) {
                 case 0, 6 -> colorFolderStatus(lines[i]);
-                case 5 -> colorShelfStatus(lines[i]);
+                case 5 -> colorShelfStatus(lines[i], rowShelfStatus);
                 default -> lines[i];
             };
         }
@@ -1919,16 +2029,48 @@ public final class LocarisTui implements Model {
                 .replace(" Archived *", " " + TuiStyles.ARCHIVE_STYLE.render("Archived *"));
     }
 
-    private static String colorShelfStatus(String line) {
-        for (ShelfService.CapacityStatus status : ShelfService.CapacityStatus.values()) {
+    private static Style shelfStyle(ShelfService.CapacityStatus status) {
+        return switch (status) {
+            case AVAILABLE -> TuiStyles.OK_STYLE;
+            case CROWDED -> TuiStyles.WARN_STYLE;
+            case FULL, OVER_CAPACITY -> TuiStyles.CRIT_STYLE;
+        };
+    }
+
+    /**
+     * Colors the fill bar and the trailing status-cell label for one row.
+     * The label replaced is only the last occurrence (the status column),
+     * so a shelf code such as "AVAILABLE-1" is never colored as a status.
+     * When the row's tracked status is unknown, only a label at the very
+     * end of the (trimmed) line counts as the status.
+     */
+    private static String colorShelfStatus(String line, ShelfService.CapacityStatus status) {
+        if (status != null) {
             String label = capacityLabel(status);
-            if (!line.contains(label)) continue;
-            Style style = switch (status) {
-                case AVAILABLE -> TuiStyles.OK_STYLE;
-                case CROWDED -> TuiStyles.WARN_STYLE;
-                case FULL, OVER_CAPACITY -> TuiStyles.CRIT_STYLE;
-            };
-            return line.replaceAll("[█░]+", style.render("$0")).replace(label, style.render(label));
+            Style style = shelfStyle(status);
+            String colored = line.replaceAll("[█░]+", style.render("$0"));
+            int index = colored.lastIndexOf(label);
+            if (index < 0) {
+                return colored;
+            }
+            return colored.substring(0, index) + style.render(label)
+                    + colored.substring(index + label.length());
+        }
+        // Fallback: trailing status-column occurrence only (longest first).
+        for (ShelfService.CapacityStatus candidate : List.of(
+                ShelfService.CapacityStatus.OVER_CAPACITY, ShelfService.CapacityStatus.AVAILABLE,
+                ShelfService.CapacityStatus.CROWDED, ShelfService.CapacityStatus.FULL)) {
+            String label = capacityLabel(candidate);
+            Style style = shelfStyle(candidate);
+            String colored = line.replaceAll("[█░]+", style.render("$0"));
+            int end = colored.length();
+            while (end > 0 && colored.charAt(end - 1) == ' ') {
+                end--;
+            }
+            if (colored.substring(0, end).endsWith(label)) {
+                int index = end - label.length();
+                return colored.substring(0, index) + style.render(label) + colored.substring(end);
+            }
         }
         return line;
     }
@@ -1943,7 +2085,7 @@ public final class LocarisTui implements Model {
         if (selected != null) {
             body.append(TuiStyles.LABEL.render("Selected")).append("  ").append(folderDetails(selected));
         }
-        body.append("\n\n").append(TuiStyles.keyHints("type/scan search  ↑↓ select  Enter  c check out  r return  t transfer  a archive  b label  d delete  Alt+Q queue  Esc menu"));
+        body.append("\n\n").append(TuiStyles.keyHints("type/scan search  ↑↓ select  Enter  c check out  r return  t transfer  a archive  b label  d delete  q queue  Esc menu"));
         return body.toString();
     }
 
@@ -2083,6 +2225,14 @@ public final class LocarisTui implements Model {
     }
 
     private int tableHeight() {
+        // Compact passes (see view()) already saved the chrome lines, so a
+        // header plus one data row fits; the ultra stage drops to header only.
+        if (ultraLayout) {
+            return Math.max(1, 1 + extraTableRows);
+        }
+        if (compactLayout) {
+            return Math.max(1, 2 + extraTableRows);
+        }
         // Leave room for the persistent header, metric cards, navigation and footer.
         // extraTableRows is set briefly by view() for a second measuring pass.
         int chrome = height >= 34 ? 32 : 29;
@@ -2147,6 +2297,42 @@ public final class LocarisTui implements Model {
     private String menuBar() {
         Style menuStyle = TuiStyles.panel(false);
         int innerWidth = Math.max(1, width - menuStyle.getHorizontalFrameSize());
+        if (compactLayout) {
+            // Single truncated line: heading plus as many whole menu tokens
+            // as fit on one line (selected token keeps its styling).
+            StringBuilder line = new StringBuilder(TuiStyles.HEADING.render("MENU"));
+            int used = "MENU".length();
+            boolean selectedFitted = false;
+            for (int i = 0; i < MENU.size(); i++) {
+                String key = i == 9 ? "0" : String.valueOf(i + 1);
+                String token = String.format(" %s %s ", key, MENU.get(i));
+                int separator = i == 0 ? 1 : 2;
+                if (used + separator + token.length() > innerWidth) {
+                    break;
+                }
+                line.append(" ".repeat(separator));
+                line.append(i == screen ? (contentZone ? TuiStyles.TITLE : TuiStyles.SELECTED).render(token)
+                        : TuiStyles.NORMAL.render(token));
+                if (i == screen) {
+                    selectedFitted = true;
+                }
+                used += separator + token.length();
+            }
+            if (!selectedFitted && screen >= 0 && screen < MENU.size()) {
+                // The selected screen's token fell past the fitted prefix
+                // (screens 5-10 at narrow widths): show just the label and
+                // that token instead of omitting the selection entirely.
+                String key = screen == 9 ? "0" : String.valueOf(screen + 1);
+                String token = String.format(" %s %s ", key, MENU.get(screen));
+                int separator = 1;
+                if ("MENU".length() + separator + token.length() <= innerWidth) {
+                    line = new StringBuilder(TuiStyles.HEADING.render("MENU"));
+                    line.append(" ".repeat(separator));
+                    line.append((contentZone ? TuiStyles.TITLE : TuiStyles.SELECTED).render(token));
+                }
+            }
+            return renderFullWidth(menuStyle, line.toString(), width);
+        }
         StringBuilder body = new StringBuilder();
         int currentWidth = 0;
         for (int i = 0; i < MENU.size(); i++) {
@@ -2179,15 +2365,88 @@ public final class LocarisTui implements Model {
                 TuiStyles.keyHints("Alt+P policy"),
                 TuiStyles.keyHints("Alt+M missing"),
                 TuiStyles.keyHints("Alt+I inbox"),
-                TuiStyles.keyHints("Alt+Q queue"),
+                TuiStyles.keyHints("q queue"),
                 TuiStyles.keyHints("Alt+A archive"),
-                TuiStyles.keyHints("q logout")));
+                TuiStyles.keyHints("Alt+Q logout")));
         Style style = TuiStyles.panel(false);
+        if (compactLayout) {
+            // One truncated line: a notice (error/success) wins over the
+            // shortcut help so it never gets clipped away.
+            int innerWidth = Math.max(1, width - style.getHorizontalFrameSize());
+            String single = notice != null && !notice.isBlank()
+                    ? noticeStyle.render(notice) : help;
+            return renderFullWidth(style, truncateVisible(single, innerWidth), width);
+        }
         String text = help;
         if (notice != null && !notice.isBlank()) {
             text += "\n" + noticeStyle.render(notice);
         }
         return renderFullWidth(style, text, width);
+    }
+
+    /** Truncates a styled string to a visible width, keeping ANSI sequences intact. */
+    private static String truncateVisible(String styled, int maxVisible) {
+        if (maxVisible <= 0) {
+            return "";
+        }
+        StringBuilder out = new StringBuilder(styled.length());
+        int visible = 0;
+        int i = 0;
+        // True while an SGR opening copied to the output has not yet been
+        // closed by a copied reset, so truncation can close it iff needed.
+        boolean styledOpen = false;
+        boolean truncated = false;
+        while (i < styled.length()) {
+            char c = styled.charAt(i);
+            if (c == '\u001B' && i + 1 < styled.length() && styled.charAt(i + 1) == '[') {
+                int j = i + 2;
+                while (j < styled.length() && !(styled.charAt(j) >= '@' && styled.charAt(j) <= '~')) {
+                    j++;
+                }
+                int end = Math.min(styled.length(), j + 1);
+                char finalByte = j < styled.length() ? styled.charAt(j) : '\0';
+                String params = styled.substring(i + 2, Math.min(j, styled.length()));
+                boolean reset = finalByte == 'm' && isSgrResetParams(params);
+                if (visible >= maxVisible && !reset) {
+                    // Budget already spent: never copy a dangling opening
+                    // for a segment whose visible text will not be shown.
+                    // Skip it and keep scanning so a following reset (the
+                    // one closing the last visible segment) is still copied.
+                    i = end;
+                    continue;
+                }
+                out.append(styled, i, end);
+                if (finalByte == 'm') {
+                    styledOpen = !reset;
+                }
+                i = end;
+                continue;
+            }
+            if (visible >= maxVisible) {
+                truncated = true;
+                break;
+            }
+            out.append(c);
+            visible++;
+            i++;
+        }
+        if (styledOpen && (truncated || visible >= maxVisible)) {
+            out.append("\u001B[0m");
+        }
+        return out.toString();
+    }
+
+    /** True for SGR parameters that reset all attributes (empty, 0, or all-zero). */
+    private static boolean isSgrResetParams(String params) {
+        if (params.isEmpty()) {
+            return true;
+        }
+        for (String part : params.split(";", -1)) {
+            if (!part.isEmpty() && !part.equals("0")) {
+                return false;
+            }
+        }
+        return true;
     }
 
     @Override
@@ -2220,7 +2479,8 @@ public final class LocarisTui implements Model {
             String top = chrome + content;
             String footer = footer();
             int footerLines = footer.split("\\R", -1).length;
-            int fillerRows = Math.max(0, height - top.split("\\R", -1).length - footerLines - 1);
+            int rawFiller = height - top.split("\\R", -1).length - footerLines - 1;
+            int fillerRows = Math.max(0, rawFiller);
             if (fillerRows > 0 && formKind == FormKind.NONE && tableBuiltThisPass) {
                 // Grow the table into the leftover rows first, so the space
                 // shows more records instead of sitting blank.
@@ -2250,6 +2510,14 @@ public final class LocarisTui implements Model {
                 String stretched = panel(title, body + "\n".repeat(fillerRows), contentZone, width);
                 return chrome + stretched + "\n\n" + footer;
             }
+            if (rawFiller < 0) {
+                // The normal layout exceeds the terminal height (narrow
+                // terminals wrap the menu/footer onto more lines than the
+                // fixed chrome budget assumed, and long forms never used
+                // that budget at all): re-render one compact pass instead
+                // of clipping the footer/notices off the bottom.
+                return renderCompact(title);
+            }
             return top + "\n\n" + footer;
         } catch (Exception e) {
             Logs.error("Unable to render TUI", e);
@@ -2262,10 +2530,83 @@ public final class LocarisTui implements Model {
         }
     }
 
+    /**
+     * Compact re-render used only when the normal layout overflows the
+     * terminal height: stats cards are omitted, the menu collapses to one
+     * truncated line, the footer to one line, blank spacer lines in the
+     * body are trimmed, and tables shrink to header+one row. If that
+     * still overflows, an ultra stage also drops the blank separator
+     * lines between panels and shrinks tables to the header row. The
+     * content panel is then padded so the result fills the height
+     * exactly. Normal (fitting) sizes never take this path, so their
+     * exact-fill layouts are unchanged.
+     */
+    private String renderCompact(String title) throws IOException {
+        compactLayout = true;
+        try {
+            String body = renderBodyOnce();
+            String chrome = header() + "\n\n" + menuBar() + "\n\n";
+            String content = panel(title, body, contentZone, width);
+            String foot = footer();
+            int pad = height - lineCount(chrome + content + "\n\n" + foot);
+            if (pad >= 0) {
+                if (pad > 0) {
+                    content = panel(title, body + "\n".repeat(pad), contentZone, width);
+                }
+                return chrome + content + "\n\n" + foot;
+            }
+            ultraLayout = true;
+            String ultraBody = renderBodyOnce();
+            String ultraChrome = header() + "\n" + menuBar() + "\n";
+            String ultraContent = panel(title, ultraBody, contentZone, width);
+            String ultraFoot = footer();
+            int ultraPad = height - lineCount(ultraChrome + ultraContent + "\n" + ultraFoot);
+            if (ultraPad >= 0) {
+                if (ultraPad > 0) {
+                    ultraContent = panel(title, ultraBody + "\n".repeat(ultraPad), contentZone, width);
+                }
+                return ultraChrome + ultraContent + "\n" + ultraFoot;
+            }
+            // Absurdly small terminal: drop body lines from the bottom
+            // (hints first, then trailing rows/fields) until it fits.
+            List<String> bodyLines = new ArrayList<>(List.of(ultraBody.split("\n", -1)));
+            while (!bodyLines.isEmpty()) {
+                String candidateBody = String.join("\n", bodyLines);
+                String candidateContent = panel(title, candidateBody, contentZone, width);
+                String candidate = ultraChrome + candidateContent + "\n" + ultraFoot;
+                int candidatePad = height - lineCount(candidate);
+                if (candidatePad >= 0) {
+                    if (candidatePad > 0) {
+                        candidateContent = panel(title, candidateBody + "\n".repeat(candidatePad),
+                                contentZone, width);
+                        candidate = ultraChrome + candidateContent + "\n" + ultraFoot;
+                    }
+                    return candidate;
+                }
+                bodyLines.remove(bodyLines.size() - 1);
+            }
+            String joined = ultraChrome + ultraContent + "\n" + ultraFoot;
+            String[] joinedLines = joined.split("\\R", -1);
+            return String.join("\n", List.of(joinedLines).subList(0, Math.min(height, joinedLines.length)));
+        } finally {
+            compactLayout = false;
+            ultraLayout = false;
+        }
+    }
+
+    private static int lineCount(String text) {
+        return text.split("\\R", -1).length;
+    }
+
     /** Renders the content body once, recording whether a table was built. */
     private String renderBodyOnce() throws IOException {
         tableBuiltThisPass = false;
-        return screenBody();
+        String body = screenBody();
+        if (compactLayout) {
+            // Trim blank spacer lines between body sections.
+            body = body.replaceAll("\\n\\n+", "\n");
+        }
+        return body;
     }
 
     private String authView() {
@@ -2422,7 +2763,10 @@ public final class LocarisTui implements Model {
     }
 
     private String statusLabel(FolderRecord folder) {
+        // Mirror plainStatusLabel's precedence (incl. the Reserved hold the
+        // table shows) so the detail line never disagrees with the row.
         if (folder.archived() && folder.status() == FolderStatus.ON_SHELF) return TuiStyles.ARCHIVE_STYLE.render("Archived *");
+        if (folder.hasActiveReservation(Instant.now(Clock.systemDefaultZone()))) return TuiStyles.TITLE.render("Reserved");
         if (folder.status() == FolderStatus.BORROWED) return TuiStyles.WARN_STYLE.render("Borrowed");
         if (folder.status() == FolderStatus.MISSING) return TuiStyles.CRIT_STYLE.render("Missing");
         return TuiStyles.OK_STYLE.render("On shelf");
@@ -2469,6 +2813,20 @@ public final class LocarisTui implements Model {
 
     private static int wrap(int value, int size) {
         return (value % size + size) % size;
+    }
+
+    /** Strict y/n parse for "Reserve when returned": anything ambiguous is rejected before the request is created. */
+    private static boolean reserveWhenReturned(String value) {
+        String normalized = value == null ? "" : value.trim().toLowerCase(Locale.ROOT);
+        if (normalized.isEmpty() || normalized.equals("n") || normalized.equals("no")
+                || normalized.equals("false") || normalized.equals("0")) {
+            return false;
+        }
+        if (normalized.equals("y") || normalized.equals("yes") || normalized.equals("true")
+                || normalized.equals("1")) {
+            return true;
+        }
+        throw new IllegalArgumentException("Reserve when returned must be yes or no.");
     }
 
     private static boolean activeValue(String value) {

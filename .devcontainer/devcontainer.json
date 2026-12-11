@@ -1,0 +1,12 @@
+{
+  "name": "LOCARIS",
+  "image": "mcr.microsoft.com/devcontainers/java:21-bookworm",
+  "postCreateCommand": "mvn -B -DskipTests package && ls -lh target/locaris-1.0-SNAPSHOT.jar",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "vscjava.vscode-java"
+      ]
+    }
+  }
+}

@@ -48,25 +48,25 @@ Shared infrastructure:
   no real terminal needed. Style assertions compare ANSI opening codes
   (`TuiStyles.openingCode(...)`) when colours are emitted.
 
-122 tests total across 15 suites:
+134 tests total across 15 suites:
 
 | Suite | Tests | Area |
 |---|---:|---|
 | `IdentityRoleAcceptanceTest` | 16 | Accounts, hospital IDs, doctor verification, pending registration, recovery |
 | `PolicyServiceAcceptanceTest` | 7 | `config/policies.json` |
 | `MissingLifecycleAcceptanceTest` | 11 | Overdue → awaiting → missing, claims, reminders |
-| `QueueReservationAcceptanceTest` | 13 | Request queue + reservation holds |
+| `QueueReservationAcceptanceTest` | 16 | Request queue + reservation holds, expired/unavailable/legacy-terminal refresh |
 | `BarcodeAcceptanceTest` | 7 | Code 128 labels + scanner input |
-| `ArchivePolicyAcceptanceTest` | 5 | 6-month archive schedule + batch approval |
+| `ArchivePolicyAcceptanceTest` | 6 | 6-month archive schedule + batch approval, rename guard |
 | `ShelfCapacityAcceptanceTest` | 7 | Shelf classification, slots, dashboard |
 | `ServiceAuthorizationAcceptanceTest` | 3 | Role matrix enforced in services |
 | `LegacyRecordCompatibilityTest` | 2 | Old JSON shapes still load, missing timestamps |
 | `DemoDataSeederAcceptanceTest` | 2 | Demo dataset + every demo login, reseed-after-return |
-| `SingleModePersistenceTest` | 10 | Storage, hashing, backups, ward transfer, null-element tolerance |
+| `SingleModePersistenceTest` | 14 | Storage, hashing/legacy hashes, corruption/backup incl. torn UTF-8 audit tails, ward transfer, null-element tolerance |
 | `LocarisTuiSmokeTest` | 28 | TUI model: rendering, keys, forms, overlays, scanned-number search |
 | `ShutdownRaceGuardTest` | 5 | tui4j shutdown-race suppression |
 | `SingleInstanceLockTest` | 2 | One running instance per data directory |
-| `ConfigDataModeTest` | 4 | `LOCARIS_DATA_MODE` (production vs demo) parsing |
+| `ConfigDataModeTest` | 8 | `LOCARIS_DATA_MODE` (production vs demo) + mode/data-dir/debug/port env parsing |
 
 ## Suite-by-suite: what each test proves
 
@@ -113,7 +113,7 @@ Shared infrastructure:
 10. `archiveAndRestoreEventsRecordTransactions` — `archiveEvent`/`restoreEvent` record `ARCHIVE`/`RESTORE` transactions for the folder; a non-archive-manager is denied.
 11. `claimViewRereadFailureIsLoggedAndClaimStillPersists` — if `claim()`'s view re-read fails, the failure is logged, a locally built valid-claim view is returned, and the claim itself stays persisted.
 
-### Request queue and reservations — `QueueReservationAcceptanceTest` (13)
+### Request queue and reservations — `QueueReservationAcceptanceTest` (16)
 
 1. `queueOrdersByPriorityThenOldestAndRejectsDuplicates` — Emergency → Urgent → Routine, oldest first; duplicate active request for same folder+requester rejected.
 2. `reserveOnReturnHoldBlocksOthersAndSeparatesFifoQueue` — reserve-when-returned creates a hold on return; non-holders are blocked from checkout; next request stays queued.
@@ -128,6 +128,9 @@ Shared infrastructure:
 11. `cancellingReservedHoldPromotesNextRequest` — the holder cancelling their own reserved hold cancels it and immediately promotes the next queued reserve request into the hold.
 12. `unknownRoleCannotEnqueueButUnverifiedClinicianCan` — a hand-edited account with an unrecognized role cannot enqueue a request (`SecurityException`; on-behalf creation reports "recognized role"), while an unverified clinician can enqueue (verification gates custody at fulfillment, not enqueueing).
 13. `failedNotificationIsLoggedAndDoesNotUndoRequestCreation` — when sending the `REQUEST_READY` notification fails (corrupt notifications store), the failure is logged and request creation still succeeds with the request active.
+14. `expiredHoldCannotBeFulfilledWithoutRefresh` — fulfilling a request whose 24h hold has expired (25h later, stored state still stale `RESERVED` with no explicit refresh) is rejected; `fulfill` refreshes first, expires the stale hold, promotes the next request, and that promoted request can then be fulfilled.
+15. `unavailableClearsReservationAndPromotesNextRequest` — when `refresh()` marks a hold holder `UNAVAILABLE` (deactivated account), the folder reservation is cleared/promoted immediately — the next queued reserve request takes the hold (or the reservation is cleared outright when there is no successor) instead of stalling until `reservedUntil`; the promoted request can be fulfilled.
+16. `legacyTerminalHolderDoesNotStallQueue` — legacy persisted state where the hold-holder request is already terminal (`UNAVAILABLE`) in storage but the folder still points at it within its `reservedUntil` window self-heals on `refresh()`: the next request is promoted to the hold immediately instead of stalling until expiry, no expiring-hold notification goes to the terminal holder, and the promoted request can be fulfilled.
 
 ### Barcodes — `BarcodeAcceptanceTest` (7)
 
@@ -139,13 +142,14 @@ Shared infrastructure:
 6. `labelPngContainsFolderNumberAndShelf` — exported PNG exists, is readable, and is sized for folder number + shelf text.
 7. `archivedFolderStillExportsALabel` — labels also work for archived folders (prints the folder number, not patient data).
 
-### Archive schedule — `ArchivePolicyAcceptanceTest` (5)
+### Archive schedule — `ArchivePolicyAcceptanceTest` (6)
 
 1. `sixMonthBoundaryIsInclusiveAndRecentFoldersAreExcluded` — exactly 6 inactive months qualifies; one day less does not.
 2. `borrowedMissingReservedAndArchivedFoldersAreNeverCandidates` — none of those states ever appear as candidates, even when long-inactive.
 3. `recordsOfficerBatchApprovalArchivesSelectedCandidatesAndAudits` — clerk denied; records officer archives the batch, each audited (`ARCHIVE_APPROVED` with actor), restore still works afterwards.
 4. `inactivityWindowComesFromPolicyConfiguration` — shortening `archiveInactiveMonths` to 3 immediately changes eligibility.
 5. `approvalSkipsFoldersThatBecameIneligible` — a folder borrowed after the candidate list was drawn is skipped, not force-archived.
+6. `renamingFolderWithActiveRequestsIsRejected` — renaming a folder that has active requests is rejected (error names the old number and the active requests) and leaves the stored folder number unchanged; renaming a folder with no active requests still works.
 
 ### Shelves and dashboard — `ShelfCapacityAcceptanceTest` (7)
 
@@ -173,7 +177,7 @@ Shared infrastructure:
 1. `everyDemoAccountCanSignInAndDatasetStaysIdempotent` — seeding produces 600 employees / 12 shelves / 16,000 folders / 16,000 patients / 1,000 seeded requests, **every** demo account signs in with its documented password (`admin123`, `doctor123`, `reception123`, `records123`, and `demo1234` for the rest), and reseeding adds nothing.
 2. `userReturnedOrRestoredDemoFoldersStayOnShelfWhenSeederReruns` — after a user returns a seeded borrowed demo folder and restores a seeded archived one, reseeding leaves both on the shelf (non-archived) and appends no new `CHECKOUT`/`ARCHIVE` transaction for either.
 
-### Persistence — `SingleModePersistenceTest` (10)
+### Persistence — `SingleModePersistenceTest` (14)
 
 1. `createsAndReadsLocalRecordsAfterReopeningStorage` — records written by one storage instance read back identically after reopen.
 2. `checkoutReturnAndOverdueStateAreRecorded` — checkout/return transactions and overdue derivation persist.
@@ -185,6 +189,10 @@ Shared infrastructure:
 8. `readListFiltersJsonNullElementsInArrayAndKeyedObjectShapes` — JSON `null` elements are filtered on read in both the array shape and the legacy keyed-object shape, so services never receive null records; real records load normally.
 9. `transferRecordsWardRunnerAndPreservesBorrowerLoan` — a ward transfer on a borrowed folder records a `TRANSFER` transaction and audit event with the stored from-ward, destination ward, new runner, and a "Ward transfer: A -> B" note, while preserving borrower, `BORROWED` status, and due date; a blank runner (and blank from-ward) preserves the current runner/stored department.
 10. `transferRejectsOnShelfFolderBlankDestinationAndMismatchedFromWard` — transfer is rejected for an on-shelf folder ("not checked out"), for a blank/null destination ward, and when the supplied from-ward mismatches the stored department (the error names both wards); rejected transfers leave the folder unchanged and record no `TRANSFER` transaction or audit event.
+11. `corruptRecordFileFailsInitializeWithoutCreatingBackupSnapshot` — with a good snapshot already present, corrupting `patients.json` makes a fresh `Storage.initialize()` fail with an "invalid JSON" restore instruction and creates no new backup snapshot.
+12. `readEventsToleratesTornLastLineButRejectsCorruptMiddleLine` — a torn final audit line (truncated last append) is tolerated and prior events survive, while a malformed middle line is rejected with an error naming its line number.
+13. `legacy120kIterationHashStillVerifies` — a pre-upgrade PBKDF2 hash stored at 120,000 iterations still verifies (iteration count is read from the stored hash), and a wrong password is rejected.
+14. `byteTornUtf8TailIsToleratedLikeTornLastLine` — a crash-torn final audit append that splits a multi-byte UTF-8 character (lone `0xC3` lead byte) is tolerated like other torn last lines under lenient decoding: the valid preceding events survive instead of the read failing on malformed input.
 
 ### TUI smoke tests — `LocarisTuiSmokeTest` (28)
 
@@ -199,20 +207,20 @@ These drive the real `LocarisTui` model with window-size and key events:
 7. `employeeFormFieldLosesHighlightWhenReturningToMenu` — the focused field's accent highlight clears when ↑ returns to the menu, and returns when ↓ re-enters the form.
 8. `adminEditsOperationalPoliciesFromKeyboardShortcut` — `Alt+P` opens the policy form; editing and submitting persists the new value.
 9. `missingDashboardAndInboxOpenFromShortcuts` — `Alt+M` shows awaiting/missing tabs; `Alt+I` opens the inbox.
-10. `requestQueueOpensFromShortcutAndShowsRequestForm` — `b` exports a label PNG for the selected folder; `Alt+Q` opens the queue; `n` opens the new-request form.
+10. `requestQueueOpensFromQShortcutAndShowsRequestForm` — `b` exports a label PNG for the selected folder; `q` opens the queue; `n` opens the new-request form.
 11. `archiveCandidatesScreenApprovesSelectedFolder` — `Alt+A` lists an inactive folder; `a` approves/archives it with a success notice, and the ARCHIVE transaction logs FROM the shelf it came from.
 12. `archiveCandidatesSpaceSelectsThenApprovesSelectedAndAll` — real Space (`KeySpace`) toggles `[x]` selection; `a` archives only the selected folder; `p` archives the rest.
 13. `rendersAtSmallAndLargeReferenceLayouts` — at both 80×24 and 120×34 the view renders the shell with no line wider than the terminal.
 14. `findFolderRowHighlightFollowsTableFocus` — the folder row is highlighted only while the table itself has focus (not at the menu, not while the search box has focus); ↑ back to the menu clears it. (Verified with forced ANSI colour; assertions are conditional where no colour profile is emitted.)
 15. `contentPanelStretchesToFooterWithoutFillerGap` — at 120×40 the view fills the height exactly with the content panel stretched to the footer (one blank separator line), instead of filler blank rows between panels.
 16. `tableGrowsIntoLeftoverSpaceOnTallTerminal` — with 30 folders at 120×40 the table grows into the leftover rows (more folder rows visible) instead of leaving blank space inside the panel; total height stays exact.
-17. `footerHintsColorShortcutKeysAccent` — every shortcut in the footer (↑↓, ←→, 1-9/0, Alt+N…Alt+A, q) renders in the accent key color with descriptions in dim help color. (The footer text is single-spaced, so groups are colorized explicitly; verified with forced ANSI colour.)
-18. `requestQueueOpensFromMenuDigit5` — menu item 5 opens the Request Queue screen (replacing the former Overdue screen) and `n` opens the new-request form there; the `Alt+Q` overlay path is covered by test 10.
-19. `qLogsOutToLoginInsteadOfQuitting` — after sign-in, `q` returns to the sign-in screen (from the menu and from an overlay); signing back in works. Exiting the program is `Esc` at sign-in or Ctrl+C.
+17. `footerHintsColorShortcutKeysAccent` — every shortcut in the footer (↑↓, ←→, 1-9/0, Alt+N…Alt+A, q, Alt+Q) renders in the accent key color with descriptions in dim help color. (The footer text is single-spaced, so groups are colorized explicitly; verified with forced ANSI colour.)
+18. `requestQueueOpensFromMenuDigit5` — menu item 5 opens the Request Queue screen (replacing the former Overdue screen) and `n` opens the new-request form there; the `q` overlay path is covered by test 10.
+19. `altQLogsOutToLoginInsteadOfQuitting` — after sign-in, `Alt+Q` returns to the sign-in screen (from the menu and from an overlay); signing back in works. Exiting the program is `Esc` at sign-in or Ctrl+C.
 20. `focusedInputCursorBlinks` — the focused input's library block cursor blinks: driving the blink loop (initial blink message → execute returned command → feed tick back, unwrapping batches like the Program runtime) toggles the reverse-video cursor off and on, the loop sustains itself via commands returned through `LocarisTui.update()` forwarding, and moving focus (Tab) restarts the loop for the newly focused field. No literal pipe is drawn.
 21. `requestQueueScreenRefreshesHoldsOnEntry` — with a 24h hold expired in storage (mutable clock advanced, no refresh yet), hovering menu item 5 (Right arrows) does not refresh, but entering the screen (Down, or digit 5 directly) refreshes first: the expired hold disappears instead of showing stale RESERVED.
-22. `logoutClearsFindSearch` — typing a Find query, logging out with `q`, and signing back in shows the empty search placeholder again, not the previous user's query.
-23. `altShortcutGuardsFormsAndPrompts` — an Alt shortcut with a dirty form prompts `Discard form changes?` (`n` keeps edits, `y` discards and opens the target); during a delete confirmation an Alt shortcut cancels the prompt and opens the target instead of being swallowed.
+22. `altQLogoutClearsFindSearch` — typing a Find query, logging out with `Alt+Q`, and signing back in shows the empty search placeholder again, not the previous user's query.
+23. `altShortcutGuardsFormsAndPrompts` — an Alt shortcut with a dirty form prompts `Discard form changes?` (`n` keeps edits, `y` discards and continues — for `Alt+Q`, logs out); during a delete confirmation an Alt shortcut cancels the prompt and continues to its target instead of being swallowed.
 24. `nonAdminCannotOpenEmployeeForm` — as a Clerk, the Employees screen warns and Enter does not open the edit/verify form (role gate at form-open time).
 25. `patientEditFailureLeavesPatientRecordUnchanged` — editing a patient name together with a duplicate folder number fails on the folder change first, leaving the stored patient record untouched.
 26. `gatedAltShortcutClearsDiscardedForm` — a Doctor discarding a dirty checkout form via Alt+N lands on a clean Patients list with the gate error, not the stale checkout form; the same holds for the gated Alt+P policy shortcut.
@@ -229,6 +237,17 @@ The guard in `LocarisApplication` suppresses only tui4j's late-resize
 3. `rejectionFromElsewhereIsNotSuppressed` — a rejection from another pool is not swallowed.
 4. `otherFailuresFromCommandExecutorAreNotSuppressed` — non-rejection errors from the same class still surface.
 5. `nullIsNotSuppressed` — null input is handled safely.
+
+### Config / environment parsing — `ConfigDataModeTest` (8)
+
+1. `unsetOrBlankDefaultsToProduction` — null/empty/blank `LOCARIS_DATA_MODE` defaults to production.
+2. `productionIsAcceptedCaseInsensitively` — "production" is accepted in any case, trimmed.
+3. `demoIsAcceptedCaseInsensitively` — "demo" is accepted in any case, trimmed.
+4. `unknownModeIsRejectedLoudly` — an unknown data mode is rejected with an error naming `LOCARIS_DATA_MODE` and the value.
+5. `blankModeDefaultsToSingle` — null/empty/blank `LOCARIS_MODE` (trimmed, case-insensitive) defaults to `single`.
+6. `trimmedDataDirTreatsBlankAsUnset` — a blank data-dir setting is treated as unset (null); surrounding whitespace is trimmed from real values.
+7. `debugAcceptsTruthySpellings` — `true`/`TRUE`/`1`/`yes`/`on` (trimmed, case-insensitive) enable debug; null/empty/`false`/`0`/`no`/`off` do not.
+8. `blankPortDefaultsTo6403AndIsTrimmed` — a blank port defaults to 6403, surrounding whitespace is trimmed, and a non-numeric port is rejected.
 
 ## Demo-data verification (manual procedure the tests mirror)
 

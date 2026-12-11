@@ -5,9 +5,11 @@ import com.locaris.models.Patient;
 import com.locaris.models.Shelf;
 import com.locaris.modules.Storage;
 import com.locaris.modules.auth.AuthenticationService;
+import com.locaris.modules.auth.PasswordService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.nio.file.Files;
 import java.time.LocalDate;
@@ -213,10 +215,10 @@ class SingleModePersistenceTest {
                 .filter(employee -> employee.username().equals("records"))
                 .findFirst().orElseThrow();
         assertNotNull(stored.passwordHash());
-        assertTrue(stored.passwordHash().startsWith("pbkdf2-sha256$120000$"),
+        assertTrue(stored.passwordHash().startsWith("pbkdf2-sha256$600000$"),
                 "Passwords must be stored as PBKDF2 hashes: " + stored.passwordHash());
         assertFalse(stored.passwordHash().contains("new-password"));
-        assertTrue(stored.recoveryHash().startsWith("pbkdf2-sha256$120000$"),
+        assertTrue(stored.recoveryHash().startsWith("pbkdf2-sha256$600000$"),
                 "Recovery codes must be stored as PBKDF2 hashes.");
         assertFalse(stored.recoveryHash().contains("replacement-recovery"));
     }
@@ -319,5 +321,82 @@ class SingleModePersistenceTest {
         var loaded = new PatientService(storage).list();
         assertEquals(1, loaded.size());
         assertEquals("Future Field", loaded.get(0).fullName());
+    }
+
+    @Test
+    void corruptRecordFileFailsInitializeWithoutCreatingBackupSnapshot() throws Exception {
+        Storage storage = new Storage(dataDir);
+        storage.initialize();
+        storage.backup();
+        long snapshotsBefore;
+        try (var files = Files.list(dataDir.resolve("backups"))) {
+            snapshotsBefore = files.count();
+        }
+        assertTrue(snapshotsBefore > 0, "Precondition: a good snapshot exists.");
+
+        Files.writeString(storage.recordPath(Storage.PATIENTS), "{ not valid json");
+
+        var error = assertThrows(java.io.IOException.class, () -> new Storage(dataDir).initialize());
+        assertTrue(error.getMessage().contains("invalid JSON"),
+                "Corrupt-record launch must fail with the restore instruction: " + error.getMessage());
+
+        try (var files = Files.list(dataDir.resolve("backups"))) {
+            assertEquals(snapshotsBefore, files.count(),
+                    "A failed initialize on corrupt data must create no new backup snapshot.");
+        }
+    }
+
+    @Test
+    void readEventsToleratesTornLastLineButRejectsCorruptMiddleLine() throws Exception {
+        Storage storage = new Storage(dataDir);
+        storage.initialize();
+
+        // Torn final append (crash/full disk mid-line): tolerated, prior events survive.
+        Files.writeString(storage.eventPath(Storage.AUDIT),
+                "{\"action\":\"ONE\"}\n{\"action\":\"TWO\"}\n{\"action\":\"TORN\"");
+        var events = storage.readEvents();
+        assertEquals(2, events.size());
+        assertEquals("ONE", events.get(0).get("action").asText());
+        assertEquals("TWO", events.get(1).get("action").asText());
+
+        // Malformed line before the last non-blank line: real corruption.
+        Files.writeString(storage.eventPath(Storage.AUDIT),
+                "{\"action\":\"ONE\"}\nNOT JSON\n{\"action\":\"THREE\"}\n");
+        var error = assertThrows(java.io.IOException.class, storage::readEvents);
+        assertTrue(error.getMessage().contains("line 2"),
+                "Corrupt middle event line must name its line number: " + error.getMessage());
+    }
+
+    @Test
+    void byteTornUtf8TailIsToleratedLikeTornLastLine() throws Exception {
+        Storage storage = new Storage(dataDir);
+        storage.initialize();
+
+        // Crash-torn final append splitting a multi-byte UTF-8 char (0xC3 is
+        // a lone lead byte with no continuation): strict decoding would throw
+        // MalformedInputException and lose the valid event; lenient decoding
+        // makes it a malformed last line, tolerated like other torn lines.
+        byte[] valid = "{\"action\":\"ONE\"}\n".getBytes(StandardCharsets.UTF_8);
+        byte[] tornPrefix = "{\"action\":\"TORN\",\"note\":\"caf".getBytes(StandardCharsets.UTF_8);
+        byte[] bytes = new byte[valid.length + tornPrefix.length + 1];
+        System.arraycopy(valid, 0, bytes, 0, valid.length);
+        System.arraycopy(tornPrefix, 0, bytes, valid.length, tornPrefix.length);
+        bytes[bytes.length - 1] = (byte) 0xC3;
+        Files.write(storage.eventPath(Storage.AUDIT), bytes);
+
+        var events = storage.readEvents();
+        assertEquals(1, events.size());
+        assertEquals("ONE", events.get(0).get("action").asText());
+    }
+
+    @Test
+    void legacy120kIterationHashStillVerifies() {
+        // PBKDF2-HMAC-SHA256 of "legacy-password-123" at 120000 iterations
+        // (salt bytes 0..15): pre-upgrade stored hashes must keep verifying
+        // because verify() reads the iteration count from the stored hash.
+        String legacy = "pbkdf2-sha256$120000$AAECAwQFBgcICQoLDA0ODw==$zaeW6dNkBLmHfp/qFqG43j8a5i5wa1bEH5EdgTJV1U8=";
+        PasswordService passwords = new PasswordService();
+        assertTrue(passwords.verify("legacy-password-123", legacy));
+        assertFalse(passwords.verify("wrong-password", legacy));
     }
 }

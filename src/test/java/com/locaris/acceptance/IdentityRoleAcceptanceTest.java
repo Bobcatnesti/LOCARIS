@@ -192,7 +192,7 @@ class IdentityRoleAcceptanceTest {
                     () -> auth.recover("no.such.user", "recovery123", "newpassword1", "newrecovery1"));
             assertEquals(1, passwords.verifyCalls,
                     "Unknown-username recovery must still run one PBKDF2 verify (timing oracle).");
-            assertTrue(passwords.lastEncoded.startsWith("pbkdf2-sha256$120000$AAAAAAAAAAAAAAAAAAAAAA==$"),
+            assertTrue(passwords.lastEncoded.startsWith("pbkdf2-sha256$600000$AAAAAAAAAAAAAAAAAAAAAA==$"),
                     "Unknown-username recovery must verify against the dummy hash: "
                             + passwords.lastEncoded);
             assertNotEquals(pending.recoveryHash(), passwords.lastEncoded);
@@ -203,7 +203,7 @@ class IdentityRoleAcceptanceTest {
             assertEquals(unknown.getMessage(), inactive.getMessage());
             assertEquals(2, passwords.verifyCalls,
                     "Inactive-account recovery must also run one PBKDF2 verify.");
-            assertTrue(passwords.lastEncoded.startsWith("pbkdf2-sha256$120000$AAAAAAAAAAAAAAAAAAAAAA==$"),
+            assertTrue(passwords.lastEncoded.startsWith("pbkdf2-sha256$600000$AAAAAAAAAAAAAAAAAAAAAA==$"),
                     "Inactive-account recovery must verify against the dummy hash, not the real one.");
             assertNotEquals(pending.recoveryHash(), passwords.lastEncoded);
 

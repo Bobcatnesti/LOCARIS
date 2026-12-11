@@ -10,7 +10,7 @@ import javax.crypto.spec.PBEKeySpec;
 
 public class PasswordService {
     private static final String ALGORITHM = "PBKDF2WithHmacSHA256";
-    private static final int ITERATIONS = 120_000;
+    private static final int ITERATIONS = 600_000;
     private static final int KEY_BITS = 256;
     private static final int SALT_BYTES = 16;
     private static final int MIN_VERIFY_ITERATIONS = 10_000;

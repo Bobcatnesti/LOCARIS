@@ -43,12 +43,12 @@ The screen has a highlighted **MENU** and a content panel.
 | Return from content to the menu | Up |
 | Jump directly to a menu item | Its number, 1–9 and 0 |
 | Open missing dashboard / inbox | Alt+M / Alt+I |
-| Open the request queue | Alt+Q |
+| Open the request queue | q |
 | Open archive candidates | Alt+A |
 | Move through a table | Up / Down; Up on the first row returns to MENU |
 | Move between form fields | Up / Down; Enter also advances or submits |
 | Cancel a form | Esc |
-| Log out to sign-in | q (after sign-in) |
+| Log out to sign-in | Alt+Q (after sign-in) |
 | Quit | Esc (at sign-in) or Ctrl+C |
 
 Left / Right inside a text box move the text cursor. Up / Down move between fields (including on the sign-in screen), and Tab can still cycle through form fields.
@@ -119,7 +119,7 @@ Only one reminder per folder is allowed each day. If the app is closed, the life
 
 ### Request queue and reservations
 
-Press **5** in the menu (or **Alt+Q**) to open the request queue. Press `n` to request a folder, choose a priority (Emergency, Urgent, or Routine), and optionally tick **Reserve when returned**. Requests are ordered by priority and then oldest first.
+Press **5** in the menu (or **q**) to open the request queue. Press `n` to request a folder, choose a priority (Emergency, Urgent, or Routine), and optionally tick **Reserve when returned**. Requests are ordered by priority and then oldest first.
 
 - **Fulfill**: press `f` to check the folder out to the requester; the borrower and runner are recorded in the movement log.
 - **Reserve when returned**: if the folder is borrowed, the first matching request gets a hold when it is returned. The hold lasts 24 hours by default (editable with **Alt+P**). Only the holder can check the folder out during the hold.
@@ -161,7 +161,7 @@ LOCARIS writes JSON records using temporary files and atomic replacement where t
 
 ## 8. Backup and recovery
 
-Log out with `q` (returns to sign-in), then quit normally with `Esc` at the sign-in screen or Ctrl+C. On normal shutdown LOCARIS copies record files, audit history, and configuration into `backups` using a shared timestamp prefix. A forced shutdown, power loss, or process crash may happen before a fresh backup is created.
+Log out with `Alt+Q` (returns to sign-in), then quit normally with `Esc` at the sign-in screen or Ctrl+C. On normal shutdown LOCARIS copies record files, audit history, and configuration into `backups` using a shared timestamp prefix. A forced shutdown, power loss, or process crash may happen before a fresh backup is created.
 
 To restore a snapshot:
 

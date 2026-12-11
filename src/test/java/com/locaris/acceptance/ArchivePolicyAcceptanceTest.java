@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.locaris.identity.Roles;
 import com.locaris.models.Employee;
 import com.locaris.models.FolderRecord;
+import com.locaris.models.FolderRequest;
 import com.locaris.models.FolderStatus;
 import com.locaris.services.ArchiveService;
 import com.locaris.services.CirculationService;
@@ -39,7 +40,7 @@ class ArchivePolicyAcceptanceTest {
 
     private record World(TestWorld base, Employee admin, Employee records, Employee clerk,
                          ArchiveService archive, CirculationService circulation,
-                         PolicyService policies) {
+                         PolicyService policies, RequestService requests) {
     }
 
     private World world() throws Exception {
@@ -60,7 +61,7 @@ class ArchivePolicyAcceptanceTest {
         RequestService requests = new RequestService(base.storage, archive, policies,
                 new com.locaris.services.NotificationService(base.storage, base.clock), base.clock);
         circulation.setRequestHook(requests);
-        return new World(base, admin, records, clerk, archive, circulation, policies);
+        return new World(base, admin, records, clerk, archive, circulation, policies, requests);
     }
 
     private FolderRecord folder(World world, String number) throws Exception {
@@ -192,5 +193,36 @@ class ArchivePolicyAcceptanceTest {
         assertEquals(FolderStatus.BORROWED,
                 world.archive().findByNumber("F-1").orElseThrow().status());
         assertFalse(world.archive().findByNumber("F-1").orElseThrow().archived());
+    }
+
+    private static FolderRecord renamed(FolderRecord folder, String newNumber) {
+        return new FolderRecord(folder.id(), folder.patientId(), newNumber, folder.shelfCode(), folder.archived(),
+                folder.archiveBox(), folder.status(), folder.borrower(), folder.department(), folder.runner(),
+                folder.dueDate(), folder.lastActivity(), folder.createdAt(), folder.missingSince(),
+                folder.claimByEmployeeId(), folder.claimRecordedBy(), folder.claimAt(), folder.claimExpiresAt(),
+                folder.reservedForRequestId(), folder.reservedUntil(), folder.slotLabel());
+    }
+
+    @Test
+    void renamingFolderWithActiveRequestsIsRejected() throws Exception {
+        World world = world();
+        FolderRecord folder = folder(world, "F-1");
+        FolderRequest active = world.requests().create(world.admin(), "F-1", "", "Routine", false, "", "");
+        assertTrue(active.active(), "Precondition: the folder has an active request.");
+
+        IllegalArgumentException rejected = assertThrows(IllegalArgumentException.class,
+                () -> world.archive().update(renamed(folder, "F-NEW"), world.admin().username()));
+        assertTrue(rejected.getMessage().contains("F-1"), rejected.getMessage());
+        assertTrue(rejected.getMessage().contains("active requests"), rejected.getMessage());
+        assertTrue(world.archive().findByNumber("F-1").isPresent(),
+                "A rejected rename must leave the stored folder number unchanged.");
+        assertTrue(world.archive().findByNumber("F-NEW").isEmpty());
+
+        FolderRecord free = folder(world, "F-2");
+        FolderRecord renamedFree = world.archive().update(renamed(free, "F-2-NEW"), world.admin().username());
+        assertEquals("F-2-NEW", renamedFree.folderNumber());
+        assertTrue(world.archive().findByNumber("F-2-NEW").isPresent(),
+                "Renaming a folder with no active requests must still work.");
+        assertTrue(world.archive().findByNumber("F-2").isEmpty());
     }
 }

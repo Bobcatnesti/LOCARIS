@@ -49,8 +49,9 @@ public final class Validation {
         }
     }
 
-    /** Unicode-aware trim: {@code strip()} plus NBSP, which Java whitespace checks exclude. */
+    /** Unicode-aware trim: {@code strip()} plus NBSP variants, which Java whitespace checks exclude. */
     private static String normalize(String value) {
-        return value == null ? "" : value.replace('\u00A0', ' ').strip();
+        return value == null ? "" : value.replace('\u00A0', ' ').replace('\u2007', ' ')
+                .replace('\u202F', ' ').replace('\uFEFF', ' ').strip();
     }
 }

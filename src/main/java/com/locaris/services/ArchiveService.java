@@ -3,6 +3,7 @@ package com.locaris.services;
 import com.locaris.identity.UuidGenerator;
 import com.locaris.models.Employee;
 import com.locaris.models.FolderRecord;
+import com.locaris.models.FolderRequest;
 import com.locaris.models.FolderStatus;
 import com.locaris.models.Patient;
 import com.locaris.modules.Storage;
@@ -275,6 +276,20 @@ public final class ArchiveService {
         }
         if (!normalized.archived() && shelves.findByCode(shelf).isEmpty()) {
             throw new IllegalArgumentException("Shelf " + shelf + " does not exist.");
+        }
+        // Requests are keyed by folder-number string, so renaming would
+        // orphan active requests (next refresh would mark them unavailable
+        // while their holder fields could stall the folder). Guard the
+        // rename here, in the save funnel used by update(), before any write.
+        String existingNumber = folders.get(index).folderNumber();
+        if (!existingNumber.equalsIgnoreCase(number)) {
+            boolean hasActiveRequests = storage.readList(Storage.REQUESTS, FolderRequest.class).stream()
+                    .filter(FolderRequest::active)
+                    .anyMatch(request -> request.folderNumber().equalsIgnoreCase(existingNumber));
+            if (hasActiveRequests) {
+                throw new IllegalArgumentException("Cannot rename folder " + existingNumber + " to " + number
+                        + " while it has active requests; those active requests must be cancelled or completed first.");
+            }
         }
         folders.set(index, normalized);
         storage.writeList(Storage.FOLDERS, folders);

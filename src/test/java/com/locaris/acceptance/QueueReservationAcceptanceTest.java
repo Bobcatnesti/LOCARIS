@@ -409,4 +409,134 @@ class QueueReservationAcceptanceTest {
         String log = Files.readString(logFile);
         assertTrue(log.contains("Failed to send REQUEST_READY notification to " + world.doctor().id()), log);
     }
+
+    @Test
+    void expiredHoldCannotBeFulfilledWithoutRefresh() throws Exception {
+        World world = world();
+        folder(world, "F-1");
+        world.circulation().checkout("F-1", world.doctor().displayName(), "Ward A", "", DUE,
+                world.admin().username());
+
+        FolderRequest first = request(world, world.reception(), "F-1", "", "Emergency", true);
+        world.base().clock.advance(Duration.ofMinutes(1));
+        FolderRequest second = request(world, world.doctor(), "F-1", "", "Routine", true);
+        world.circulation().returnFolder("F-1", world.doctor().displayName(), world.admin().username());
+        assertEquals(RequestStatus.RESERVED, world.requests().findById(first.id()).orElseThrow().status());
+
+        // 25h past the 24h hold, deliberately without an explicit refresh():
+        // stored state is still stale RESERVED here.
+        world.base().clock.advance(Duration.ofHours(25));
+        assertEquals(RequestStatus.RESERVED, world.requests().findById(first.id()).orElseThrow().status(),
+                "Precondition: no refresh has run, so the expired hold is still stored as RESERVED.");
+
+        IllegalArgumentException expired = assertThrows(IllegalArgumentException.class,
+                () -> world.requests().fulfill(world.records(), first.id(), ""));
+        assertTrue(expired.getMessage().contains("Only queued, ready, or reserved requests can be fulfilled."),
+                expired.getMessage());
+        assertEquals(RequestStatus.EXPIRED, world.requests().findById(first.id()).orElseThrow().status(),
+                "fulfill must refresh first, expiring the stale hold.");
+        FolderRequest promoted = world.requests().findById(second.id()).orElseThrow();
+        assertEquals(RequestStatus.RESERVED, promoted.status());
+        assertEquals(second.id(), world.archive().findByNumber("F-1").orElseThrow().reservedForRequestId());
+
+        FolderRequest fulfilled = world.requests().fulfill(world.records(), second.id(), "Runner One");
+        assertEquals(RequestStatus.FULFILLED, fulfilled.status());
+        assertEquals(FolderStatus.BORROWED, world.archive().findByNumber("F-1").orElseThrow().status());
+    }
+
+    @Test
+    void unavailableClearsReservationAndPromotesNextRequest() throws Exception {
+        World world = world();
+        folder(world, "F-1");
+        folder(world, "F-2");
+
+        // On-shelf folder: reserve-on-return promotes the first request immediately.
+        FolderRequest first = request(world, world.doctor(), "F-1", "", "Emergency", true);
+        assertEquals(RequestStatus.RESERVED, world.requests().findById(first.id()).orElseThrow().status());
+        assertEquals(first.id(), world.archive().findByNumber("F-1").orElseThrow().reservedForRequestId());
+        world.base().clock.advance(Duration.ofMinutes(1));
+        FolderRequest second = request(world, world.clerk(), "F-1", "", "Routine", true);
+        assertEquals(RequestStatus.QUEUED, world.requests().findById(second.id()).orElseThrow().status());
+
+        // A lone holder on a second folder, to assert the reservation is
+        // cleared outright (not just handed to a successor).
+        FolderRequest lone = request(world, world.reception(), "F-2", "", "Routine", true);
+        assertEquals(RequestStatus.RESERVED, world.requests().findById(lone.id()).orElseThrow().status());
+        assertEquals(lone.id(), world.archive().findByNumber("F-2").orElseThrow().reservedForRequestId());
+
+        world.base().employees.setActive(world.admin(), world.doctor().id(), false);
+        world.base().employees.setActive(world.admin(), world.reception().id(), false);
+
+        world.requests().refresh();
+
+        assertEquals(RequestStatus.UNAVAILABLE, world.requests().findById(first.id()).orElseThrow().status());
+        assertEquals(RequestStatus.RESERVED, world.requests().findById(second.id()).orElseThrow().status(),
+                "Clearing the unavailable holder's reservation must let step-3 promotion hand off to the next request.");
+        assertEquals(second.id(), world.archive().findByNumber("F-1").orElseThrow().reservedForRequestId());
+        assertEquals(RequestStatus.UNAVAILABLE, world.requests().findById(lone.id()).orElseThrow().status());
+        assertTrue(world.archive().findByNumber("F-2").orElseThrow().reservedForRequestId().isBlank(),
+                "The unavailable holder's folder reservation must be cleared, not left stalling until reservedUntil.");
+
+        FolderRequest fulfilled = world.requests().fulfill(world.records(), second.id(), "");
+        assertEquals(RequestStatus.FULFILLED, fulfilled.status());
+        assertEquals(FolderStatus.BORROWED, world.archive().findByNumber("F-1").orElseThrow().status());
+    }
+
+    @Test
+    void legacyTerminalHolderDoesNotStallQueue() throws Exception {
+        World world = world();
+        folder(world, "F-1");
+
+        // On-shelf folder: reserve-on-return promotes the first request immediately.
+        FolderRequest holder = request(world, world.doctor(), "F-1", "", "Emergency", true);
+        assertEquals(RequestStatus.RESERVED, world.requests().findById(holder.id()).orElseThrow().status());
+        assertEquals(holder.id(), world.archive().findByNumber("F-1").orElseThrow().reservedForRequestId());
+        world.base().clock.advance(Duration.ofMinutes(1));
+        FolderRequest second = request(world, world.clerk(), "F-1", "", "Routine", true);
+        assertEquals(RequestStatus.QUEUED, world.requests().findById(second.id()).orElseThrow().status());
+
+        // Manufacture legacy pre-fix persisted state by direct storage write:
+        // the holder request is already terminal (UNAVAILABLE) in storage
+        // only, while the folder still points at it with a future
+        // reservedUntil. Current cancel/deactivation paths clear the folder
+        // correctly, and refresh() step 2 only clears on the transition to
+        // UNAVAILABLE, so neither public path can leave this state behind --
+        // it models a pre-fix/partial-write survivor instead.
+        List<FolderRequest> stored = new ArrayList<>(
+                world.base().storage.readList(Storage.REQUESTS, FolderRequest.class));
+        for (int i = 0; i < stored.size(); i++) {
+            if (stored.get(i).id().equals(holder.id())) {
+                stored.set(i, stored.get(i).withStatus(RequestStatus.UNAVAILABLE,
+                        world.base().clock.instant(), "Requester account is unavailable"));
+            }
+        }
+        world.base().storage.writeList(Storage.REQUESTS, stored);
+
+        // Precondition: terminal holder, but the folder reservation is untouched.
+        assertEquals(RequestStatus.UNAVAILABLE, world.requests().findById(holder.id()).orElseThrow().status());
+        FolderRecord legacyFolder = world.archive().findByNumber("F-1").orElseThrow();
+        assertEquals(holder.id(), legacyFolder.reservedForRequestId());
+        assertTrue(legacyFolder.hasActiveReservation(world.base().clock.instant()),
+                "Precondition: the legacy folder reservation is still within its reservedUntil window.");
+
+        // Move inside the 120-minute expiring-notification window (still well
+        // before the holder's 24-hour reservedUntil) so a stall would also
+        // notifyExpiring the dead requester.
+        world.base().clock.advance(Duration.ofHours(23));
+
+        world.requests().refresh();
+
+        assertEquals(RequestStatus.UNAVAILABLE, world.requests().findById(holder.id()).orElseThrow().status());
+        assertEquals(RequestStatus.RESERVED, world.requests().findById(second.id()).orElseThrow().status(),
+                "A terminal holder left on the folder must not stall step-3 promotion until reservedUntil.");
+        assertEquals(second.id(), world.archive().findByNumber("F-1").orElseThrow().reservedForRequestId());
+        assertTrue(world.notifications().inbox(world.doctor()).stream()
+                        .noneMatch(notification -> NotificationService.RESERVATION_EXPIRING.equals(notification.type())
+                                && "F-1".equals(notification.folderNumber())),
+                "No expiring-hold notification may go to the terminal holder.");
+
+        FolderRequest fulfilled = world.requests().fulfill(world.records(), second.id(), "");
+        assertEquals(RequestStatus.FULFILLED, fulfilled.status());
+        assertEquals(FolderStatus.BORROWED, world.archive().findByNumber("F-1").orElseThrow().status());
+    }
 }

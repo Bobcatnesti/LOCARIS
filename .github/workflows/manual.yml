@@ -5,6 +5,10 @@ on:
     branches: [main]
   workflow_dispatch:
 
+concurrency:
+  group: rolling-release
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: ubuntu-latest

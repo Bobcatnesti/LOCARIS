@@ -142,6 +142,33 @@ java -jar target/locaris-1.0-SNAPSHOT.jar
 mvn exec:java -Dexec.mainClass=com.locaris.Main     # alternative without packaging
 ```
 
+#### Run on another computer / in GitHub Codespaces
+
+**Another PC (no build):** install Temurin JDK/JRE 21+, download
+[locaris-1.0-SNAPSHOT.jar](https://github.com/Bobcatnesti/LOCARIS/releases/download/latest/locaris-1.0-SNAPSHOT.jar)
+from the latest Release, then launch from a terminal with the demo dataset:
+
+```powershell
+$env:LOCARIS_DATA_MODE = "demo"
+java --enable-native-access=ALL-UNNAMED -jar .\locaris-1.0-SNAPSHOT.jar
+```
+
+```bash
+LOCARIS_DATA_MODE=demo java --enable-native-access=ALL-UNNAMED -jar locaris-1.0-SNAPSHOT.jar
+```
+
+**GitHub Codespaces:** `Code` → `Codespaces` → `Create new codespace on main` — the
+committed `.devcontainer/devcontainer.json` (Java 21 image) builds the jar on create.
+Then in the terminal:
+
+```bash
+LOCARIS_DATA_MODE=demo LOCARIS_DATA_DIR=$PWD/data-demo java --enable-native-access=ALL-UNNAMED -jar target/locaris-1.0-SNAPSHOT.jar
+```
+
+The TUI runs in the terminal (no port to forward); the `data-demo` dataset persists
+while the codespace exists. GitHub Actions runners are build-only (no interactive
+terminal), so the runnable jar comes from Releases.
+
 Runtime configuration is read from environment variables (template: `.env.example`):
 
 | Variable | Default | Purpose |
@@ -185,7 +212,7 @@ java -jar target/locaris-1.0-SNAPSHOT.jar
 2. Create shelves first (**6 Shelf capacity**, `n`) — folders must reference an existing shelf.
 3. Add patients and their folders (**9 Patients**, or `Alt+N` from anywhere); an optional exact slot can be entered in the Slot field.
 4. Create staff accounts (**0 Employees**, `n`) — administrators create and verify them; doctors require a hospital ID and schedule. Do not run the day-to-day records room on the shared bootstrap admin.
-5. Press `q` to log out back to sign-in, then log in with a newly created staff account.
+5. Press `Alt+Q` to log out back to sign-in, then log in with a newly created staff account.
 
 #### Demo mode — fictional dataset, generated for you
 
@@ -234,7 +261,7 @@ The TUI follows the dark terminal reference in `latestUIReference.html`: teal fo
 
 | Context | Controls |
 |---|---|
-| Navigation | `↑` returns to MENU, `↓` opens the selected view, `←`/`→` changes menu item, `1`–`9` and `0` jump directly, `q` logs out to sign-in (`Esc` at sign-in exits) |
+| Navigation | `↑` returns to MENU, `↓` opens the selected view, `←`/`→` changes menu item, `1`–`9` and `0` jump directly, `q` opens the request queue, `Alt+Q` logs out to sign-in (`Esc` at sign-in exits) |
 | Tables | `↑`/`↓` move through rows; `↑` from the first row returns to MENU |
 | Search | Type a query, `Enter` to move to the table |
 | Forms | `↑`/`↓` or `Tab` (and `Shift+Tab`) move between fields, `Enter` next/submit, `Esc` cancel; on the sign-in screen `↑`/`↓` also move between fields |
@@ -243,10 +270,10 @@ The TUI follows the dark terminal reference in `latestUIReference.html`: teal fo
 | Policies | `Alt+P` opens the operational policy form for administrators and Records Officers |
 | Missing | `Alt+M` opens the missing dashboard; `←`/`→` or `1`/`2` tab, `b` remind borrower, `r` remind runner, `c` claim, `m` mark missing, `f` mark found |
 | Inbox | `Alt+I` opens in-app notifications; `r`/`Enter` mark read, `a` mark all read |
-| Requests | MENU item 5 (or `Alt+Q`) opens the request queue; `n` new request, `f` fulfill, `c` cancel, `x` release a reservation hold with a reason |
+| Requests | MENU item 5 (or `q`) opens the request queue; `n` new request, `f` fulfill, `c` cancel, `x` release a reservation hold with a reason |
 | Archive candidates | `Alt+A` (Records Officer/Admin); `space` select, `a` approve selected, `p` approve all |
 | Shelves | `n` add, `Enter` edit thresholds, `d` delete |
-| Find folder | type/scan in Search, `c` check out, `r` return, `t` transfer, `a` archive/restore, `m` mark missing, `b` export barcode label, `Alt+Q` queue (type the folder number in the request form) |
+| Find folder | type/scan in Search, `c` check out, `r` return, `t` transfer, `a` archive/restore, `m` mark missing, `b` export barcode label, `q` queue (type the folder number in the request form) |
 | Archive | `a` archive, `r` restore, `b` export barcode label, `Alt+A` candidates |
 | Movement log | MENU item 8; `↑`/`↓` scroll, `l` log out |
 | Authentication | `Ctrl+R` register (account stays inactive until an administrator activates it in **0 Employees**), `Ctrl+F` recover, `Ctrl+L` login, `Esc` back/quit |
@@ -284,7 +311,7 @@ Centralized and decentralized modes remain intentionally unimplemented. Their ex
 
 ### Verification
 
-The test suite (122 tests) covers JSON persistence after reopening storage, identity/roles and doctor verification, policy configuration, the missing-folder lifecycle and reminders, the request queue and reservations, Code 128 barcode labels, the six-month archive schedule, shelf capacity boundaries and dashboard counts, authorization, legacy migration, and TUI model interaction. `mvn clean verify` passes on Java 21 (see [docs/TEST_REPORT.md](docs/TEST_REPORT.md)).
+The test suite (134 tests) covers JSON persistence after reopening storage, identity/roles and doctor verification, policy configuration, the missing-folder lifecycle and reminders, the request queue and reservations, Code 128 barcode labels, the six-month archive schedule, shelf capacity boundaries and dashboard counts, authorization, legacy migration, and TUI model interaction. `mvn clean verify` passes on Java 21 (see [docs/TEST_REPORT.md](docs/TEST_REPORT.md)).
 
 ## Documentation
 

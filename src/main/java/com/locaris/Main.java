@@ -75,10 +75,12 @@ public class Main {
     /** Best-effort desktop dialog for failures that happen with no terminal. */
     private static void showWarningDialog(String message) {
         String optOut = System.getenv("LOCARIS_NO_DIALOG");
-        if ("1".equals(optOut) || "true".equalsIgnoreCase(optOut)) {
+        String trimmedOptOut = optOut == null ? null : optOut.trim();
+        if ("1".equals(trimmedOptOut) || "true".equalsIgnoreCase(trimmedOptOut)) {
             return;
         }
-        if ("true".equalsIgnoreCase(System.getenv("CI"))) {
+        String ci = System.getenv("CI");
+        if ("true".equalsIgnoreCase(ci == null ? null : ci.trim())) {
             return;
         }
         if (GraphicsEnvironment.isHeadless()) {
@@ -112,8 +114,8 @@ public class Main {
 
     /** Best-effort log location usable before {@link Config} is parsed. */
     private static Path earlyLogPath() {
-        String configured = System.getenv("LOCARIS_DATA_DIR");
-        Path base = configured == null || configured.isBlank()
+        String configured = Config.trimmedDataDir(System.getenv("LOCARIS_DATA_DIR"));
+        Path base = configured == null
                 ? Path.of("data")
                 : Path.of(configured);
         return base.resolve("logs/locaris.log");
