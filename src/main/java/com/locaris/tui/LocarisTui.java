@@ -121,7 +121,6 @@ public final class LocarisTui implements Model {
     private int extraTableRows;
     private boolean tableBuiltThisPass;
     private Map<String, String> patientNamesCache;
-    private final Map<String, String> barcodePreviewCache = new HashMap<>();
     private List<FolderRecord> findFoldersCache;
     private String tableCacheKey;
     private List<Column> tableCacheColumns;
@@ -1587,8 +1586,8 @@ public final class LocarisTui implements Model {
         } else if (screen == 0) {
             List<FolderRecord> folderList = findFolders();
             List<Row> tableRows = folderList.stream().map(this::folderRow).toList();
-            columns = fitColumns(List.of("FOLDER", " PATIENT", " LOCATION", " STATUS", " HOLDER", " RUNNER", " BARCODE"),
-                    tableRows, new int[]{10, 13, 11, 9, 9, 9, 15});
+            columns = fitColumns(List.of("FOLDER", " PATIENT", " LOCATION", " STATUS", " HOLDER", " RUNNER"),
+                    tableRows, new int[]{10, 13, 11, 9, 9, 9});
             rows = tableRows;
         } else if (screen == 5) {
             List<ShelfService.ShelfView> views = shelves.views();
@@ -1769,30 +1768,7 @@ public final class LocarisTui implements Model {
         return new Row(folder.folderNumber() + (folder.archived() ? " *" : ""), " " + patientName(folder),
                 " " + CirculationService.location(folder), " " + plainStatusLabel(folder),
                 " " + (folder.borrower().isBlank() ? "-" : folder.borrower()),
-                " " + (folder.runner().isBlank() ? "-" : folder.runner()),
-                " " + barcodePreview(folder));
-    }
-
-    /**
-     * Fourteen-cell barcode preview sampled evenly across the encoded
-     * modules, so differing folder numbers stay distinguishable in the
-     * last Find column. Previews are cached by folder number because the
-     * Find list can hold thousands of folders and encoding allocates.
-     */
-    private String barcodePreview(FolderRecord folder) {
-        String number = folder.folderNumber() == null ? "" : folder.folderNumber();
-        return barcodePreviewCache.computeIfAbsent(number, key -> {
-            try {
-                boolean[] modules = barcodes.encode(key).modules();
-                StringBuilder preview = new StringBuilder(14);
-                for (int i = 0; i < 14; i++) {
-                    preview.append(modules[i * modules.length / 14] ? '█' : '░');
-                }
-                return preview.toString();
-            } catch (IllegalArgumentException e) {
-                return key.length() <= 14 ? key : key.substring(0, 14);
-            }
-        });
+                " " + (folder.runner().isBlank() ? "-" : folder.runner()));
     }
 
     private Row employeeRow(Employee employee) {
@@ -1963,7 +1939,7 @@ public final class LocarisTui implements Model {
         if (selected != null) {
             body.append(TuiStyles.LABEL.render("Selected")).append("  ").append(folderDetails(selected));
         }
-        body.append("\n\n").append(TuiStyles.keyHints("type/scan search  ↑↓ select  Enter search/table  c check out  r return  t transfer  a archive  b label  d delete  Esc menu"));
+        body.append("\n\n").append(TuiStyles.keyHints("type/scan search  ↑↓ select  Enter  c check out  r return  t transfer  a archive  b label  d delete  Alt+Q queue  Esc menu"));
         return body.toString();
     }
 

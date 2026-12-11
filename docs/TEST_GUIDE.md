@@ -63,7 +63,7 @@ Shared infrastructure:
 | `LegacyRecordCompatibilityTest` | 2 | Old JSON shapes still load, missing timestamps |
 | `DemoDataSeederAcceptanceTest` | 2 | Demo dataset + every demo login, reseed-after-return |
 | `SingleModePersistenceTest` | 8 | Storage, hashing, backups, null-element tolerance |
-| `LocarisTuiSmokeTest` | 28 | TUI model: rendering, keys, forms, overlays, barcode column |
+| `LocarisTuiSmokeTest` | 28 | TUI model: rendering, keys, forms, overlays, scanned-number search |
 | `ShutdownRaceGuardTest` | 5 | tui4j shutdown-race suppression |
 | `SingleInstanceLockTest` | 2 | One running instance per data directory |
 | `ConfigDataModeTest` | 4 | `LOCARIS_DATA_MODE` (production vs demo) parsing |
@@ -215,7 +215,7 @@ These drive the real `LocarisTui` model with window-size and key events:
 25. `patientEditFailureLeavesPatientRecordUnchanged` — editing a patient name together with a duplicate folder number fails on the folder change first, leaving the stored patient record untouched.
 26. `gatedAltShortcutClearsDiscardedForm` — a Doctor discarding a dirty checkout form via Alt+N lands on a clean Patients list with the gate error, not the stale checkout form; the same holds for the gated Alt+P policy shortcut.
 27. `patientEditWithFutureDobLeavesPatientAndFolderUnchanged` — editing a patient with a future date of birth (and a new folder number) is rejected up front: the stored patient name/DOB and folder number are all unchanged, so no partial folder-only update is applied or audited.
-28. `findViewShowsBarcodeColumnAndFindsScannedFolderNumber` — the Find table shows a `BARCODE` column with a block-character preview in each folder row at 120×34, and keeps the column at 80×24, with no line wider than the terminal at either size; a scanned-style query (`f- 1`, lowercase with an internal space) is scan-normalized to find `F-1` (preview row visible) and filter out `F-2`.
+28. `findViewFindsScannedFolderNumber` — the Find view renders at 120×34 and 80×24 with no line wider than the terminal at either size; a scanned-style query (`f- 1`, lowercase with an internal space) is scan-normalized to find `F-1` and filter out `F-2`.
 
 ### Shutdown race guard — `ShutdownRaceGuardTest` (5)
 

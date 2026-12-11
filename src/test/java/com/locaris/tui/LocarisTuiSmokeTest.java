@@ -451,7 +451,7 @@ class LocarisTuiSmokeTest {
     }
 
     @Test
-    void findViewShowsBarcodeColumnAndFindsScannedFolderNumber() throws Exception {
+    void findViewFindsScannedFolderNumber() throws Exception {
         Storage storage = new Storage(dataDir);
         storage.initialize();
         AuthenticationService auth = new AuthenticationService(storage);
@@ -483,18 +483,12 @@ class LocarisTuiSmokeTest {
         tui.update(new KeyPressMessage(new Key(KeyType.keyCR)));
 
         String wide = stripAnsi(tui.view());
-        assertTrue(wide.contains("BARCODE"), "Find view should show the barcode column header: " + wide);
-        assertTrue(wide.lines().anyMatch(line -> line.contains("F-1")
-                        && (line.contains("█") || line.contains("░"))),
-                "Find row should render a barcode preview: " + wide);
         var oversizedWide = wide.lines().filter(line -> line.length() > 120).toList();
         assertTrue(oversizedWide.isEmpty(), () -> "Oversized lines at 120x34: " + oversizedWide);
 
-        // At 80 columns the column minimums sum to the available inner
-        // width, so the extra column must not push any line past 80.
+        // At 80 columns the column minimums must not push any line past 80.
         tui.update(new WindowSizeMessage(80, 24));
         String narrow = stripAnsi(tui.view());
-        assertTrue(narrow.contains("BARCODE"), "Find view should keep the barcode column at 80x24: " + narrow);
         var oversizedNarrow = narrow.lines().filter(line -> line.length() > 80).toList();
         assertTrue(oversizedNarrow.isEmpty(), () -> "Oversized lines at 80x24: " + oversizedNarrow);
 
@@ -506,9 +500,8 @@ class LocarisTuiSmokeTest {
         String scanned = stripAnsi(tui.view());
         assertTrue(!scanned.contains("No folders to display."),
                 "Scanned query should match F-1 via scan normalization: " + scanned);
-        assertTrue(scanned.lines().anyMatch(line -> line.contains("F-1")
-                        && (line.contains("█") || line.contains("░"))),
-                "Scanned query should leave the F-1 row (with preview) visible: " + scanned);
+        assertTrue(scanned.lines().anyMatch(line -> line.contains("F-1")),
+                "Scanned query should leave the F-1 row visible: " + scanned);
         assertTrue(!scanned.contains("F-2"),
                 "Scanned query should filter out the other folder: " + scanned);
     }

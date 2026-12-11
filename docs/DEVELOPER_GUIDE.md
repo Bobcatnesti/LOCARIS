@@ -234,7 +234,7 @@ Calculates counts from current stored records using the injected clock and polic
 
 ### `BarcodeService`
 
-Pure-Java Code 128 code set B encoder (start/data/checksum/stop symbol values expanded to bar/space modules). `renderLabel` draws a PNG with the folder number, shelf, and optional slot; `exportLabel` writes it under `<data>/labels/`. `normalizeScan` strips scanner whitespace/line endings and upper-cases the value, and `resolveScan` maps a scanned value back to a folder, so scanner input behaves exactly like typed text in search and checkout forms. The TUI exports a label with `b` on the Find folder and Archive screens. The Find folder table's final Barcode column renders a fourteen-cell preview sampled evenly across the encoded modules (memoized by folder number in `LocarisTui`), and Find search also matches the query's scan-normalized form, so `f- 00001`-style input finds `F-00001` while multi-word typed searches keep matching on the raw text.
+Pure-Java Code 128 code set B encoder (start/data/checksum/stop symbol values expanded to bar/space modules). `renderLabel` draws a PNG with the folder number, shelf, and optional slot; `exportLabel` writes it under `<data>/labels/`. `normalizeScan` strips scanner whitespace/line endings and upper-cases the value, and `resolveScan` maps a scanned value back to a folder, so scanner input behaves exactly like typed text in search and checkout forms. The TUI exports a label with `b` on the Find folder and Archive screens. Find search also matches the query's scan-normalized form, so `f- 00001`-style input finds `F-00001` while multi-word typed searches keep matching on the raw text.
 
 ## 7. Storage and file formats
 
