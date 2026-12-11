@@ -8,6 +8,8 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v5
       - name: Set up Java 21
@@ -24,3 +26,9 @@ jobs:
           name: locaris-jar
           path: target/locaris-1.0-SNAPSHOT.jar
           if-no-files-found: error
+      - name: Publish rolling release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release delete latest --yes --cleanup-tag || true
+          gh release create latest target/locaris-1.0-SNAPSHOT.jar --title "Latest build (auto)" --prerelease --target "${{ github.sha }}" --notes "Automated jar built on push to main. Run #${{ github.run_number }} · Commit ${{ github.sha }} · Built with: mvn -B clean verify (Temurin 21). This rolling 'latest' release is replaced on every push to main; use direct downloads from a specific Actions run if you need a historical build."
