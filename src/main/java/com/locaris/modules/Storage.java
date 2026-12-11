@@ -10,9 +10,8 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.locaris.storage.RecordStore;
 
-import java.io.BufferedReader;
 import java.io.IOException;
-import java.io.StringReader;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
@@ -23,6 +22,7 @@ import java.nio.file.StandardOpenOption;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -417,20 +417,51 @@ public class Storage implements RecordStore {
         if (Files.notExists(eventPath(AUDIT))) {
             return Collections.emptyList();
         }
-        // Decode leniently: a crash-torn final append may split a multi-byte
-        // UTF-8 character, and strict decoding would lose every valid event.
-        // REPLACE turns the torn tail into a malformed last line, which the
-        // last-non-blank tolerance below then skips; mid-file corrupt JSON
-        // still fails with its line number.
-        String content = StandardCharsets.UTF_8.newDecoder()
-                .onMalformedInput(CodingErrorAction.REPLACE)
-                .onUnmappableCharacter(CodingErrorAction.REPLACE)
-                .decode(ByteBuffer.wrap(Files.readAllBytes(eventPath(AUDIT))))
-                .toString();
-        List<String> lines = new ArrayList<>();
-        try (BufferedReader reader = new BufferedReader(new StringReader(content))) {
-            for (String line = reader.readLine(); line != null; line = reader.readLine()) {
-                lines.add(line);
+        // Split the raw bytes into physical lines first (on \n, \r\n, or lone
+        // \r, exactly as BufferedReader.readLine did; 0x0A/0x0D never occur
+        // inside a multi-byte UTF-8 sequence, so byte-level splitting is
+        // safe), then decode EACH line independently with a STRICT decoder.
+        // A crash-torn final append may split a multi-byte character: that
+        // undecodable segment is isolated to the last line and tolerated
+        // below like other torn lines. A whole-file lenient (REPLACE)
+        // decode must not be used: it would silently turn mid-file in-string
+        // byte corruption into U+FFFD while leaving valid JSON, mangling
+        // content with no error.
+        byte[] raw = Files.readAllBytes(eventPath(AUDIT));
+        List<byte[]> segments = new ArrayList<>();
+        int segmentStart = 0;
+        for (int i = 0; i < raw.length; i++) {
+            byte b = raw[i];
+            if (b == '\n' || b == '\r') {
+                segments.add(Arrays.copyOfRange(raw, segmentStart, i));
+                if (b == '\r' && i + 1 < raw.length && raw[i + 1] == '\n') {
+                    i++;
+                }
+                segmentStart = i + 1;
+            }
+        }
+        // A trailing terminator yields no phantom final line (readLine
+        // semantics); a final unterminated segment is a line.
+        if (segmentStart < raw.length) {
+            segments.add(Arrays.copyOfRange(raw, segmentStart, raw.length));
+        }
+        // Decode strictly (REPORT) per segment. An undecodable segment
+        // cannot be judged blank, so it is kept as null here and treated as
+        // non-blank content when finding the last non-blank line below.
+        List<String> lines = new ArrayList<>(segments.size());
+        List<CharacterCodingException> decodeErrors = new ArrayList<>(segments.size());
+        for (byte[] segment : segments) {
+            try {
+                String decoded = StandardCharsets.UTF_8.newDecoder()
+                        .onMalformedInput(CodingErrorAction.REPORT)
+                        .onUnmappableCharacter(CodingErrorAction.REPORT)
+                        .decode(ByteBuffer.wrap(segment))
+                        .toString();
+                lines.add(decoded);
+                decodeErrors.add(null);
+            } catch (CharacterCodingException undecodable) {
+                lines.add(null);
+                decodeErrors.add(undecodable);
             }
         }
         // Only the last non-blank line may be a torn append (crash or full
@@ -438,7 +469,8 @@ public class Storage implements RecordStore {
         // line anywhere earlier is real corruption and must fail loudly.
         int lastNonBlank = -1;
         for (int i = lines.size() - 1; i >= 0; i--) {
-            if (!lines.get(i).isBlank()) {
+            String line = lines.get(i);
+            if (line == null || !line.isBlank()) {
                 lastNonBlank = i;
                 break;
             }
@@ -446,6 +478,14 @@ public class Storage implements RecordStore {
         List<JsonNode> events = new ArrayList<>();
         for (int i = 0; i < lines.size(); i++) {
             String line = lines.get(i);
+            if (line == null) {
+                if (i == lastNonBlank) {
+                    // Byte-torn final append: skip it like a torn JSON line.
+                    continue;
+                }
+                throw new IOException("Invalid UTF-8 on line " + (i + 1) + " of " + eventPath(AUDIT),
+                        decodeErrors.get(i));
+            }
             if (line.isBlank()) {
                 continue;
             }

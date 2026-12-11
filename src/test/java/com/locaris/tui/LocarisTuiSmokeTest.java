@@ -176,6 +176,17 @@ class LocarisTuiSmokeTest {
         tui.update(new WindowSizeMessage(100, 30));
         type(tui, "admin");
         tui.update(new KeyPressMessage(new Key(KeyType.keyHT)));
+        type(tui, "admin123ZZZ");
+        // Alt+Backspace is a TextInput binding (deleteWordBackward in
+        // tui4j's textinput Keys; keyDEL is the type named "backspace")
+        // and must reach the password field at sign-in. The typo has no
+        // separator, so the word spans the whole field — and in
+        // EchoPassword mode TextInput maps deleteWordBackward to
+        // deleteBeforeCursor — either way the mistyped password is
+        // cleared before retyping. If the auth Alt guard swallowed this
+        // key, the retyped password would merely append and Enter below
+        // would fail to sign in.
+        tui.update(new KeyPressMessage(new Key(KeyType.keyDEL, true)));
         type(tui, "admin123");
         // Alt+Q at sign-in is a shortcut key, not typed text: it must not
         // append 'q' to the password, or this Enter would fail to sign in.

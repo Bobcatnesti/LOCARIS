@@ -295,11 +295,20 @@ public final class LocarisTui implements Model {
             submitAuth();
             return UpdateResult.from(this);
         }
-        if (message.alt()) {
-            // Alt-modified keys are shortcuts, never typed text: tui4j's
-            // TextInput would otherwise insert the rune (e.g. Alt+Q would
-            // append 'q' to the password). Ctrl combos above are distinct
-            // modifiers and keep working.
+        // Alt-modified rune keys are shortcuts, never typed text: tui4j's
+        // TextInput would otherwise insert the rune (e.g. Alt+Q would
+        // append 'q' to the password). Swallow only those: TextInput's own
+        // Alt bindings (tui4j textinput Keys defaults) and Ctrl+Alt/AltGr
+        // rune combos (key string contains "ctrl+") must reach the focused
+        // input, as must non-rune Alt keys, which carry no runes.
+        char[] runes = message.runes();
+        Set<String> textInputAltBindings = Set.of(
+                "alt+backspace", "alt+delete", "alt+d", "alt+f", "alt+b", "alt+left", "alt+right");
+        if (message.alt()
+                && runes != null
+                && runes.length > 0
+                && !key.contains("ctrl+")
+                && !textInputAltBindings.contains(key)) {
             return UpdateResult.from(this);
         }
         try {

@@ -373,9 +373,9 @@ class SingleModePersistenceTest {
         storage.initialize();
 
         // Crash-torn final append splitting a multi-byte UTF-8 char (0xC3 is
-        // a lone lead byte with no continuation): strict decoding would throw
-        // MalformedInputException and lose the valid event; lenient decoding
-        // makes it a malformed last line, tolerated like other torn lines.
+        // a lone lead byte with no continuation): per-line strict decoding
+        // isolates it to the last non-blank line, tolerated like other torn
+        // lines, instead of losing the valid event.
         byte[] valid = "{\"action\":\"ONE\"}\n".getBytes(StandardCharsets.UTF_8);
         byte[] tornPrefix = "{\"action\":\"TORN\",\"note\":\"caf".getBytes(StandardCharsets.UTF_8);
         byte[] bytes = new byte[valid.length + tornPrefix.length + 1];
@@ -387,6 +387,30 @@ class SingleModePersistenceTest {
         var events = storage.readEvents();
         assertEquals(1, events.size());
         assertEquals("ONE", events.get(0).get("action").asText());
+
+        // Trailing blank lines after the byte-torn line do not change the
+        // outcome: the torn segment is still the last non-blank line.
+        byte[] withTrailingBlanks = new byte[bytes.length + 2];
+        System.arraycopy(bytes, 0, withTrailingBlanks, 0, bytes.length);
+        withTrailingBlanks[bytes.length] = '\n';
+        withTrailingBlanks[bytes.length + 1] = '\n';
+        Files.write(storage.eventPath(Storage.AUDIT), withTrailingBlanks);
+        events = storage.readEvents();
+        assertEquals(1, events.size());
+        assertEquals("ONE", events.get(0).get("action").asText());
+
+        // The same lone lead byte MID-FILE, inside a string with otherwise
+        // valid closing JSON structure, must fail loudly: lenient REPLACE
+        // decoding would silently mangle it to U+FFFD and return events.
+        var corrupt = new java.io.ByteArrayOutputStream();
+        corrupt.write("{\"action\":\"ONE\",\"note\":\"caf".getBytes(StandardCharsets.UTF_8));
+        corrupt.write(0xC3);
+        corrupt.write("\"}\n{\"action\":\"TWO\"}\n".getBytes(StandardCharsets.UTF_8));
+        Files.write(storage.eventPath(Storage.AUDIT), corrupt.toByteArray());
+
+        var error = assertThrows(java.io.IOException.class, storage::readEvents);
+        assertTrue(error.getMessage().contains("line 1"),
+                "Mid-file in-string byte corruption must name its line number: " + error.getMessage());
     }
 
     @Test
