@@ -32,10 +32,24 @@ public final class PatientService {
         this.clock = clock == null ? Clock.systemDefaultZone() : clock;
     }
 
+    private List<Patient> cachedSorted;
+    private String cachedStamp;
+
     public List<Patient> list() throws java.io.IOException {
-        return storage.readList(Storage.PATIENTS, Patient.class).stream()
-                .sorted(Comparator.comparing(Patient::fullName, String.CASE_INSENSITIVE_ORDER))
-                .toList();
+        synchronized (storage) {
+            String stamp = storage.recordStamp(Storage.PATIENTS);
+            if (stamp != null && stamp.equals(cachedStamp) && cachedSorted != null) {
+                return new java.util.ArrayList<>(cachedSorted);
+            }
+            List<Patient> sorted = storage.readList(Storage.PATIENTS, Patient.class).stream()
+                    .sorted(Comparator.comparing(Patient::fullName, String.CASE_INSENSITIVE_ORDER))
+                    .toList();
+            if (stamp != null) {
+                cachedSorted = sorted;
+                cachedStamp = stamp;
+            }
+            return new java.util.ArrayList<>(sorted);
+        }
     }
 
     public Optional<Patient> findById(String id) throws java.io.IOException {

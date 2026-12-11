@@ -44,18 +44,40 @@ public final class DashboardService {
                 ? PolicyService.defaultValues() : policies.loadOrDefaults();
         LocalDate today = LocalDate.now(clock);
         Instant now = clock.instant();
-        int borrowed = (int) folders.stream().filter(f -> f.status() == FolderStatus.BORROWED).count();
-        int overdue = (int) folders.stream().filter(folder -> isOverdue(folder, today)).count();
-        int awaiting = (int) folders.stream()
-                .filter(f -> f.status() == FolderStatus.BORROWED)
-                .filter(f -> awaitingConfirmation(f, policy, today, now))
-                .count();
-        int missing = (int) folders.stream().filter(f -> f.status() == FolderStatus.MISSING).count();
-        int reserved = (int) folders.stream().filter(f -> f.hasActiveReservation(now)).count();
-        int candidates = archive != null
-                ? archive.candidates().size()
-                : (int) folders.stream().filter(f -> isInactiveCandidate(f, policy, today, now)).count();
-        int archived = (int) folders.stream().filter(FolderRecord::archived).count();
+        // Single pass over the folders (stats render on every frame; at
+        // 16k folders six separate streams were measurable per render).
+        int borrowed = 0;
+        int overdue = 0;
+        int awaiting = 0;
+        int missing = 0;
+        int reserved = 0;
+        int candidates = 0;
+        int archived = 0;
+        for (FolderRecord folder : folders) {
+            if (folder.archived()) {
+                archived++;
+            }
+            if (folder.hasActiveReservation(now)) {
+                reserved++;
+            }
+            if (folder.status() == FolderStatus.BORROWED) {
+                borrowed++;
+                if (isOverdue(folder, today)) {
+                    overdue++;
+                }
+                if (awaitingConfirmation(folder, policy, today, now)) {
+                    awaiting++;
+                }
+            } else if (folder.status() == FolderStatus.MISSING) {
+                missing++;
+            }
+            if (archive == null && isInactiveCandidate(folder, policy, today, now)) {
+                candidates++;
+            }
+        }
+        if (archive != null) {
+            candidates = archive.candidates().size();
+        }
         int availableShelves = (int) shelves.views().stream()
                 .filter(view -> view.status() == ShelfService.CapacityStatus.AVAILABLE)
                 .count();

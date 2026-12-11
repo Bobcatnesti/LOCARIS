@@ -30,7 +30,7 @@ package `target/locaris-1.0-SNAPSHOT.jar` is produced with
 | `ServiceAuthorizationAcceptanceTest` | 3 | Role permission matrix enforced in services |
 | `LegacyRecordCompatibilityTest` | 1 | Pre-existing JSON shapes load with safe defaults |
 | `SingleModePersistenceTest` | 7 | JSON persistence across reopen, checkout/return/overdue, hashing/auth, corrupt-file failures, shutdown backup set |
-| `DemoDataSeederAcceptanceTest` | 1 | Deterministic demo dataset (80 employees, 12 shelves, 2,000 folders, 125 seeded requests), idempotent rerun |
+| `DemoDataSeederAcceptanceTest` | 1 | Deterministic demo dataset (600 employees, 12 shelves, 16,000 folders, 1,000 seeded requests), idempotent rerun |
 | `LocarisTuiSmokeTest` | 26 | Login frame, sign-in/navigation, patient rollback on bad folder, delete confirmation, employee creation, policy form shortcut (`Alt+P`), missing dashboard/inbox shortcuts, request queue + label export (`b`, `Alt+Q`), archive candidates approval (`Alt+A`, Space-select, approve selected/all), rendering at 80×24 and 120×34 with no line wider than the terminal |
 | `SingleInstanceLockTest` | 2 | Single-instance lock per data directory (second acquire fails clearly; reacquire after release works) |
 | `ShutdownRaceGuardTest` | 5 | tui4j command-executor shutdown race guard: only the late-resize `RejectedExecutionException` from `CommandExecutor` on exit is suppressed |

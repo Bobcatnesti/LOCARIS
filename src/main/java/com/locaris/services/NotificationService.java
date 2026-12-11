@@ -155,7 +155,7 @@ public final class NotificationService {
 
     private synchronized void ensureIndex() throws IOException {
         String stamp = storage.recordStamp(Storage.NOTIFICATIONS);
-        if (stamp.equals(indexStamp)) {
+        if (stamp != null && stamp.equals(indexStamp)) {
             return;
         }
         java.util.Set<String> anyRecipient = new java.util.HashSet<>();

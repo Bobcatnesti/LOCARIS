@@ -13,6 +13,7 @@ import com.locaris.models.Notification;
 import com.locaris.models.Patient;
 import com.locaris.models.Transaction;
 import com.locaris.modules.Storage;
+import com.locaris.modules.auth.PasswordService;
 import com.locaris.services.ArchiveService;
 import com.locaris.services.CirculationService;
 import com.locaris.services.EmployeeService;
@@ -45,7 +46,7 @@ import java.util.concurrent.Future;
  * Creates a clearly fictional demo dataset whose relative overdue/archived
  * states are computed from the run date.
  *
- * <p>Target: 80 employee accounts, 12 shelves, and 2,000 demo folders (each
+ * <p>Target: 600 employee accounts, 12 shelves, and 16,000 demo folders (each
  * with its own fictional patient), plus seeded folder requests so the queue
  * has content on first launch. The three primary demo logins are
  * {@code admin/admin123}, {@code doctor/doctor123}, and
@@ -54,19 +55,19 @@ import java.util.concurrent.Future;
  * never counts or mutates non-demo records.</p>
  */
 public final class DemoDataSeeder {
-    private static final int TARGET_FOLDERS = 2000;
+    private static final int TARGET_FOLDERS = 16000;
 
     /** Demo shelves with intentionally varied thresholds so every capacity class is represented. */
     private record ShelfSpec(String code, int crampedAt, int fullAt) {
     }
 
     private static final List<ShelfSpec> SHELF_SPECS = List.of(
-            new ShelfSpec("DEMO-A", 50, 60), new ShelfSpec("DEMO-B", 50, 60),
-            new ShelfSpec("DEMO-C", 90, 120), new ShelfSpec("DEMO-D", 90, 120),
-            new ShelfSpec("DEMO-E", 150, 200), new ShelfSpec("DEMO-F", 150, 200),
-            new ShelfSpec("DEMO-G", 10, 20), new ShelfSpec("DEMO-H", 10, 20),
-            new ShelfSpec("DEMO-I", 250, 400), new ShelfSpec("DEMO-J", 250, 400),
-            new ShelfSpec("DEMO-K", 60, 80), new ShelfSpec("DEMO-L", 60, 80));
+            new ShelfSpec("DEMO-A", 400, 480), new ShelfSpec("DEMO-B", 400, 480),
+            new ShelfSpec("DEMO-C", 720, 960), new ShelfSpec("DEMO-D", 720, 960),
+            new ShelfSpec("DEMO-E", 1200, 1600), new ShelfSpec("DEMO-F", 1200, 1600),
+            new ShelfSpec("DEMO-G", 80, 160), new ShelfSpec("DEMO-H", 80, 160),
+            new ShelfSpec("DEMO-I", 2000, 3200), new ShelfSpec("DEMO-J", 2000, 3200),
+            new ShelfSpec("DEMO-K", 480, 640), new ShelfSpec("DEMO-L", 480, 640));
     private static final List<String> WARDS = List.of("Ward A", "Ward B", "Ward C", "Ward D");
     private static final String RECOVERY = "recover123";
 
@@ -169,23 +170,20 @@ public final class DemoDataSeeder {
      */
     private static void ensureAccountsParallel(Storage storage, EmployeeService employees, Employee admin)
             throws Exception {
-        List<DemoAccount> accounts = new ArrayList<>(List.of(
+        List<DemoAccount> primaryAccounts = List.of(
                 new DemoAccount("doctor", "Dr. Demo", Roles.DOCTOR, "DEMO-H-0002", "Ward A",
                         "Mon-Fri 08:00-17:00", "doctor123"),
                 new DemoAccount("reception", "Demo Reception", Roles.RECEPTIONIST, "DEMO-H-0003",
                         "Reception", "", "reception123"),
                 new DemoAccount("records", "Demo Records Officer", Roles.RECORDS_OFFICER, "DEMO-H-0004",
-                        "Records", "", "records123")));
-        accounts.addAll(accountTemplates());
+                        "Records", "", "records123"));
 
         int parallelism = Math.max(1, Math.min(8, Runtime.getRuntime().availableProcessors()));
         if (parallelism == 1) {
-            for (DemoAccount account : accounts) {
+            for (DemoAccount account : primaryAccounts) {
                 ensureAccount(employees, admin, account);
             }
-            reorderEmployeesByUsername(storage, employees);
-            return;
-        }
+        } else {
         ExecutorService pool = Executors.newFixedThreadPool(parallelism, runnable -> {
             Thread thread = new Thread(runnable, "demo-account-seeder");
             thread.setDaemon(true);
@@ -194,7 +192,7 @@ public final class DemoDataSeeder {
         List<Future<?>> futures = new ArrayList<>();
         boolean failed = false;
         try {
-            for (DemoAccount account : accounts) {
+            for (DemoAccount account : primaryAccounts) {
                 futures.add(pool.submit(() -> {
                     ensureAccount(employees, admin, account);
                     return null;
@@ -245,6 +243,8 @@ public final class DemoDataSeeder {
                 pool.shutdown();
             }
         }
+        }
+        ensureFillerAccountsBatch(storage, employees, admin);
         reorderEmployeesByUsername(storage, employees);
     }
 
@@ -260,6 +260,59 @@ public final class DemoDataSeeder {
         ordered.sort(java.util.Comparator.comparing(Employee::username));
         if (!ordered.equals(employees.list())) {
             storage.writeList(Storage.EMPLOYEES, ordered);
+        }
+    }
+
+    /**
+     * Inserts every missing filler account (templates + generated roster)
+     * with one employees.json write. All filler accounts share the two
+     * published demo credentials, so their PBKDF2 hashes are computed once
+     * per distinct password instead of twice per account (600 accounts
+     * would otherwise mean ~1,200 sequential hashes). Real accounts created
+     * through the app still always get unique salts via EmployeeService.
+     */
+    private static void ensureFillerAccountsBatch(Storage storage, EmployeeService employees, Employee admin)
+            throws Exception {
+        List<Employee> existing = new ArrayList<>(employees.list());
+        java.util.Set<String> usernames = new java.util.HashSet<>();
+        java.util.Set<String> hospitalIds = new java.util.HashSet<>();
+        for (Employee employee : existing) {
+            usernames.add(employee.username().toLowerCase(Locale.ROOT));
+            hospitalIds.add(employee.hospitalId().toUpperCase(Locale.ROOT));
+        }
+        PasswordService passwords = new PasswordService();
+        Map<String, String> passwordHashByPassword = new HashMap<>();
+        String sharedRecoveryHash = null;
+        Instant now = Instant.now();
+        List<Map<String, String>> events = new ArrayList<>();
+        boolean addedAny = false;
+        for (DemoAccount account : accountTemplates()) {
+            String username = account.username().toLowerCase(Locale.ROOT);
+            if (usernames.contains(username)) {
+                continue;
+            }
+            String hospitalId = account.hospitalId().toUpperCase(Locale.ROOT);
+            if (hospitalIds.contains(hospitalId)) {
+                throw new IllegalArgumentException("Hospital ID " + hospitalId + " is already assigned.");
+            }
+            usernames.add(username);
+            hospitalIds.add(hospitalId);
+            String passwordHash = passwordHashByPassword.computeIfAbsent(account.password(), passwords::hash);
+            if (sharedRecoveryHash == null) {
+                sharedRecoveryHash = passwords.hash(RECOVERY);
+            }
+            Employee employee = new Employee(UuidGenerator.generateV7().toString(), username,
+                    account.displayName(), account.role(), hospitalId, account.department(), account.schedule(),
+                    true, admin.username(), now, passwordHash, sharedRecoveryHash, now, true);
+            existing.add(employee);
+            addedAny = true;
+            events.add(Map.of("action", "EMPLOYEE_CREATED", "actor", admin.username(),
+                    "employee", username, "hospitalId", hospitalId, "role", account.role(),
+                    "at", now.toString()));
+        }
+        if (addedAny) {
+            storage.writeList(Storage.EMPLOYEES, existing);
+            storage.appendEvents(events);
         }
     }
 
@@ -710,29 +763,29 @@ public final class DemoDataSeeder {
                         "Mon-Fri 10:00-18:00", "demo1234"),
                 new DemoAccount("nurse6", "Demo Nurse Six", Roles.NURSE, "DEMO-H-0019", "Ward C", "", "demo1234"),
                 new DemoAccount("clerk4", "Demo Clerk Four", Roles.CLERK, "DEMO-H-0020", "Records", "", "demo1234")));
-        // Generated filler staff (60 more accounts, DEMO-H-0021..0080) so the
+        // Generated filler staff (581 more accounts, DEMO-H-0021..0601) so the
         // demo directory feels like a full hospital roster. All use the
         // shared filler credentials documented in the user guide.
         int hospitalSequence = 21;
-        for (int i = 6; i <= 25; i++) {
+        for (int i = 6; i <= 260; i++) {
             accounts.add(new DemoAccount("doctor" + i, "Demo Doctor " + i, Roles.DOCTOR,
                     String.format("DEMO-H-%04d", hospitalSequence++), WARDS.get(i % WARDS.size()),
                     "Mon-Fri 08:00-17:00", "demo1234"));
         }
-        for (int i = 7; i <= 26; i++) {
+        for (int i = 7; i <= 270; i++) {
             accounts.add(new DemoAccount("nurse" + i, "Demo Nurse " + i, Roles.NURSE,
                     String.format("DEMO-H-%04d", hospitalSequence++), WARDS.get(i % WARDS.size()), "", "demo1234"));
         }
-        for (int i = 4; i <= 13; i++) {
+        for (int i = 4; i <= 52; i++) {
             accounts.add(new DemoAccount("clerk" + i, "Demo Clerk " + i, Roles.CLERK,
                     String.format("DEMO-H-%04d", hospitalSequence++), i % 2 == 0 ? "Front desk" : "Records",
                     "", "demo1234"));
         }
-        for (int i = 4; i <= 8; i++) {
+        for (int i = 4; i <= 9; i++) {
             accounts.add(new DemoAccount("reception" + i, "Demo Reception " + i, Roles.RECEPTIONIST,
                     String.format("DEMO-H-%04d", hospitalSequence++), "Reception", "", "demo1234"));
         }
-        for (int i = 2; i <= 7; i++) {
+        for (int i = 2; i <= 8; i++) {
             accounts.add(new DemoAccount("records" + i, "Demo Records Officer " + i, Roles.RECORDS_OFFICER,
                     String.format("DEMO-H-%04d", hospitalSequence++), "Records", "", "demo1234"));
         }

@@ -36,8 +36,9 @@ class DemoDataSeederAcceptanceTest {
         assertLogin(auth, "clerk1", "demo1234", "Clerk", true);
 
         // Every seeded account (not just the first six) must sign in with
-        // its documented password.
-        for (Employee employee : storage.readList(Storage.EMPLOYEES, Employee.class)) {
+        // its documented password. Verified in parallel: 600 PBKDF2 checks
+        // sequentially would dominate the suite for no extra signal.
+        storage.readList(Storage.EMPLOYEES, Employee.class).parallelStream().forEach(employee -> {
             String password = switch (employee.username()) {
                 case "admin" -> "admin123";
                 case "doctor" -> "doctor123";
@@ -45,15 +46,19 @@ class DemoDataSeederAcceptanceTest {
                 case "records" -> "records123";
                 default -> "demo1234";
             };
-            assertTrue(auth.authenticate(employee.username(), password).isPresent(),
-                    employee.username() + " should be able to sign in.");
-        }
+            try {
+                assertTrue(auth.authenticate(employee.username(), password).isPresent(),
+                        employee.username() + " should be able to sign in.");
+            } catch (Exception e) {
+                throw new AssertionError("Sign-in check failed for " + employee.username(), e);
+            }
+        });
 
-        assertEquals(80, storage.readList(Storage.EMPLOYEES, Employee.class).size());
+        assertEquals(600, storage.readList(Storage.EMPLOYEES, Employee.class).size());
         assertEquals(12, storage.readList(Storage.SHELVES, Shelf.class).size());
-        assertEquals(2000, storage.readList(Storage.FOLDERS, FolderRecord.class).size());
-        assertEquals(2000, storage.readList(Storage.PATIENTS, com.locaris.models.Patient.class).size());
-        assertEquals(125, storage.readList(Storage.REQUESTS, com.locaris.models.FolderRequest.class).size(),
+        assertEquals(16000, storage.readList(Storage.FOLDERS, FolderRecord.class).size());
+        assertEquals(16000, storage.readList(Storage.PATIENTS, com.locaris.models.Patient.class).size());
+        assertEquals(1000, storage.readList(Storage.REQUESTS, com.locaris.models.FolderRequest.class).size(),
                 "Every 16th demo folder gets one seeded request.");
     }
 

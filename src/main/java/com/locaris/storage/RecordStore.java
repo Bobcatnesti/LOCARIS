@@ -13,9 +13,9 @@ public interface RecordStore {
 
     void appendEvent(Map<String, String> event) throws IOException;
 
-    /** Cache-validity stamp for a record file (mtime+size); empty when unknown. */
+    /** Cache-validity stamp for a record file (mtime+size); null when unknown (callers must not cache). */
     default String recordStamp(String filename) {
-        return "";
+        return null;
     }
 
     /** Batch append; stores may override with a single-write implementation. */

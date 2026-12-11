@@ -53,10 +53,24 @@ public final class ArchiveService {
         this.policies = policies;
     }
 
+    private List<FolderRecord> cachedSorted;
+    private String cachedStamp;
+
     public List<FolderRecord> list() throws java.io.IOException {
-        return storage.readList(Storage.FOLDERS, FolderRecord.class).stream()
-                .sorted(Comparator.comparing(FolderRecord::folderNumber, String.CASE_INSENSITIVE_ORDER))
-                .toList();
+        synchronized (storage) {
+            String stamp = storage.recordStamp(Storage.FOLDERS);
+            if (stamp != null && stamp.equals(cachedStamp) && cachedSorted != null) {
+                return new ArrayList<>(cachedSorted);
+            }
+            List<FolderRecord> sorted = storage.readList(Storage.FOLDERS, FolderRecord.class).stream()
+                    .sorted(Comparator.comparing(FolderRecord::folderNumber, String.CASE_INSENSITIVE_ORDER))
+                    .toList();
+            if (stamp != null) {
+                cachedSorted = sorted;
+                cachedStamp = stamp;
+            }
+            return new ArrayList<>(sorted);
+        }
     }
 
     public Optional<FolderRecord> findByNumber(String number) throws java.io.IOException {

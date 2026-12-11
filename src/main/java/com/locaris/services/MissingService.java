@@ -17,6 +17,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -185,6 +186,26 @@ public final class MissingService {
         List<FolderRecord> folders = folders();
         List<Transaction> existingTransactions = storage.readList(Storage.TRANSACTIONS, Transaction.class);
         List<Notification> existingNotifications = notifications.list();
+        // Latest MISSING transaction/notification date per folder, built once
+        // per pass so backfill checks stay O(1) at large data volumes.
+        Map<String, LocalDate> missingTxMaxDate = new HashMap<>();
+        for (Transaction transaction : existingTransactions) {
+            if (transaction != null && "MISSING".equals(transaction.action())
+                    && transaction.timestamp() != null) {
+                missingTxMaxDate.merge(transaction.folderNumber().toUpperCase(Locale.ROOT),
+                        LocalDate.ofInstant(transaction.timestamp(), clock.getZone()),
+                        (a, b) -> a.isAfter(b) ? a : b);
+            }
+        }
+        Map<String, LocalDate> missingNotifMaxDate = new HashMap<>();
+        for (Notification notification : existingNotifications) {
+            if (notification != null && NotificationService.MISSING.equals(notification.type())
+                    && notification.createdAt() != null) {
+                missingNotifMaxDate.merge(notification.folderNumber().toUpperCase(Locale.ROOT),
+                        LocalDate.ofInstant(notification.createdAt(), clock.getZone()),
+                        (a, b) -> a.isAfter(b) ? a : b);
+            }
+        }
         int changed = 0;
         // Transactions and notifications are collected during the pass and
         // only persisted/sent after the folder transitions themselves are
@@ -237,20 +258,11 @@ public final class MissingService {
                 FolderRecord current = folders.get(i);
                 LocalDate since = current.missingSince();
                 if (since != null) {
-                    boolean hasTransaction = existingTransactions.stream().anyMatch(t ->
-                            t != null
-                                    && "MISSING".equals(t.action())
-                                    && t.folderNumber().equalsIgnoreCase(current.folderNumber())
-                                    && t.timestamp() != null
-                                    && (!sinceKnown
-                                            || !LocalDate.ofInstant(t.timestamp(), clock.getZone()).isBefore(since)));
-                    boolean hasNotification = existingNotifications.stream().anyMatch(n ->
-                            n != null
-                                    && NotificationService.MISSING.equals(n.type())
-                                    && n.folderNumber().equalsIgnoreCase(current.folderNumber())
-                                    && n.createdAt() != null
-                                    && (!sinceKnown
-                                            || !LocalDate.ofInstant(n.createdAt(), clock.getZone()).isBefore(since)));
+                    String folderKey = current.folderNumber().toUpperCase(Locale.ROOT);
+                    LocalDate txMax = missingTxMaxDate.get(folderKey);
+                    LocalDate notifMax = missingNotifMaxDate.get(folderKey);
+                    boolean hasTransaction = txMax != null && (!sinceKnown || !txMax.isBefore(since));
+                    boolean hasNotification = notifMax != null && (!sinceKnown || !notifMax.isBefore(since));
                     long overdue = overdueDays(current, today);
                     if (!hasTransaction) {
                         pendingTransactions.add(makeTransaction("MISSING", current, "system",

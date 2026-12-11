@@ -122,6 +122,9 @@ public final class LocarisTui implements Model {
     private boolean tableBuiltThisPass;
     private Map<String, String> patientNamesCache;
     private List<FolderRecord> findFoldersCache;
+    private String tableCacheKey;
+    private List<Column> tableCacheColumns;
+    private List<Row> tableCacheRows;
 
     public LocarisTui(Config config, RecordStore storage, AuthenticationService authentication, PatientService patients,
                       ShelfService shelves, ArchiveService archive, CirculationService circulation,
@@ -1535,62 +1538,110 @@ public final class LocarisTui implements Model {
 
     private void refreshTable() throws IOException {
         tableBuiltThisPass = true;
+        // Row/column building dominates rendering at large data volumes and
+        // the tall-terminal two-pass view builds the table twice per frame.
+        // Cache the built rows keyed by screen/overlay/query plus every
+        // record file's stamp; any service write changes a stamp and
+        // invalidates. Table height/cursor are applied fresh per pass.
+        String cacheKey = tableCacheKey();
+        List<Column> columns = null;
+        List<Row> rows = null;
+        if (cacheKey != null && cacheKey.equals(tableCacheKey) && tableCacheRows != null) {
+            columns = tableCacheColumns;
+            rows = tableCacheRows;
+            table = makeTable(columns, rows);
+            if (table != null) table.setCursor(Math.min(tableCursor, Math.max(0, table.getRows().size() - 1)));
+            return;
+        }
         if (overlay == Overlay.MISSING) {
-            List<MissingService.MissingView> rows = missingRows();
-            List<Row> tableRows = rows.stream().map(this::missingRow).toList();
-            table = makeTable(fitColumns(List.of("FOLDER", " PATIENT", " SHELF", " HOLDER", " RUNNER", " DUE", " AGE", " CLAIM", " REMINDED"),
-                    tableRows, new int[]{10, 11, 7, 10, 9, 9, 9, 10, 13}), tableRows);
+            List<MissingService.MissingView> viewList = missingRows();
+            List<Row> tableRows = viewList.stream().map(this::missingRow).toList();
+            columns = fitColumns(List.of("FOLDER", " PATIENT", " SHELF", " HOLDER", " RUNNER", " DUE", " AGE", " CLAIM", " REMINDED"),
+                    tableRows, new int[]{10, 11, 7, 10, 9, 9, 9, 10, 13});
+            rows = tableRows;
         } else if (overlay == Overlay.INBOX) {
-            List<Notification> rows = notifications.inbox(user);
-            List<Row> tableRows = rows.stream().map(this::notificationRow).toList();
-            table = makeTable(fitColumns(List.of("WHEN", " TYPE", " FOLDER", " MESSAGE", " STATE"),
-                    tableRows, new int[]{16, 16, 9, 28, 7}), tableRows);
+            List<Notification> notificationList = notifications.inbox(user);
+            List<Row> tableRows = notificationList.stream().map(this::notificationRow).toList();
+            columns = fitColumns(List.of("WHEN", " TYPE", " FOLDER", " MESSAGE", " STATE"),
+                    tableRows, new int[]{16, 16, 9, 28, 7});
+            rows = tableRows;
         } else if (overlay == Overlay.REQUESTS || (screen == 4 && overlay == Overlay.NONE)) {
-            List<FolderRequest> rows = requestRows();
-            List<Row> tableRows = rows.stream().map(this::requestRow).toList();
-            table = makeTable(fitColumns(List.of("PRIORITY", " FOLDER", " REQUESTER", " WARD", " STATUS", " HOLD", " CREATED"),
-                    tableRows, new int[]{9, 10, 12, 10, 9, 13, 12}), tableRows);
+            List<FolderRequest> requestList = requestRows();
+            List<Row> tableRows = requestList.stream().map(this::requestRow).toList();
+            columns = fitColumns(List.of("PRIORITY", " FOLDER", " REQUESTER", " WARD", " STATUS", " HOLD", " CREATED"),
+                    tableRows, new int[]{9, 10, 12, 10, 9, 13, 12});
+            rows = tableRows;
         } else if (overlay == Overlay.CANDIDATES) {
-            List<FolderRecord> rows = candidateRows();
-            List<Row> tableRows = rows.stream().map(this::candidateRow).toList();
-            table = makeTable(fitColumns(List.of("SELECT", " FOLDER", " PATIENT", " SHELF", " SLOT", " LAST ACTIVITY", " HOLDER", " REASON"),
-                    tableRows, new int[]{6, 10, 12, 7, 6, 12, 10, 18}), tableRows);
+            List<FolderRecord> folderList = candidateRows();
+            List<Row> tableRows = folderList.stream().map(this::candidateRow).toList();
+            columns = fitColumns(List.of("SELECT", " FOLDER", " PATIENT", " SHELF", " SLOT", " LAST ACTIVITY", " HOLDER", " REASON"),
+                    tableRows, new int[]{6, 10, 12, 7, 6, 12, 10, 18});
+            rows = tableRows;
         } else if (screen == 0) {
-            List<FolderRecord> rows = findFolders();
-            List<Row> tableRows = rows.stream().map(this::folderRow).toList();
-            table = makeTable(fitColumns(List.of("FOLDER", " PATIENT", " LOCATION", " STATUS", " HOLDER", " RUNNER"),
-                    tableRows, new int[]{10, 13, 11, 9, 9, 9}), tableRows);
+            List<FolderRecord> folderList = findFolders();
+            List<Row> tableRows = folderList.stream().map(this::folderRow).toList();
+            columns = fitColumns(List.of("FOLDER", " PATIENT", " LOCATION", " STATUS", " HOLDER", " RUNNER"),
+                    tableRows, new int[]{10, 13, 11, 9, 9, 9});
+            rows = tableRows;
         } else if (screen == 5) {
-            List<ShelfService.ShelfView> rows = shelves.views();
-            table = makeTable(List.of(new Column("SHELF", 10), new Column("FOLDERS", 13), new Column("FILL", 26), new Column("STATUS", 16)),
-                    rows.stream().map(this::shelfRow).toList());
+            List<ShelfService.ShelfView> views = shelves.views();
+            columns = List.of(new Column("SHELF", 10), new Column("FOLDERS", 13), new Column("FILL", 26), new Column("STATUS", 16));
+            rows = views.stream().map(this::shelfRow).toList();
         } else if (screen == 6) {
-            List<FolderRecord> rows = archive.list().stream().filter(FolderRecord::archived).toList();
-            List<Row> tableRows = rows.stream().map(this::archiveRow).toList();
-            table = makeTable(fitColumns(List.of("FOLDER", " PATIENT", " BOX", " STATUS"),
-                    tableRows, new int[]{10, 13, 9, 9}), tableRows);
+            List<FolderRecord> folderList = archive.list().stream().filter(FolderRecord::archived).toList();
+            List<Row> tableRows = folderList.stream().map(this::archiveRow).toList();
+            columns = fitColumns(List.of("FOLDER", " PATIENT", " BOX", " STATUS"),
+                    tableRows, new int[]{10, 13, 9, 9});
+            rows = tableRows;
         } else if (screen == 8) {
-            List<Patient> rows = patients.list();
+            List<Patient> patientList = patients.list();
             List<FolderRecord> folders = archive.list();
             Map<String, Long> folderCounts = new HashMap<>();
             for (FolderRecord folder : folders) folderCounts.merge(folder.patientId(), 1L, Long::sum);
-            List<Row> tableRows = rows.stream().map(patient -> new Row(
+            List<Row> tableRows = patientList.stream().map(patient -> new Row(
                     patient.patientNumber(), " " + patient.fullName(), " " + date(patient.dateOfBirth()),
                     " " + (patient.phone() == null || patient.phone().isBlank() ? "-" : patient.phone()),
                     " " + folderCounts.getOrDefault(patient.id(), 0L))).toList();
-            table = makeTable(fitColumns(List.of("PATIENT NO", " FULL NAME", " DOB", " PHONE", " FOLDERS"),
-                    tableRows, new int[]{12, 14, 8, 10, 9}), tableRows);
+            columns = fitColumns(List.of("PATIENT NO", " FULL NAME", " DOB", " PHONE", " FOLDERS"),
+                    tableRows, new int[]{12, 14, 8, 10, 9});
+            rows = tableRows;
         } else if (screen == 7) {
-            List<Transaction> rows = transactions();
-            table = makeTable(List.of(new Column("WHEN", 20), new Column("ACTION", 12), new Column("FOLDER", 12), new Column("DETAIL", 48)),
-                    rows.stream().map(t -> new Row(t.timestamp().toString().replace('T', ' '), t.action(), t.folderNumber(), t.note())).toList());
+            List<Transaction> movements = transactions();
+            columns = List.of(new Column("WHEN", 20), new Column("ACTION", 12), new Column("FOLDER", 12), new Column("DETAIL", 48));
+            rows = movements.stream().map(t -> new Row(t.timestamp().toString().replace('T', ' '), t.action(), t.folderNumber(), t.note())).toList();
         } else if (screen == 9) {
-            List<Employee> rows = employees.list();
-            List<Row> tableRows = rows.stream().map(this::employeeRow).toList();
-            table = makeTable(fitColumns(List.of("USERNAME", " FULL NAME", " ROLE", " HOSPITAL ID", " SCHEDULE", " STATUS"),
-                    tableRows, new int[]{12, 16, 12, 12, 12, 10}), tableRows);
+            List<Employee> employeeList = employees.list();
+            List<Row> tableRows = employeeList.stream().map(this::employeeRow).toList();
+            columns = fitColumns(List.of("USERNAME", " FULL NAME", " ROLE", " HOSPITAL ID", " SCHEDULE", " STATUS"),
+                    tableRows, new int[]{12, 16, 12, 12, 12, 10});
+            rows = tableRows;
         }
+        if (columns == null || rows == null) {
+            // No table branch (folder-form screens): keep the previous table.
+            return;
+        }
+        if (cacheKey != null) {
+            tableCacheKey = cacheKey;
+            tableCacheColumns = columns;
+            tableCacheRows = rows;
+        }
+        table = makeTable(columns, rows);
         if (table != null) table.setCursor(Math.min(tableCursor, Math.max(0, table.getRows().size() - 1)));
+    }
+
+    private String tableCacheKey() {
+        StringBuilder stamps = new StringBuilder();
+        for (String file : List.of(Storage.EMPLOYEES, Storage.PATIENTS, Storage.FOLDERS, Storage.SHELVES,
+                Storage.TRANSACTIONS, Storage.NOTIFICATIONS, Storage.REQUESTS)) {
+            String stamp = storage.recordStamp(file);
+            if (stamp == null) {
+                return null;
+            }
+            stamps.append(stamp).append(';');
+        }
+        return screen + "|" + overlay + "|" + missingTab + "|" + (user == null ? "" : user.id())
+                + "|" + (queryInput == null ? "" : queryInput.value())
+                + "|" + candidateSelection.hashCode() + "|" + width + "|" + stamps;
     }
 
     private Table makeTable(List<Column> columns, List<Row> rows) {
