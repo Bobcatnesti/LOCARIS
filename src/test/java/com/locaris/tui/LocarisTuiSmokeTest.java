@@ -504,6 +504,18 @@ class LocarisTuiSmokeTest {
                 "Scanned query should leave the F-1 row visible: " + scanned);
         assertTrue(!scanned.contains("F-2"),
                 "Scanned query should filter out the other folder: " + scanned);
+
+        // The displayed status label (with a space) must also find the
+        // ON_SHELF folders: clear the scanned query, then search by label.
+        for (int i = 0; i < "f- 1".length(); i++) {
+            tui.update(new KeyPressMessage(new Key(KeyType.keyBS)));
+        }
+        type(tui, "on shelf");
+        String byStatus = stripAnsi(tui.view());
+        assertTrue(!byStatus.contains("No folders to display."),
+                "Status-label query should match the ON_SHELF folders: " + byStatus);
+        assertTrue(byStatus.lines().anyMatch(line -> line.contains("F-1")),
+                "Status-label query should leave the F-1 row visible: " + byStatus);
     }
 
     @Test

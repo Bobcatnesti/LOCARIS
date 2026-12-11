@@ -26,7 +26,7 @@ Repeat until clean, then push to GitHub:
 Status at handoff: the loop completed a full cycle
 (optimization → dynamic rounds → static rounds → fixes → re-verification),
 and the follow-up static-audit fix round has since landed and been
-re-verified. `mvn -o clean verify`: **120 tests, BUILD SUCCESS**.
+re-verified. `mvn -o clean verify`: **122 tests, BUILD SUCCESS**.
 On the new PC, re-run the loop from step 1 if more work is
 requested; the natural next items are listed under "Optional next steps".
 
@@ -145,7 +145,7 @@ mvn exec:java -Dexec.mainClass=com.locaris.Main
 
 ## Optional next steps (if continuing the loop)
 
-1. `git pull`, then `mvn clean verify` (expect 120 passing).
+1. `git pull`, then `mvn clean verify` (expect 122 passing).
 2. Run demo mode and click through Find/Patients/Missing/Queue at the
    16,000-folder scale; watch for lag on a 2-core Codespace. If Find
    renders feel slow there, the next optimization is table-row
@@ -153,5 +153,5 @@ mvn exec:java -Dexec.mainClass=com.locaris.Main
    careful: selection helpers use service lists, not table rows.
 3. Re-run a dynamic probe round on any new change (temp data dirs only —
    never seed into the repo `./data` while testing).
-4. Keep docs counts (120 tests; 600/12/16,000 demo dataset) in sync with
+4. Keep docs counts (122 tests; 600/12/16,000 demo dataset) in sync with
    surefire/seeder output whenever either changes.

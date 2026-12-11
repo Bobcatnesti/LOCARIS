@@ -174,7 +174,7 @@ Models are Java records, which make the persisted shapes explicit and discourage
 |---|---|
 | `Patient` | Stable ID, human patient number, name, optional date of birth/phone/notes, creation time |
 | `FolderRecord` | Stable ID, patient ID, folder number, shelf or archive location, optional exact `slotLabel`, status, borrower/department/runner/due date, activity and creation dates, missing date, claim fields (claimant, recorder, timestamp, expiry), and reservation hold fields |
-| `Shelf` | Stable ID, shelf code, crowded/full capacity thresholds, creation time |
+| `Shelf` | Stable ID, shelf code, cramped/full capacity thresholds, creation time |
 | `Transaction` | Movement/audit history entry: action, folder, actor, borrower, department, runner, from/to, timestamp, note |
 | `Employee` | Username/display name/role, password and recovery hashes, creation time, active flag |
 | `DashboardStats` | Calculated counts for patients, folders, available shelves, borrowed, overdue, awaiting confirmation, missing, reserved holds, archive candidates, archived |
@@ -196,8 +196,8 @@ Services accept `RecordStore` (currently the `Storage` implementation) rather th
 
 - Lists shelves, looks up codes, creates/updates capacity thresholds, and protects referenced shelves from deletion.
 - `views()` calculates occupancy from folders that are not archived, hold no borrowed/missing status, and are `ON_SHELF` (a live reservation keeps the folder on the shelf, so it still occupies capacity); borrowed/missing/archived folders do not occupy shelf capacity.
-- Capacity is `AVAILABLE` below the crowded threshold, `CROWDED` from the crowded threshold up to but excluding full, `FULL` exactly at full, and `OVER_CAPACITY` above full. With the defaults (50/60) that is 0–49 Available, 50–59 Crowded, 60 Full, 61+ Over capacity. Classification never blocks circulation.
-- Threshold rule: crowded is at least 1 and full is greater than crowded. The persisted JSON keys (`crampedAt`) are kept for legacy compatibility; the UI and enums use the **Crowded** wording.
+- Capacity is `AVAILABLE` below the cramped threshold, `CROWDED` from the cramped threshold up to but excluding full, `FULL` exactly at full, and `OVER_CAPACITY` above full. With the defaults (50/60) that is 0–49 Available, 50–59 Cramped, 60 Full, 61+ Over capacity. Classification never blocks circulation.
+- Threshold rule: cramped is at least 1 and full is greater than cramped. The persisted JSON keys (`crampedAt`) are kept for legacy compatibility; the UI displays the **Cramped** wording while the internal enum constant remains `CROWDED`.
 
 ### `ArchiveService`
 
@@ -418,7 +418,7 @@ Field order is significant because `submitPatient` and other submit methods cons
 | Register | username, display name, role/department, password, recovery code | `AuthenticationService.register` |
 | Recover | username, recovery code, new password | `AuthenticationService.recover` |
 | Patient + folder | patient number, DOB, full name, phone, notes, folder number, shelf code | `PatientService` then `ArchiveService` |
-| Shelf | shelf code, crowded threshold, full threshold | `ShelfService.create` or `update` |
+| Shelf | shelf code, cramped threshold, full threshold | `ShelfService.create` or `update` |
 | Check out | folder number, borrower, ward/department, runner, due date | `CirculationService.checkout` |
 | Return | folder number, returned by | `CirculationService.returnFolder` |
 | Ward transfer | folder number, from ward, to ward, runner | `CirculationService.transfer` |

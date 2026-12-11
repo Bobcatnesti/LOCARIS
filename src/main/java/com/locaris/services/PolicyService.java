@@ -247,9 +247,9 @@ public final class PolicyService {
         require(policies.reminderCooldownHours() >= 1 && policies.reminderCooldownHours() <= 168,
                 "Reminder cooldown must be between 1 and 168 hours.");
         require(policies.defaultCrampedAt() >= 1,
-                "Default crowded threshold must be at least 1.");
+                "Default cramped threshold must be at least 1.");
         require(policies.defaultFullAt() > policies.defaultCrampedAt(),
-                "Default full threshold must be greater than the crowded threshold.");
+                "Default full threshold must be greater than the cramped threshold.");
         require(policies.loanDays() >= 1 && policies.loanDays() <= 365,
                 "Loan period must be between 1 and 365 days.");
     }

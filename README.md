@@ -65,7 +65,7 @@ The system classifies shelf occupancy according to the following folder counts:
 | Folder Count | Classification |
 |---:|---|
 | 0–49 | Available |
-| 50–59 | Crowded |
+| 50–59 | Cramped |
 | 60 | Full |
 | 61 or more | Over capacity |
 
@@ -284,7 +284,7 @@ Centralized and decentralized modes remain intentionally unimplemented. Their ex
 
 ### Verification
 
-The test suite (120 tests) covers JSON persistence after reopening storage, identity/roles and doctor verification, policy configuration, the missing-folder lifecycle and reminders, the request queue and reservations, Code 128 barcode labels, the six-month archive schedule, shelf capacity boundaries and dashboard counts, authorization, legacy migration, and TUI model interaction. `mvn clean verify` passes on Java 21 (see [docs/TEST_REPORT.md](docs/TEST_REPORT.md)).
+The test suite (122 tests) covers JSON persistence after reopening storage, identity/roles and doctor verification, policy configuration, the missing-folder lifecycle and reminders, the request queue and reservations, Code 128 barcode labels, the six-month archive schedule, shelf capacity boundaries and dashboard counts, authorization, legacy migration, and TUI model interaction. `mvn clean verify` passes on Java 21 (see [docs/TEST_REPORT.md](docs/TEST_REPORT.md)).
 
 ## Documentation
 

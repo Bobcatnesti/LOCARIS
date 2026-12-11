@@ -155,7 +155,7 @@ public final class ShelfService {
 
     private static void validateThresholds(int crampedAt, int fullAt) {
         if (crampedAt < 1 || fullAt <= crampedAt) {
-            throw new IllegalArgumentException("Crowded threshold must be at least 1 and lower than Full.");
+            throw new IllegalArgumentException("Cramped threshold must be at least 1 and lower than Full.");
         }
     }
 

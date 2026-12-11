@@ -55,7 +55,7 @@ Left / Right inside a text box move the text cursor. Up / Down move between fiel
 
 ## 3. Recommended first setup
 
-1. Open **6 Shelf capacity** and press `n` to add a shelf. Enter a shelf code such as `A-01`, then the crowded and full thresholds (defaults: 50 and 60). Administrators and Records Officers can change those defaults with **Alt+P**.
+1. Open **6 Shelf capacity** and press `n` to add a shelf. Enter a shelf code such as `A-01`, then the cramped and full thresholds (defaults: 50 and 60). Administrators and Records Officers can change those defaults with **Alt+P**.
 2. Repeat for any additional shelves.
 3. Open **9 Patients**, or press **Alt+N** from any signed-in screen, to add a patient and their folder together.
 4. Use **1 Find folder** to locate folders by folder number, patient name, shelf, holder, runner, ward, or status.
@@ -140,7 +140,7 @@ On **6 Shelf capacity**, use `n` or `a` to add a shelf, Enter to edit its capaci
 
 Shelf occupancy counts folders that are on the shelf plus folders with a live reservation hold; borrowed, missing, and archived folders do not count toward shelf capacity. The dashboard cards across the top show total patients, borrowed, missing, archive-ready folders, and — on tall terminals — available shelves, overdue, awaiting confirmation, and reserved holds.
 
-Shelf status is a warning only: **Available** below the crowded threshold, **Crowded** from the crowded threshold up to full, **Full** exactly at the full threshold, and **Over capacity** above it. A crowded or full shelf never blocks a checkout.
+Shelf status is a warning only: **Available** below the cramped threshold, **Cramped** from the cramped threshold up to full, **Full** exactly at the full threshold, and **Over capacity** above it. A cramped or full shelf never blocks a checkout.
 
 ## 7. Movement history and local files
 

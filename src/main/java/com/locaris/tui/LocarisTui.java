@@ -1089,7 +1089,7 @@ public final class LocarisTui implements Model {
     }
 
     private void submitShelf(String[] values) throws IOException {
-        int cramped = Validation.positiveInt(values[1], "Crowded from");
+        int cramped = Validation.positiveInt(values[1], "Cramped from");
         int full = Validation.positiveInt(values[2], "Full at");
         if (editingId.isBlank()) {
             shelves.create(values[0], cramped, full, user.username());
@@ -1251,7 +1251,7 @@ public final class LocarisTui implements Model {
         createFields(
                 List.of("Awaiting confirmation (days)", "Missing after (days)", "Claim validity (days)",
                         "Archive inactive (months)", "Reservation hold (hours)", "Reminder cooldown (hours)",
-                        "Default crowded at", "Default full at", "Loan period (days)"),
+                        "Default cramped at", "Default full at", "Loan period (days)"),
                 List.of("3", "7", "7", "6", "24", "24", "50", "60", "3"),
                 List.of(String.valueOf(current.awaitingConfirmationDays()),
                         String.valueOf(current.missingAfterDays()),
@@ -1271,7 +1271,7 @@ public final class LocarisTui implements Model {
                 Validation.positiveInt(values[3], "Archive inactive months"),
                 Validation.positiveInt(values[4], "Reservation hold hours"),
                 Validation.positiveInt(values[5], "Reminder cooldown hours"),
-                Validation.positiveInt(values[6], "Default crowded at"),
+                Validation.positiveInt(values[6], "Default cramped at"),
                 Validation.positiveInt(values[7], "Default full at"), Validation.positiveInt(values[8], "Loan period days"));
         policies.update(user, requested);
         showSuccess("Operational policies updated.");
@@ -1322,7 +1322,7 @@ public final class LocarisTui implements Model {
         formKind = FormKind.SHELF;
         editingId = shelf == null ? "" : shelf.id();
         PolicyService.Policies current = policies.loadOrDefaults();
-        List<String> labels = List.of("Shelf code", "Crowded from", "Full at");
+        List<String> labels = List.of("Shelf code", "Cramped from", "Full at");
         List<String> placeholders = List.of("e.g. A-01", String.valueOf(current.defaultCrampedAt()),
                 String.valueOf(current.defaultFullAt()));
         List<String> values = shelf == null
@@ -1726,7 +1726,7 @@ public final class LocarisTui implements Model {
             }
             String haystack = folder.folderNumber() + " " + names.getOrDefault(folder.patientId(), "") + " "
                     + CirculationService.location(folder) + " " + folder.borrower() + " " + folder.runner() + " "
-                    + folder.department() + " " + folder.status();
+                    + folder.department() + " " + folder.status() + " " + plainStatusLabel(folder);
             if (haystack.toLowerCase(Locale.ROOT).contains(q)) {
                 return true;
             }
@@ -1822,7 +1822,11 @@ public final class LocarisTui implements Model {
         int fill = shelf.fullAt() <= 0 ? 0
                 : Math.max(0, Math.min(width, (int) Math.round((double) view.occupied() / shelf.fullAt() * width)));
         String bar = "█".repeat(fill) + "░".repeat(Math.max(0, width - fill));
-        return new Row(shelf.code(), view.occupied() + " / " + shelf.fullAt(), bar, view.status().name().replace('_', ' '));
+        return new Row(shelf.code(), view.occupied() + " / " + shelf.fullAt(), bar, capacityLabel(view.status()));
+    }
+
+    private static String capacityLabel(ShelfService.CapacityStatus status) {
+        return status == ShelfService.CapacityStatus.CROWDED ? "CRAMPED" : status.name().replace('_', ' ');
     }
 
     private Row archiveRow(FolderRecord folder) {
@@ -1917,7 +1921,7 @@ public final class LocarisTui implements Model {
 
     private static String colorShelfStatus(String line) {
         for (ShelfService.CapacityStatus status : ShelfService.CapacityStatus.values()) {
-            String label = status.name().replace('_', ' ');
+            String label = capacityLabel(status);
             if (!line.contains(label)) continue;
             Style style = switch (status) {
                 case AVAILABLE -> TuiStyles.OK_STYLE;

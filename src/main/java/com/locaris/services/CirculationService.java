@@ -127,16 +127,20 @@ public final class CirculationService {
         }
         String destination = Validation.required(toDepartment, "Destination ward");
         String from = Validation.optional(fromDepartment);
+        if (!from.isBlank() && !from.equalsIgnoreCase(Validation.optional(folder.department()))) {
+            throw new IllegalArgumentException(folder.folderNumber() + " is currently in "
+                    + folder.department() + ", not " + from + ".");
+        }
         String nextRunner = Validation.optional(runner);
         FolderRecord updated = folder.withState(folder.archived(), folder.archiveBox(), folder.status(),
                 folder.borrower(), destination, nextRunner.isBlank() ? folder.runner() : nextRunner,
                 folder.dueDate(), LocalDate.now(clock));
         archive.save(updated);
-        // The audit origin is always the folder's actual department; the
-        // caller-supplied fromDepartment is accepted for API compatibility
-        // but never trusted over the stored record.
+        // The audit origin is always the folder's actual department; a
+        // caller-supplied fromDepartment, when given, must match it (above).
         record("TRANSFER", updated, actor, folder.borrower(), destination, updated.runner(),
-                folder.department(), destination, "Ward transfer");
+                folder.department(), destination,
+                "Ward transfer: " + folder.department() + " -> " + destination);
         return updated;
     }
 

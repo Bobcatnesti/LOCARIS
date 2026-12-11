@@ -70,6 +70,120 @@ class SingleModePersistenceTest {
     }
 
     @Test
+    void transferRecordsWardRunnerAndPreservesBorrowerLoan() throws Exception {
+        Storage storage = new Storage(dataDir);
+        storage.initialize();
+        new EmployeeService(storage).ensureBootstrapAdmin("admin", "Records Administrator", "admin123", "LOCARIS1");
+        PatientService patients = new PatientService(storage);
+        ShelfService shelves = new ShelfService(storage);
+        ArchiveService archive = new ArchiveService(storage, patients, shelves);
+        CirculationService circulation = new CirculationService(storage, archive);
+        shelves.create("B-01", 50, 60, "admin");
+        Patient patient = patients.create("P-00003", "Grace Hopper", null, "", "", "admin");
+        archive.create(patient.id(), "F-00003", "B-01", "admin");
+
+        var dueDate = LocalDate.now().plusDays(7);
+        var checkedOut = circulation.checkout("F-00003", "Dr. Reed", "Ward A", "Runner 1", dueDate, "admin");
+        assertEquals(FolderStatus.BORROWED, checkedOut.status());
+
+        // The caller-supplied fromDepartment must match the stored department
+        // ("Ward A", compared case-insensitively after trim); the audit origin
+        // recorded is always the stored department.
+        var transferred = circulation.transfer("F-00003", "ward a", "Ward B", "Runner 2", "admin");
+
+        assertEquals("Ward B", transferred.department());
+        assertEquals("Dr. Reed", transferred.borrower());
+        assertEquals(FolderStatus.BORROWED, transferred.status());
+        assertEquals(dueDate, transferred.dueDate());
+        assertEquals("Runner 2", transferred.runner());
+
+        var persisted = storage.readList(Storage.FOLDERS, com.locaris.models.FolderRecord.class).stream()
+                .filter(f -> "F-00003".equals(f.folderNumber())).findFirst().orElseThrow();
+        assertEquals("Ward B", persisted.department());
+        assertEquals("Runner 2", persisted.runner());
+
+        var transfer = storage.readList(Storage.TRANSACTIONS, com.locaris.models.Transaction.class).stream()
+                .filter(t -> "TRANSFER".equals(t.action())).findFirst().orElseThrow();
+        assertEquals("F-00003", transfer.folderNumber());
+        assertEquals("Ward A", transfer.fromLocation());
+        assertEquals("Ward B", transfer.toLocation());
+        assertEquals("Ward B", transfer.department());
+        assertEquals("Runner 2", transfer.runner());
+        assertEquals("Dr. Reed", transfer.borrower());
+        assertEquals("admin", transfer.actor());
+        assertEquals("Ward transfer: Ward A -> Ward B", transfer.note());
+        assertTrue(transfer.note().contains("Ward A") && transfer.note().contains("Ward B"),
+                "TRANSFER note (Movement log DETAIL) must show the route: " + transfer.note());
+        assertTrue(storage.readEvents().stream().anyMatch(node -> "TRANSFER".equals(node.get("action").asText())),
+                "Transfer must append a TRANSFER audit event.");
+
+        // Blank supplied from-ward keeps current behavior: stored department is used.
+        var transferredAgain = circulation.transfer("F-00003", "", "Ward C", "", "admin");
+        assertEquals("Ward C", transferredAgain.department());
+        assertEquals("Runner 2", transferredAgain.runner(),
+                "Blank runner must preserve the current runner.");
+        assertEquals("Dr. Reed", transferredAgain.borrower());
+        assertEquals(FolderStatus.BORROWED, transferredAgain.status());
+        assertEquals(dueDate, transferredAgain.dueDate());
+
+        var secondTransfer = storage.readList(Storage.TRANSACTIONS, com.locaris.models.Transaction.class).stream()
+                .filter(t -> "TRANSFER".equals(t.action()) && "Ward C".equals(t.toLocation()))
+                .findFirst().orElseThrow();
+        assertEquals("Ward B", secondTransfer.fromLocation());
+        assertEquals("Runner 2", secondTransfer.runner());
+        assertEquals("Dr. Reed", secondTransfer.borrower());
+        assertEquals("Ward transfer: Ward B -> Ward C", secondTransfer.note());
+    }
+
+    @Test
+    void transferRejectsOnShelfFolderBlankDestinationAndMismatchedFromWard() throws Exception {
+        Storage storage = new Storage(dataDir);
+        storage.initialize();
+        new EmployeeService(storage).ensureBootstrapAdmin("admin", "Records Administrator", "admin123", "LOCARIS1");
+        PatientService patients = new PatientService(storage);
+        ShelfService shelves = new ShelfService(storage);
+        ArchiveService archive = new ArchiveService(storage, patients, shelves);
+        CirculationService circulation = new CirculationService(storage, archive);
+        shelves.create("B-01", 50, 60, "admin");
+        Patient patient = patients.create("P-00004", "Grace Hopper", null, "", "", "admin");
+        archive.create(patient.id(), "F-00004", "B-01", "admin");
+
+        var onShelfError = assertThrows(IllegalArgumentException.class,
+                () -> circulation.transfer("F-00004", "", "Ward B", "Runner 2", "admin"));
+        assertTrue(onShelfError.getMessage().contains("not checked out"));
+        var stillOnShelf = storage.readList(Storage.FOLDERS, com.locaris.models.FolderRecord.class).stream()
+                .filter(f -> "F-00004".equals(f.folderNumber())).findFirst().orElseThrow();
+        assertEquals(FolderStatus.ON_SHELF, stillOnShelf.status());
+
+        var dueDate = LocalDate.now().plusDays(7);
+        circulation.checkout("F-00004", "Dr. Reed", "Ward A", "Runner 1", dueDate, "admin");
+
+        assertThrows(IllegalArgumentException.class,
+                () -> circulation.transfer("F-00004", "Ward A", "", "Runner 2", "admin"));
+        assertThrows(IllegalArgumentException.class,
+                () -> circulation.transfer("F-00004", "Ward A", null, "Runner 2", "admin"));
+
+        var mismatchedFromError = assertThrows(IllegalArgumentException.class,
+                () -> circulation.transfer("F-00004", "Ward Z", "Ward B", "Runner 2", "admin"));
+        assertTrue(mismatchedFromError.getMessage().contains("currently in Ward A, not Ward Z"),
+                "Mismatched from-ward message must name stored and supplied wards: "
+                        + mismatchedFromError.getMessage());
+
+        var persisted = storage.readList(Storage.FOLDERS, com.locaris.models.FolderRecord.class).stream()
+                .filter(f -> "F-00004".equals(f.folderNumber())).findFirst().orElseThrow();
+        assertEquals(FolderStatus.BORROWED, persisted.status());
+        assertEquals("Ward A", persisted.department());
+        assertEquals("Runner 1", persisted.runner());
+        assertEquals("Dr. Reed", persisted.borrower());
+        assertEquals(dueDate, persisted.dueDate());
+        assertTrue(storage.readList(Storage.TRANSACTIONS, com.locaris.models.Transaction.class).stream()
+                .noneMatch(t -> "TRANSFER".equals(t.action())),
+                "Rejected transfers must not record a TRANSFER transaction.");
+        assertFalse(storage.readEvents().stream().anyMatch(node -> "TRANSFER".equals(node.get("action").asText())),
+                "Rejected transfers must not append a TRANSFER audit event.");
+    }
+
+    @Test
     void authenticationHashesPasswordsAndSupportsRecovery() throws Exception {
         Storage storage = new Storage(dataDir);
         storage.initialize();

@@ -48,7 +48,7 @@ Shared infrastructure:
   no real terminal needed. Style assertions compare ANSI opening codes
   (`TuiStyles.openingCode(...)`) when colours are emitted.
 
-120 tests total across 15 suites:
+122 tests total across 15 suites:
 
 | Suite | Tests | Area |
 |---|---:|---|
@@ -62,7 +62,7 @@ Shared infrastructure:
 | `ServiceAuthorizationAcceptanceTest` | 3 | Role matrix enforced in services |
 | `LegacyRecordCompatibilityTest` | 2 | Old JSON shapes still load, missing timestamps |
 | `DemoDataSeederAcceptanceTest` | 2 | Demo dataset + every demo login, reseed-after-return |
-| `SingleModePersistenceTest` | 8 | Storage, hashing, backups, null-element tolerance |
+| `SingleModePersistenceTest` | 10 | Storage, hashing, backups, ward transfer, null-element tolerance |
 | `LocarisTuiSmokeTest` | 28 | TUI model: rendering, keys, forms, overlays, scanned-number search |
 | `ShutdownRaceGuardTest` | 5 | tui4j shutdown-race suppression |
 | `SingleInstanceLockTest` | 2 | One running instance per data directory |
@@ -149,12 +149,12 @@ Shared infrastructure:
 
 ### Shelves and dashboard — `ShelfCapacityAcceptanceTest` (7)
 
-1. `classificationBoundariesAre49Available50To59Crowded60Full61Over` — 0–49 Available, 50–59 **Crowded**, 60 Full, 61+ Over capacity.
-2. `crowdedOrFullShelvesNeverBlockCheckout` — checkout from crowded, full, and over-capacity shelves succeeds, and folder creation on an over-capacity shelf also succeeds (classification is a warning only).
+1. `classificationBoundariesAre49Available50To59Crowded60Full61Over` — 0–49 Available, 50–59 **Cramped**, 60 Full, 61+ Over capacity.
+2. `crowdedOrFullShelvesNeverBlockCheckout` — checkout from cramped, full, and over-capacity shelves succeeds, and folder creation on an over-capacity shelf also succeeds (classification is a warning only).
 3. `occupancyCountsOnShelfAndReservedButExcludesBorrowedMissingArchived` — occupancy = on-shelf + live reservations only.
 4. `optionalSlotLabelIsStoredAndShownInLocation` — `slotLabel` persists and appears in `CirculationService.location(...)`.
 5. `dashboardCountsAwaitingReservedMissingAndArchiveCandidates` — extended `DashboardStats` counts each state correctly.
-6. `thresholdsRemainEditablePerShelf` — per-shelf crowded/full thresholds can be changed and reclassify immediately.
+6. `thresholdsRemainEditablePerShelf` — per-shelf cramped/full thresholds can be changed and reclassify immediately.
 7. `dashboardStatisticsCompileWithTheExtendedRecord` — stats record exposes the new counters with sane zero-state values.
 
 ### Authorization matrix — `ServiceAuthorizationAcceptanceTest` (3)
@@ -173,7 +173,7 @@ Shared infrastructure:
 1. `everyDemoAccountCanSignInAndDatasetStaysIdempotent` — seeding produces 600 employees / 12 shelves / 16,000 folders / 16,000 patients / 1,000 seeded requests, **every** demo account signs in with its documented password (`admin123`, `doctor123`, `reception123`, `records123`, and `demo1234` for the rest), and reseeding adds nothing.
 2. `userReturnedOrRestoredDemoFoldersStayOnShelfWhenSeederReruns` — after a user returns a seeded borrowed demo folder and restores a seeded archived one, reseeding leaves both on the shelf (non-archived) and appends no new `CHECKOUT`/`ARCHIVE` transaction for either.
 
-### Persistence — `SingleModePersistenceTest` (8)
+### Persistence — `SingleModePersistenceTest` (10)
 
 1. `createsAndReadsLocalRecordsAfterReopeningStorage` — records written by one storage instance read back identically after reopen.
 2. `checkoutReturnAndOverdueStateAreRecorded` — checkout/return transactions and overdue derivation persist.
@@ -183,6 +183,8 @@ Shared infrastructure:
 6. `circulationUsesInjectedClock` — with a fixed clock, checkout's last-activity date, default due date (policy `loanDays`, +10 here), and transaction timestamp all come from the injected clock/policy.
 7. `unknownJsonFieldsAreIgnoredOnRead` — an extra unknown field in `patients.json` no longer crashes reads; known fields load normally.
 8. `readListFiltersJsonNullElementsInArrayAndKeyedObjectShapes` — JSON `null` elements are filtered on read in both the array shape and the legacy keyed-object shape, so services never receive null records; real records load normally.
+9. `transferRecordsWardRunnerAndPreservesBorrowerLoan` — a ward transfer on a borrowed folder records a `TRANSFER` transaction and audit event with the stored from-ward, destination ward, new runner, and a "Ward transfer: A -> B" note, while preserving borrower, `BORROWED` status, and due date; a blank runner (and blank from-ward) preserves the current runner/stored department.
+10. `transferRejectsOnShelfFolderBlankDestinationAndMismatchedFromWard` — transfer is rejected for an on-shelf folder ("not checked out"), for a blank/null destination ward, and when the supplied from-ward mismatches the stored department (the error names both wards); rejected transfers leave the folder unchanged and record no `TRANSFER` transaction or audit event.
 
 ### TUI smoke tests — `LocarisTuiSmokeTest` (28)
 
