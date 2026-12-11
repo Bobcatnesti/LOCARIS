@@ -18,8 +18,14 @@ import com.locaris.services.ShelfService;
 
 import java.time.Clock;
 import java.time.LocalDate;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 /**
  * Creates a clearly fictional demo dataset whose relative overdue/archived
@@ -50,6 +56,7 @@ public final class DemoDataSeeder {
      * {@code main} can never seed underneath a running instance.
      */
     public static void seed(Path dataDirectory) throws Exception {
+        Files.createDirectories(dataDirectory);
         try (LocarisApplication.InstanceLock lock =
                      LocarisApplication.acquireSingleInstanceLock(dataDirectory)) {
             seedLocked(dataDirectory);
@@ -59,6 +66,11 @@ public final class DemoDataSeeder {
     /** Seeds assuming the caller already holds the data directory's instance lock. */
     static void seedLocked(Path dataDirectory) throws Exception {
         Storage storage = new Storage(dataDirectory);
+        // Seeding performs hundreds of whole-file writes; deferring fsync
+        // for the duration keeps them fast on any disk while atomic moves
+        // still protect against torn files. The dataset is regenerable.
+        storage.beginBulkLoad();
+        try {
         storage.initialize();
 
         EmployeeService employees = new EmployeeService(storage);
@@ -72,13 +84,7 @@ public final class DemoDataSeeder {
         MissingService missing = new MissingService(storage, archive, notifications, policies,
                 Clock.systemDefaultZone());
 
-        ensureAccount(employees, admin, "doctor", "Dr. Demo", Roles.DOCTOR,
-                "DEMO-H-0002", "Ward A", "Mon-Fri 08:00-17:00", "doctor123");
-        ensureAccount(employees, admin, "reception", "Demo Reception", Roles.RECEPTIONIST,
-                "DEMO-H-0003", "Reception", "", "reception123");
-        ensureAccount(employees, admin, "records", "Demo Records Officer", Roles.RECORDS_OFFICER,
-                "DEMO-H-0004", "Records", "", "records123");
-        fillAccounts(employees, admin);
+        ensureAccountsParallel(employees, admin);
 
         for (String code : SHELF_CODES) {
             if (shelves.findByCode(code).isEmpty()) shelves.create(code, 50, 60, admin.username());
@@ -101,15 +107,77 @@ public final class DemoDataSeeder {
         System.out.println("  doctor    / doctor123");
         System.out.println("  reception / reception123");
         System.out.println("All demo accounts use recovery code: " + RECOVERY);
+        } finally {
+            storage.endBulkLoad();
+        }
     }
 
-    private static void fillAccounts(EmployeeService employees, Employee admin) throws Exception {
-        // Idempotent by username: every demo template is ensured regardless
-        // of how many non-demo accounts the directory already contains.
-        for (DemoAccount template : accountTemplates()) {
-            ensureAccount(employees, admin, template.username(), template.displayName(), template.role(),
-                    template.hospitalId(), template.department(), template.schedule(), template.password());
+    /**
+     * Ensures every demo account, hashing passwords in parallel. Account
+     * creation hashes PBKDF2 outside the storage lock (see
+     * {@code EmployeeService.create}), so the work scales with the cores
+     * the JVM reports — 1 on a single-core box (fully sequential, template
+     * order preserved), 2 on a default GitHub Codespace, up to a bounded
+     * 8 on large machines where more threads than cores cannot help.
+     * Usernames and hospital IDs are distinct across templates, and the
+     * storage-locked insert makes duplicate races impossible regardless.
+     */
+    private static void ensureAccountsParallel(EmployeeService employees, Employee admin) throws Exception {
+        List<DemoAccount> accounts = new ArrayList<>(List.of(
+                new DemoAccount("doctor", "Dr. Demo", Roles.DOCTOR, "DEMO-H-0002", "Ward A",
+                        "Mon-Fri 08:00-17:00", "doctor123"),
+                new DemoAccount("reception", "Demo Reception", Roles.RECEPTIONIST, "DEMO-H-0003",
+                        "Reception", "", "reception123"),
+                new DemoAccount("records", "Demo Records Officer", Roles.RECORDS_OFFICER, "DEMO-H-0004",
+                        "Records", "", "records123")));
+        accounts.addAll(accountTemplates());
+
+        int parallelism = Math.max(1, Math.min(8, Runtime.getRuntime().availableProcessors()));
+        if (parallelism == 1) {
+            for (DemoAccount account : accounts) {
+                ensureAccount(employees, admin, account);
+            }
+            return;
         }
+        ExecutorService pool = Executors.newFixedThreadPool(parallelism, runnable -> {
+            Thread thread = new Thread(runnable, "demo-account-seeder");
+            thread.setDaemon(true);
+            return thread;
+        });
+        try {
+            List<Future<?>> futures = new ArrayList<>();
+            for (DemoAccount account : accounts) {
+                futures.add(pool.submit(() -> {
+                    ensureAccount(employees, admin, account);
+                    return null;
+                }));
+            }
+            for (Future<?> future : futures) {
+                try {
+                    future.get();
+                } catch (ExecutionException e) {
+                    Throwable cause = e.getCause();
+                    if (cause instanceof Exception exception) {
+                        throw exception;
+                    }
+                    if (cause instanceof Error error) {
+                        throw error;
+                    }
+                    throw e;
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw e;
+                }
+            }
+        } finally {
+            pool.shutdown();
+        }
+    }
+
+    private static void ensureAccount(EmployeeService employees, Employee admin, DemoAccount account)
+            throws Exception {
+        ensureAccount(employees, admin, account.username(), account.displayName(), account.role(),
+                account.hospitalId(), account.department(), account.schedule(), account.password());
     }
 
     private static void ensureAccount(EmployeeService employees, Employee admin, String username,
@@ -199,11 +267,13 @@ public final class DemoDataSeeder {
             if (!folder.folderNumber().startsWith("DEMO-F-")) {
                 continue;
             }
-            if (folder.status() == FolderStatus.MISSING && missingClaims < 4) {
+            if (folder.status() == FolderStatus.MISSING && missingClaims < 4
+                    && !folder.hasActiveClaim(java.time.Instant.now())) {
                 missing.claim(admin, folder.folderNumber(), doctor.id());
                 missingClaims++;
             } else if (folder.status() == FolderStatus.BORROWED && borrowedClaims < 6
                     && folder.dueDate() != null
+                    && !folder.hasActiveClaim(java.time.Instant.now())
                     && folder.dueDate().isBefore(LocalDate.now().minusDays(2))) {
                 missing.claim(admin, folder.folderNumber(), doctor.id());
                 borrowedClaims++;

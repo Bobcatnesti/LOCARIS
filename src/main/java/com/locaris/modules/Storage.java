@@ -21,7 +21,9 @@ import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /** Thread-safe JSON and JSONL persistence for Single Mode. */
@@ -40,6 +42,14 @@ public class Storage implements RecordStore {
 
     private final Path dataDirectory;
     private final ObjectMapper mapper;
+    private final ObjectMapper eventMapper;
+
+    /** Stamp-validated read cache: file mtime+size detect external edits between calls. */
+    private record CachedList(List<?> records, String stamp) {
+    }
+
+    private final Map<String, CachedList> readCache = new HashMap<>();
+    private int bulkDepth;
 
     public Storage(Path dataDirectory) {
         this.dataDirectory = dataDirectory.toAbsolutePath().normalize();
@@ -50,9 +60,11 @@ public class Storage implements RecordStore {
                 // Tolerate unknown fields so newer/hand-edited JSON does not
                 // make the whole store unreadable; writes emit only known fields.
                 .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
+        this.eventMapper = this.mapper.copy().disable(SerializationFeature.INDENT_OUTPUT);
     }
 
     public synchronized void initialize() throws IOException {
+        readCache.clear();
         Files.createDirectories(dataDirectory.resolve("records"));
         Files.createDirectories(dataDirectory.resolve("events"));
         Files.createDirectories(dataDirectory.resolve("logs"));
@@ -177,7 +189,18 @@ public class Storage implements RecordStore {
     }
 
     public synchronized <T> List<T> readList(String filename, Class<T> type) throws IOException {
-        JsonNode root = read(recordPath(filename));
+        Path path = recordPath(filename);
+        String stamp = cacheStamp(path);
+        String key = filename + "|" + type.getName();
+        if (stamp != null) {
+            CachedList cached = readCache.get(key);
+            if (cached != null && cached.stamp.equals(stamp)) {
+                @SuppressWarnings("unchecked")
+                List<T> hit = (List<T>) cached.records();
+                return new ArrayList<>(hit);
+            }
+        }
+        JsonNode root = read(path);
         if (root == null || root.isNull()) throw new IOException("Expected array or object in " + filename);
         List<T> result = new ArrayList<>();
         if (root.isArray()) {
@@ -196,7 +219,21 @@ public class Storage implements RecordStore {
         } else {
             throw new IOException("Expected array or object in " + filename);
         }
+        if (stamp != null) {
+            readCache.put(key, new CachedList(List.copyOf(result), stamp));
+        }
         return result;
+    }
+
+    private static String cacheStamp(Path path) {
+        if (Files.notExists(path)) {
+            return "";
+        }
+        try {
+            return Files.getLastModifiedTime(path) + "|" + Files.size(path);
+        } catch (IOException e) {
+            return null;
+        }
     }
 
     public synchronized <T> void writeList(String filename, List<T> records) throws IOException {
@@ -205,6 +242,23 @@ public class Storage implements RecordStore {
             array.addPOJO(record);
         }
         write(recordPath(filename), array);
+        readCache.keySet().removeIf(key -> key.startsWith(filename + "|"));
+    }
+
+    /**
+     * Defers fsyncs until {@link #endBulkLoad()}; used by demo seeding,
+     * which performs hundreds of writes whose intermediate states do not
+     * need power-loss durability (the dataset is regenerable). Atomic
+     * temp-file moves still protect against torn files throughout.
+     */
+    public synchronized void beginBulkLoad() {
+        bulkDepth++;
+    }
+
+    public synchronized void endBulkLoad() {
+        if (bulkDepth > 0) {
+            bulkDepth--;
+        }
     }
 
     public synchronized void write(Path path, JsonNode data) throws IOException {
@@ -214,9 +268,14 @@ public class Storage implements RecordStore {
             mapper.writeValue(temporary.toFile(), data);
             // Flush the temp file (and its directory entry after the move) so
             // an acknowledged write survives a power loss, not just a crash.
-            syncFile(temporary);
+            // Bulk loads (demo seeding) defer the syncs; see beginBulkLoad.
+            if (bulkDepth == 0) {
+                syncFile(temporary);
+            }
             moveAtomic(temporary, path);
-            syncDirectory(path.getParent());
+            if (bulkDepth == 0) {
+                syncDirectory(path.getParent());
+            }
         } finally {
             try {
                 Files.deleteIfExists(temporary);
@@ -261,13 +320,14 @@ public class Storage implements RecordStore {
 
     public synchronized void appendEvent(JsonNode event) throws IOException {
         Files.createDirectories(eventPath(AUDIT).getParent());
-        ObjectMapper eventMapper = mapper.copy().disable(SerializationFeature.INDENT_OUTPUT);
         byte[] line = (eventMapper.writeValueAsString(event) + System.lineSeparator())
                 .getBytes(StandardCharsets.UTF_8);
         try (FileChannel channel = FileChannel.open(eventPath(AUDIT),
                 StandardOpenOption.CREATE, StandardOpenOption.APPEND)) {
             channel.write(ByteBuffer.wrap(line));
-            channel.force(true);
+            if (bulkDepth == 0) {
+                channel.force(true);
+            }
         }
     }
 

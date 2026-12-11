@@ -72,10 +72,17 @@ public class EmployeeService {
     public Employee create(Employee actor, String username, String displayName, String role,
                            String hospitalId, String department, String schedule,
                            String password, String recoveryCode) throws IOException {
+        requireAdmin(actor, "create employee accounts");
+        // PBKDF2 hashing is the expensive part and is pure CPU work: do it
+        // outside the storage monitor so concurrent creates (e.g. demo
+        // seeding) can hash in parallel across available cores. The
+        // uniqueness checks and write stay atomic under the lock, and the
+        // admin check is repeated there.
+        PreparedCredentials prepared = prepareCredentials(username, role, hospitalId, password, recoveryCode);
         synchronized (storage) {
             requireAdmin(actor, "create employee accounts");
-            return insert(username, displayName, role, hospitalId, department, schedule, password,
-                    recoveryCode, actor.username(), clock.instant(), actor.username());
+            return insertPrepared(prepared, displayName, department, schedule,
+                    actor.username(), clock.instant(), actor.username());
         }
     }
 
@@ -232,28 +239,53 @@ public class EmployeeService {
     private Employee insert(String username, String displayName, String role, String hospitalId,
                             String department, String schedule, String password, String recoveryCode,
                             String verifiedBy, Instant verifiedAt, String auditActorName) throws IOException {
+        PreparedCredentials prepared = prepareCredentials(username, role, hospitalId, password, recoveryCode);
+        return insertPrepared(prepared, displayName, department, schedule, verifiedBy, verifiedAt, auditActorName);
+    }
+
+    /** Validated, pre-hashed inputs for {@link #insertPrepared}; hashing stays outside the storage lock. */
+    private record PreparedCredentials(String normalizedUsername, String normalizedRole, String hospitalId,
+                                       String passwordHash, String recoveryHash) {
+    }
+
+    private PreparedCredentials prepareCredentials(String username, String role, String hospitalId,
+                                                   String password, String recoveryCode) {
         String normalizedUsername = Validation.required(username, "Username").toLowerCase(Locale.ROOT);
         String normalizedRole = validRole(role);
         String id = Validation.required(hospitalId, "Hospital ID").trim();
-        List<Employee> employees = new ArrayList<>(list());
-        if (employees.stream().anyMatch(employee -> employee.username().equalsIgnoreCase(normalizedUsername))) {
-            throw new IllegalArgumentException("Username " + normalizedUsername + " is already registered.");
-        }
-        ensureHospitalIdAvailable(id, null, employees);
         String recovery = Validation.required(recoveryCode, "Recovery code");
         if (recovery.length() < 8) {
             throw new IllegalArgumentException("Recovery code must be at least 8 characters.");
         }
-        Employee employee = new Employee(UuidGenerator.generateV7().toString(), normalizedUsername,
-                Validation.required(displayName, "Full name").trim(), normalizedRole, id,
-                Validation.optional(department), requiredSchedule(normalizedRole, schedule),
-                true, verifiedBy == null ? "" : verifiedBy, verifiedAt, passwords.hash(password),
-                passwords.hash(recovery),
-                clock.instant(), true);
-        employees.add(employee);
-        storage.writeList(Storage.EMPLOYEES, employees);
-        audit("EMPLOYEE_CREATED", auditActorName, employee);
-        return employee;
+        return new PreparedCredentials(normalizedUsername, normalizedRole, id,
+                passwords.hash(password), passwords.hash(recovery));
+    }
+
+    private Employee insertPrepared(PreparedCredentials prepared, String displayName, String department,
+                                    String schedule, String verifiedBy, Instant verifiedAt,
+                                    String auditActorName) throws IOException {
+        synchronized (storage) {
+            List<Employee> employees = new ArrayList<>(list());
+            if (employees.stream().anyMatch(employee -> employee.username()
+                    .equalsIgnoreCase(prepared.normalizedUsername()))) {
+                throw new IllegalArgumentException("Username " + prepared.normalizedUsername()
+                        + " is already registered.");
+            }
+            ensureHospitalIdAvailable(prepared.hospitalId(), null, employees);
+            Employee employee = new Employee(UuidGenerator.generateV7().toString(),
+                    prepared.normalizedUsername(),
+                    Validation.required(displayName, "Full name").trim(), prepared.normalizedRole(),
+                    prepared.hospitalId(),
+                    Validation.optional(department),
+                    requiredSchedule(prepared.normalizedRole(), schedule),
+                    true, verifiedBy == null ? "" : verifiedBy, verifiedAt, prepared.passwordHash(),
+                    prepared.recoveryHash(),
+                    clock.instant(), true);
+            employees.add(employee);
+            storage.writeList(Storage.EMPLOYEES, employees);
+            audit("EMPLOYEE_CREATED", auditActorName, employee);
+            return employee;
+        }
     }
 
     private String validRole(String role) {
