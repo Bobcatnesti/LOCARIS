@@ -1001,7 +1001,7 @@ public final class LocarisTui implements Model {
                 }
                 authentication.register(values[0], values[1], values[2], values[3], values[4]);
                 setupAuth(AuthView.LOGIN);
-                showSuccess("Account created. Sign in with the new credentials.");
+                showSuccess("Account created. Pending administrator activation before sign-in.");
             } else {
                 authentication.recover(values[0], values[1], values[2], values[3]);
                 setupAuth(AuthView.LOGIN);
@@ -1060,6 +1060,12 @@ public final class LocarisTui implements Model {
                     .filter(other -> !other.id().equals(existing.id()))
                     .ifPresent(other -> { throw new IllegalArgumentException(
                             "Patient number " + values[0].toUpperCase(Locale.ROOT) + " already exists."); });
+            // Mirror PatientService.requireValidDob: Validation.date only
+            // checks format, so reject a future DOB before the folder
+            // change below can apply (and be audited) on its own.
+            if (dob != null && dob.isAfter(LocalDate.now(Clock.systemDefaultZone()))) {
+                throw new IllegalArgumentException("Date of birth cannot be in the future.");
+            }
             // Apply the folder change first: if it fails (duplicate folder
             // number, unknown shelf), the patient record stays untouched.
             Optional<FolderRecord> folder = archive.list().stream().filter(f -> f.patientId().equals(existing.id())).findFirst();
@@ -1608,7 +1614,9 @@ public final class LocarisTui implements Model {
         } else if (screen == 7) {
             List<Transaction> movements = transactions();
             columns = List.of(new Column("WHEN", 20), new Column("ACTION", 12), new Column("FOLDER", 12), new Column("DETAIL", 48));
-            rows = movements.stream().map(t -> new Row(t.timestamp().toString().replace('T', ' '), t.action(), t.folderNumber(), t.note())).toList();
+            rows = movements.stream().map(t -> new Row(
+                    t.timestamp() == null ? "-" : t.timestamp().toString().replace('T', ' '),
+                    t.action(), t.folderNumber(), t.note())).toList();
         } else if (screen == 9) {
             List<Employee> employeeList = employees.list();
             List<Row> tableRows = employeeList.stream().map(this::employeeRow).toList();
@@ -1641,7 +1649,8 @@ public final class LocarisTui implements Model {
         }
         return screen + "|" + overlay + "|" + missingTab + "|" + (user == null ? "" : user.id())
                 + "|" + (queryInput == null ? "" : queryInput.value())
-                + "|" + candidateSelection.hashCode() + "|" + width + "|" + stamps;
+                + "|" + candidateSelection.hashCode() + "|" + width
+                + "|" + LocalDate.now(Clock.systemDefaultZone()) + "|" + stamps;
     }
 
     private Table makeTable(List<Column> columns, List<Row> rows) {
@@ -1738,7 +1747,8 @@ public final class LocarisTui implements Model {
 
     private List<Transaction> transactions() throws IOException {
         return new ArrayList<>(storage.readList(Storage.TRANSACTIONS, Transaction.class)).stream()
-                .sorted(Comparator.comparing(Transaction::timestamp).reversed()).toList();
+                .sorted(Comparator.comparing(Transaction::timestamp,
+                        Comparator.nullsLast(Comparator.<Instant>reverseOrder()))).toList();
     }
 
     private Row folderRow(FolderRecord folder) {
@@ -1796,7 +1806,8 @@ public final class LocarisTui implements Model {
     private Row shelfRow(ShelfService.ShelfView view) {
         Shelf shelf = view.shelf();
         int width = 20;
-        int fill = shelf.fullAt() == 0 ? 0 : Math.min(width, (int) Math.round((double) view.occupied() / shelf.fullAt() * width));
+        int fill = shelf.fullAt() <= 0 ? 0
+                : Math.max(0, Math.min(width, (int) Math.round((double) view.occupied() / shelf.fullAt() * width)));
         String bar = "█".repeat(fill) + "░".repeat(Math.max(0, width - fill));
         return new Row(shelf.code(), view.occupied() + " / " + shelf.fullAt(), bar, view.status().name().replace('_', ' '));
     }
@@ -2252,6 +2263,10 @@ public final class LocarisTui implements Model {
                 .append(TuiStyles.HEADING.render(title.toUpperCase(Locale.ROOT))).append("\n\n");
         for (TextInput input : authInputs) body.append(TuiStyles.tintPlaceholder(input.view())).append("\n");
         body.append("\n").append(TuiStyles.keyHints("↑↓/Tab cycle  Enter confirm  Ctrl+R register  Ctrl+F recover  Esc back/quit"));
+        if (authView != AuthView.RECOVER) {
+            body.append("\n").append(TuiStyles.HELP.render(
+                    "New accounts need administrator activation before sign-in."));
+        }
         if (!notice.isBlank()) body.append("\n\n").append(noticeStyle.render(notice));
         Style style = Style.newStyle().border(com.williamcallahan.tui4j.compat.lipgloss.border.StandardBorder.NormalBorder,
                         true, true, true, true).borderForeground(TuiStyles.ACCENT).padding(1, 2);

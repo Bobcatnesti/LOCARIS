@@ -1,19 +1,26 @@
 package com.locaris.acceptance;
 
 import com.locaris.models.FolderRecord;
+import com.locaris.models.FolderRequest;
 import com.locaris.models.FolderStatus;
 import com.locaris.models.Patient;
 import com.locaris.models.Shelf;
 import com.locaris.models.Transaction;
 import com.locaris.modules.Storage;
 import com.locaris.services.ArchiveService;
+import com.locaris.services.NotificationService;
 import com.locaris.services.PatientService;
+import com.locaris.services.PolicyService;
+import com.locaris.services.RequestService;
 import com.locaris.services.ShelfService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Instant;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -111,5 +118,51 @@ class LegacyRecordCompatibilityTest {
                 com.locaris.models.FolderRequest.class).get(0);
         assertEquals("ROUTINE", request.priority().name());
         assertEquals("QUEUED", request.status().name());
+    }
+
+    @Test
+    void nullTimestampsLoadAsEpochAndQueueOrderingDoesNotThrow() throws Exception {
+        Storage original = new Storage(dataDir);
+        original.initialize();
+        // Records predating the timestamp fields (and a stray JSON null
+        // element from a hand edit) must load without poisoning later sorts
+        // or service reads with nulls.
+        Files.writeString(original.recordPath(Storage.TRANSACTIONS), """
+                [null,
+                 {"id":"tx-legacy","action":"CHECKOUT","folderNumber":"F-00001","actor":"admin",
+                  "borrower":"Legacy Patient","department":"Ward A","runner":"",
+                  "fromLocation":"A-01","toLocation":"borrowed","note":"no timestamp"}]
+                """);
+        Files.writeString(original.recordPath(Storage.REQUESTS), """
+                [null,
+                 {"id":"r-legacy","folderNumber":"F-00001","requesterEmployeeId":"e-1",
+                  "requesterName":"Legacy Requester","department":"Ward A",
+                  "reserveOnReturn":false,"runner":"","reason":""},
+                 {"id":"r-later","folderNumber":"F-00001","requesterEmployeeId":"e-2",
+                  "requesterName":"Later Requester","department":"Ward A",
+                  "reserveOnReturn":false,"runner":"","reason":"",
+                  "createdAt":"2025-01-02T00:00:00Z","updatedAt":"2025-01-02T00:00:00Z"}]
+                """);
+
+        Storage reopened = new Storage(dataDir);
+        reopened.initialize();
+
+        List<Transaction> transactions = reopened.readList(Storage.TRANSACTIONS, Transaction.class);
+        assertEquals(1, transactions.size(), "JSON null elements must be filtered out on read.");
+        assertEquals(Instant.EPOCH, transactions.get(0).timestamp());
+
+        ArchiveService archive = new ArchiveService(reopened, new PatientService(reopened),
+                new ShelfService(reopened));
+        RequestService requests = new RequestService(reopened, archive, new PolicyService(reopened),
+                new NotificationService(reopened), Clock.systemDefaultZone());
+        List<FolderRequest> queue = requests.queue();
+        assertEquals(List.of("r-legacy", "r-later"),
+                queue.stream().map(FolderRequest::id).toList(),
+                "A missing createdAt sorts as EPOCH (oldest) instead of crashing queue ordering.");
+        FolderRequest legacy = queue.get(0);
+        assertEquals(Instant.EPOCH, legacy.createdAt());
+        assertEquals(Instant.EPOCH, legacy.updatedAt());
+        assertNull(legacy.reservedUntil(), "Genuinely optional timestamps stay nullable.");
+        assertNull(legacy.fulfilledAt(), "Genuinely optional timestamps stay nullable.");
     }
 }

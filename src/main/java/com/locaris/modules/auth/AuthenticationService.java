@@ -3,6 +3,7 @@ package com.locaris.modules.auth;
 import com.locaris.identity.Roles;
 import com.locaris.identity.UuidGenerator;
 import com.locaris.models.Employee;
+import com.locaris.modules.Logs;
 import com.locaris.modules.Storage;
 import com.locaris.storage.RecordStore;
 import com.locaris.utils.Validation;
@@ -19,8 +20,9 @@ import java.util.Optional;
 public class AuthenticationService {
     /**
      * Valid-format hash verified for unknown/inactive usernames so a failed
-     * sign-in costs the same PBKDF2 work either way (no timing oracle for
-     * account existence). The key bytes are zeros, never a real credential.
+     * sign-in or recovery attempt costs the same PBKDF2 work either way (no
+     * timing oracle for account existence). The key bytes are zeros, never a
+     * real credential.
      */
     private static final String DUMMY_HASH =
             "pbkdf2-sha256$120000$AAAAAAAAAAAAAAAAAAAAAA==$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
@@ -61,11 +63,15 @@ public class AuthenticationService {
 
     /**
      * Self-registration path kept for front-desk clerks and legacy callers.
-     * New clinical accounts created here stay unverified until an
-     * administrator records their hospital ID. Privileged roles
-     * (Administrator, Records Officer) can never be self-registered — an
-     * administrator must create them via {@code EmployeeService} — and
-     * unknown roles are rejected outright.
+     * Accounts are created INACTIVE (pending) and unverified: a pending
+     * account cannot sign in or recover until an administrator activates
+     * it from the Employees screen ({@code EmployeeService.setActive}).
+     * Activation is not verification — clinical roles (Doctor/Nurse)
+     * additionally stay unverified until an administrator records their
+     * hospital ID ({@code EmployeeService.verify}), and only then may they
+     * borrow folders. Privileged roles (Administrator, Records Officer)
+     * can never be self-registered — an administrator must create them via
+     * {@code EmployeeService} — and unknown roles are rejected outright.
      */
     public Employee register(String username, String displayName, String role, String password,
                              String recoveryCode) throws IOException {
@@ -90,9 +96,11 @@ public class AuthenticationService {
             if (employees.stream().anyMatch(employee -> employee.username().equalsIgnoreCase(normalized))) {
                 throw new IllegalArgumentException("Username " + normalized + " is already registered.");
             }
+            // active=false: pending self-registration until an admin
+            // activates the account (see method javadoc above).
             Employee employee = new Employee(UuidGenerator.generateV7().toString(), normalized,
                     displayName.trim(), normalizedRole, "", "", "", false, "", null,
-                    passwordHash, recoveryHash, Instant.now(clock), true);
+                    passwordHash, recoveryHash, Instant.now(clock), false);
             employees.add(employee);
             storage.writeList(Storage.EMPLOYEES, employees);
             auditQuietly("ACCOUNT_REGISTERED", normalized);
@@ -116,7 +124,14 @@ public class AuthenticationService {
                 if (!employee.username().equalsIgnoreCase(normalized)) {
                     continue;
                 }
-                if (!employee.active() || !passwords.verify(recoveryCode, employee.recoveryHash())) {
+                if (!employee.active()) {
+                    // Same PBKDF2 cost as a wrong code (see authenticate()):
+                    // a pending/inactive account must not be distinguishable
+                    // by timing, and even the correct code cannot recover it.
+                    passwords.verify(recoveryCode, DUMMY_HASH);
+                    throw new IllegalArgumentException("Recovery code is incorrect.");
+                }
+                if (!passwords.verify(recoveryCode, employee.recoveryHash())) {
                     throw new IllegalArgumentException("Recovery code is incorrect.");
                 }
                 String nextRecovery = Validation.required(newRecoveryCode, "New recovery code");
@@ -127,6 +142,9 @@ public class AuthenticationService {
                 auditQuietly("ACCOUNT_RECOVERED", normalized);
                 return;
             }
+            // Unknown username: burn the same verify work before failing so
+            // account existence is not revealed by timing.
+            passwords.verify(recoveryCode, DUMMY_HASH);
             throw new IllegalArgumentException("Recovery code is incorrect.");
         }
     }
@@ -147,9 +165,11 @@ public class AuthenticationService {
                     "action", action,
                     "actor", username,
                     "timestamp", clock.instant().toString()));
-        } catch (IOException ignored) {
+        } catch (IOException failure) {
             // The account change above already persisted; a lost audit
-            // append must not turn a successful operation into a failure.
+            // append must not turn a successful operation into a failure,
+            // but the loss must be visible in the log (PolicyService pattern).
+            Logs.error("Failed to append audit event for " + action + " (" + username + ")", failure);
         }
     }
 }

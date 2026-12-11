@@ -19,7 +19,7 @@ The first launch creates the local data folders and a starter account:
 - Password: `admin123`
 - Recovery code: `LOCARIS1`
 
-Sign in, then use **Ctrl+R** to create a personal account. Keep credentials and recovery codes private.
+Sign in, then use **Ctrl+R** to create a personal account. A self-registered account stays inactive until an administrator activates it in the **0 Employees** screen, so it cannot be signed in with until then. Keep credentials and recovery codes private.
 
 At the sign-in screen, **Ctrl+F** opens account recovery. Enter the account name, its recovery code, a new password, and a new recovery code. After creating a personal account, you can use this flow to replace the starter `admin` password and recovery code with private ones; the initial recovery code is `LOCARIS1` until it is rotated through this same recovery flow.
 
@@ -66,7 +66,7 @@ By default the program starts empty (production mode — only the bootstrap `adm
 mvn compile exec:java "-Dexec.mainClass=com.locaris.core.DemoDataSeeder"
 ```
 
-The seeder creates 600 demo accounts, 12 shelves, and 16,000 folders (each with its own fictional patient), plus seeded folder requests so the request queue has content on first launch. Sign in with `admin` / `admin123`, `doctor` / `doctor123`, `reception` / `reception123`, or `records` / `records123`; all other demo accounts use `demo1234`, and every demo account uses recovery code `recover123`. It is safe to run more than once.
+The seeder creates 600 demo accounts, 12 shelves, and 16,000 folders (each with its own fictional patient), plus seeded folder requests so the request queue has content on first launch. Sign in with `admin` / `admin123`, `doctor` / `doctor123`, `reception` / `reception123`, or `records` / `records123`; all other demo accounts use `demo1234`, and every demo account except the bootstrap `admin` uses recovery code `recover123` (the bootstrap admin uses `LOCARIS1`). It is safe to run more than once.
 
 ## 4. Patient and folder fields
 

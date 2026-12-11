@@ -25,6 +25,9 @@ public record Transaction(
         runner = runner == null ? "" : runner;
         fromLocation = fromLocation == null ? "" : fromLocation;
         toLocation = toLocation == null ? "" : toLocation;
+        // Legacy/hand-edited JSON may omit the timestamp; EPOCH keeps
+        // chronological sorts null-safe instead of failing with an NPE.
+        timestamp = timestamp == null ? Instant.EPOCH : timestamp;
         note = note == null ? "" : note;
     }
 }

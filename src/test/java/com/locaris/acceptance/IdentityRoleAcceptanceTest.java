@@ -2,15 +2,23 @@ package com.locaris.acceptance;
 
 import com.locaris.identity.Roles;
 import com.locaris.models.Employee;
+import com.locaris.modules.Logs;
 import com.locaris.modules.Storage;
+import com.locaris.modules.auth.AuthenticationService;
+import com.locaris.modules.auth.PasswordService;
+import com.locaris.storage.RecordStore;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -111,20 +119,128 @@ class IdentityRoleAcceptanceTest {
             Employee pendingDoctor = world.signUp("dr.pending", "Dr. Pending", Roles.DOCTOR,
                     "doctor123", "recover123");
             assertFalse(pendingDoctor.verified());
+            assertFalse(pendingDoctor.active(),
+                    "Self-registered accounts stay pending (inactive) until an admin activates them.");
+
+            IllegalArgumentException pendingBlocked = assertThrows(IllegalArgumentException.class,
+                    () -> world.employees.requireEligibleToBorrow(pendingDoctor));
+            assertTrue(pendingBlocked.getMessage().contains("inactive"));
+
+            // Activation alone lets the account sign in, but it is not
+            // verification: clinical borrowing still needs the hospital ID.
+            Employee activated = world.employees.setActive(admin, pendingDoctor.id(), true);
+            assertTrue(activated.active());
+            assertFalse(activated.verified());
 
             IllegalArgumentException blocked = assertThrows(IllegalArgumentException.class,
-                    () -> world.employees.requireEligibleToBorrow(pendingDoctor));
+                    () -> world.employees.requireEligibleToBorrow(activated));
             assertTrue(blocked.getMessage().contains("not verified"));
 
             Employee verified = world.employees.verify(admin, pendingDoctor.id(), "H-6001",
                     "Ward C", "Mon-Fri 09:00-18:00");
             assertTrue(verified.verified());
+            assertTrue(verified.active(), "Verification must preserve the activated state.");
             world.employees.requireEligibleToBorrow(verified);
 
             Employee pendingClerk = world.signUp("clerk.pending", "Clerk Pending", Roles.CLERK,
                     "clerk1234", "recover123");
             assertFalse(pendingClerk.verified());
-            world.employees.requireEligibleToBorrow(pendingClerk);
+            assertFalse(pendingClerk.active());
+            assertThrows(IllegalArgumentException.class,
+                    () -> world.employees.requireEligibleToBorrow(pendingClerk),
+                    "A pending clerk account must not borrow before admin activation.");
+
+            Employee activeClerk = world.employees.setActive(admin, pendingClerk.id(), true);
+            assertFalse(activeClerk.verified(),
+                    "Clerk activation must not fabricate verification.");
+            world.employees.requireEligibleToBorrow(activeClerk);
+        }
+    }
+
+    @Test
+    void selfRegisteredAccountCannotSignInUntilAdminActivatesIt() throws Exception {
+        try (TestWorld world = new TestWorld(dataDir)) {
+            Employee admin = world.bootstrapAdmin();
+            Employee pending = world.signUp("front.clerk", "Front Clerk", Roles.CLERK,
+                    "clerk1234", "recover123");
+
+            assertFalse(pending.active());
+            assertFalse(world.employees.findByUsername("front.clerk").orElseThrow().active(),
+                    "The persisted self-registered record must start inactive.");
+            assertTrue(world.authentication.authenticate("front.clerk", "clerk1234").isEmpty(),
+                    "A pending account must not sign in with the correct password.");
+
+            Employee activated = world.employees.setActive(admin, pending.id(), true);
+            assertTrue(activated.active());
+            assertTrue(world.authentication.authenticate("front.clerk", "clerk1234").isPresent(),
+                    "Admin activation from the Employees flow must enable sign-in.");
+            assertTrue(world.authentication.authenticate("front.clerk", "wrong-password").isEmpty());
+        }
+    }
+
+    @Test
+    void recoveryRunsDummyVerifyForUnknownAndInactiveAccounts() throws Exception {
+        try (TestWorld world = new TestWorld(dataDir)) {
+            Employee admin = world.bootstrapAdmin();
+            CountingPasswords passwords = new CountingPasswords();
+            AuthenticationService auth = new AuthenticationService(world.storage, passwords);
+            Employee pending = auth.register("pending.user", "Pending User", Roles.CLERK,
+                    "password123", "recovery123");
+            passwords.reset();
+
+            IllegalArgumentException unknown = assertThrows(IllegalArgumentException.class,
+                    () -> auth.recover("no.such.user", "recovery123", "newpassword1", "newrecovery1"));
+            assertEquals(1, passwords.verifyCalls,
+                    "Unknown-username recovery must still run one PBKDF2 verify (timing oracle).");
+            assertTrue(passwords.lastEncoded.startsWith("pbkdf2-sha256$120000$AAAAAAAAAAAAAAAAAAAAAA==$"),
+                    "Unknown-username recovery must verify against the dummy hash: "
+                            + passwords.lastEncoded);
+            assertNotEquals(pending.recoveryHash(), passwords.lastEncoded);
+
+            IllegalArgumentException inactive = assertThrows(IllegalArgumentException.class,
+                    () -> auth.recover("pending.user", "recovery123", "newpassword1", "newrecovery1"),
+                    "Even the correct recovery code must not recover a pending account.");
+            assertEquals(unknown.getMessage(), inactive.getMessage());
+            assertEquals(2, passwords.verifyCalls,
+                    "Inactive-account recovery must also run one PBKDF2 verify.");
+            assertTrue(passwords.lastEncoded.startsWith("pbkdf2-sha256$120000$AAAAAAAAAAAAAAAAAAAAAA==$"),
+                    "Inactive-account recovery must verify against the dummy hash, not the real one.");
+            assertNotEquals(pending.recoveryHash(), passwords.lastEncoded);
+
+            world.employees.setActive(admin, pending.id(), true);
+            passwords.reset();
+            IllegalArgumentException wrongCode = assertThrows(IllegalArgumentException.class,
+                    () -> auth.recover("pending.user", "wrong-recovery", "newpassword1", "newrecovery1"));
+            assertEquals(unknown.getMessage(), wrongCode.getMessage());
+            assertEquals(1, passwords.verifyCalls);
+            assertEquals(pending.recoveryHash(), passwords.lastEncoded,
+                    "An active account with a wrong code verifies against its real recovery hash.");
+
+            assertTrue(auth.authenticate("pending.user", "password123").isPresent(),
+                    "Failed recovery attempts must not change the password.");
+        }
+    }
+
+    @Test
+    void auditAppendFailureIsLoggedAndDoesNotFailRegistration() throws Exception {
+        try (TestWorld world = new TestWorld(dataDir)) {
+            AuthenticationService auth = new AuthenticationService(new FailingAuditStore(world.storage));
+            Path logPath = dataDir.resolve("audit-failure.log");
+            Logs.initialize(logPath);
+            Employee registered;
+            try {
+                registered = auth.register("audit.user", "Audit User", Roles.CLERK,
+                        "password123", "recovery123");
+            } finally {
+                Logs.close();
+            }
+
+            assertFalse(registered.active());
+            assertTrue(world.employees.findByUsername("audit.user").isPresent(),
+                    "The account change must persist even when the audit append fails.");
+            String log = Files.readString(logPath);
+            assertTrue(log.contains("Failed to append audit event for ACCOUNT_REGISTERED (audit.user)"),
+                    "A lost audit append must be logged, not swallowed: " + log);
         }
     }
 
@@ -285,6 +401,53 @@ class IdentityRoleAcceptanceTest {
             assertEquals("", employee.schedule());
             assertFalse(employee.verified());
             assertTrue(employee.active());
+        }
+    }
+
+    /** PasswordService spy recording verify inputs, to prove dummy-hash timing cover. */
+    private static final class CountingPasswords extends PasswordService {
+        int verifyCalls;
+        String lastEncoded;
+
+        @Override
+        public boolean verify(String password, String encoded) {
+            verifyCalls++;
+            lastEncoded = encoded;
+            return super.verify(password, encoded);
+        }
+
+        void reset() {
+            verifyCalls = 0;
+            lastEncoded = null;
+        }
+    }
+
+    /** Delegating store whose audit append always fails, for auditQuietly coverage. */
+    private static final class FailingAuditStore implements RecordStore {
+        private final RecordStore delegate;
+
+        FailingAuditStore(RecordStore delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public <T> List<T> readList(String filename, Class<T> type) throws IOException {
+            return delegate.readList(filename, type);
+        }
+
+        @Override
+        public <T> void writeList(String filename, List<T> records) throws IOException {
+            delegate.writeList(filename, records);
+        }
+
+        @Override
+        public void appendEvent(Map<String, String> event) throws IOException {
+            throw new IOException("audit unavailable");
+        }
+
+        @Override
+        public String recordStamp(String filename) {
+            return delegate.recordStamp(filename);
         }
     }
 }

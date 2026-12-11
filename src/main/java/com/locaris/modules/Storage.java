@@ -207,13 +207,27 @@ public class Storage implements RecordStore {
         List<T> result = new ArrayList<>();
         if (root.isArray()) {
             for (JsonNode node : root) {
-                result.add(mapper.treeToValue(node, type));
+                // Hand-edited files may contain JSON null elements; services
+                // dereference every element, so drop them here instead.
+                if (node.isNull()) {
+                    continue;
+                }
+                T value = mapper.treeToValue(node, type);
+                if (value != null) {
+                    result.add(value);
+                }
             }
         } else if (root.isObject()) {
             // Backwards compatibility with the original keyed-object storage format.
             try {
                 for (var entry : root.properties()) {
-                    result.add(mapper.treeToValue(entry.getValue(), type));
+                    if (entry.getValue().isNull()) {
+                        continue;
+                    }
+                    T value = mapper.treeToValue(entry.getValue(), type);
+                    if (value != null) {
+                        result.add(value);
+                    }
                 }
             } catch (JsonProcessingException e) {
                 throw new IOException("Invalid JSON record in " + filename, e);
@@ -222,8 +236,8 @@ public class Storage implements RecordStore {
             throw new IOException("Expected array or object in " + filename);
         }
         if (stamp != null) {
-            // unmodifiableList (not List.copyOf): a hand-edited file may
-            // contain JSON null elements, which copyOf would reject with NPE.
+            // Null elements are filtered above, so the cached list never
+            // hands services a null record to dereference.
             readCache.put(key, new CachedList(Collections.unmodifiableList(new ArrayList<>(result)), stamp));
         }
         return result;

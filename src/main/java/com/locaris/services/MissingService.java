@@ -66,8 +66,13 @@ public final class MissingService {
 
     /** Applies 3-day and 7-day transitions, then returns every relevant folder. */
     public List<MissingView> refresh() throws IOException {
-        applyLifecycle();
-        return views();
+        // Lifecycle application and the view pass are one compound: holding
+        // the storage monitor (reentrant for applyLifecycle) keeps other
+        // threads from mutating between the transitions and the views.
+        synchronized (storage) {
+            applyLifecycle();
+            return views();
+        }
     }
 
     public List<MissingView> views() throws IOException {
@@ -352,7 +357,10 @@ public final class MissingService {
             return view(claimed);
         } catch (IOException | RuntimeException viewFailure) {
             // The claim is already persisted; a failed re-read for the
-            // return view must not turn the successful claim into an error.
+            // return view must not turn the successful claim into an error,
+            // but the degraded view-only result must not be silent either.
+            com.locaris.modules.Logs.error("Failed to re-read claimed folder "
+                    + claimed.folderNumber() + "; returning locally built view", viewFailure);
             return view(claimed, policy, Map.of(), Map.of());
         }
     }

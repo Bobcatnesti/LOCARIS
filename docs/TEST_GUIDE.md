@@ -48,29 +48,29 @@ Shared infrastructure:
   no real terminal needed. Style assertions compare ANSI opening codes
   (`TuiStyles.openingCode(...)`) when colours are emitted.
 
-105 tests total across 15 suites:
+119 tests total across 15 suites:
 
 | Suite | Tests | Area |
 |---|---:|---|
-| `IdentityRoleAcceptanceTest` | 13 | Accounts, hospital IDs, doctor verification |
-| `PolicyServiceAcceptanceTest` | 6 | `config/policies.json` |
-| `MissingLifecycleAcceptanceTest` | 7 | Overdue → awaiting → missing, claims, reminders |
-| `QueueReservationAcceptanceTest` | 11 | Request queue + reservation holds |
+| `IdentityRoleAcceptanceTest` | 16 | Accounts, hospital IDs, doctor verification, pending registration, recovery |
+| `PolicyServiceAcceptanceTest` | 7 | `config/policies.json` |
+| `MissingLifecycleAcceptanceTest` | 11 | Overdue → awaiting → missing, claims, reminders |
+| `QueueReservationAcceptanceTest` | 13 | Request queue + reservation holds |
 | `BarcodeAcceptanceTest` | 7 | Code 128 labels + scanner input |
 | `ArchivePolicyAcceptanceTest` | 5 | 6-month archive schedule + batch approval |
 | `ShelfCapacityAcceptanceTest` | 7 | Shelf classification, slots, dashboard |
 | `ServiceAuthorizationAcceptanceTest` | 3 | Role matrix enforced in services |
-| `LegacyRecordCompatibilityTest` | 1 | Old JSON shapes still load |
-| `DemoDataSeederAcceptanceTest` | 1 | Demo dataset + every demo login |
-| `SingleModePersistenceTest` | 7 | Storage, hashing, backups |
-| `LocarisTuiSmokeTest` | 26 | TUI model: rendering, keys, forms, overlays |
+| `LegacyRecordCompatibilityTest` | 2 | Old JSON shapes still load, missing timestamps |
+| `DemoDataSeederAcceptanceTest` | 2 | Demo dataset + every demo login, reseed-after-return |
+| `SingleModePersistenceTest` | 8 | Storage, hashing, backups, null-element tolerance |
+| `LocarisTuiSmokeTest` | 27 | TUI model: rendering, keys, forms, overlays |
 | `ShutdownRaceGuardTest` | 5 | tui4j shutdown-race suppression |
 | `SingleInstanceLockTest` | 2 | One running instance per data directory |
 | `ConfigDataModeTest` | 4 | `LOCARIS_DATA_MODE` (production vs demo) parsing |
 
 ## Suite-by-suite: what each test proves
 
-### Identity and roles — `IdentityRoleAcceptanceTest` (13)
+### Identity and roles — `IdentityRoleAcceptanceTest` (16)
 
 1. `adminCreatesVerifiedDoctorWithHospitalIdAndSchedule` — admin-created doctor is stored verified with hospital ID + required schedule.
 2. `duplicateHospitalIdIsRejectedCaseInsensitively` — hospital IDs are unique even across letter case.
@@ -85,8 +85,11 @@ Shared infrastructure:
 11. `bootstrapCreatesAdminWhenFirstRecordIsNotAdmin` — with only a legacy clerk record present, `ensureBootstrapAdmin` creates a real administrator instead of returning the clerk.
 12. `bootstrapFailsClearlyWhenAdminUsernameTakenByNonAdmin` - if a non-admin account already owns the bootstrap username, startup fails with a clear `IllegalStateException` naming the remedy instead of a duplicate-username error.
 13. `lastAdminCannotBeDemotedOrDeactivated` — demoting the sole active administrator (even to Clerk while staying active) is refused; with a second active admin, demotion is allowed.
+14. `selfRegisteredAccountCannotSignInUntilAdminActivatesIt` — a Ctrl+R self-registered account persists inactive and cannot sign in even with the correct password; admin activation (Employees flow) enables sign-in, and a wrong password still fails.
+15. `recoveryRunsDummyVerifyForUnknownAndInactiveAccounts` — recovery for an unknown username and for an inactive account each run exactly one PBKDF2 verify against a dummy hash (no timing oracle), return the same generic error, and never recover the inactive account even with the correct code; an active account with a wrong code verifies against its real hash, and failed attempts do not change the password.
+16. `auditAppendFailureIsLoggedAndDoesNotFailRegistration` — when the audit append fails, registration still persists the (inactive) account and the loss is logged (`Failed to append audit event for ACCOUNT_REGISTERED ...`) instead of failing the registration or being swallowed.
 
-### Policies — `PolicyServiceAcceptanceTest` (6)
+### Policies — `PolicyServiceAcceptanceTest` (7)
 
 1. `emptyPolicyFileIsRecreatedWithDocumentedDefaults` — empty `policies.json` is repaired to 3/7/7/6/24/24/50/60.
 2. `invalidOrPartialPolicyFileIsRepairedInsteadOfBlockingStartup` — corrupt/partial values fall back per-field instead of crashing.
@@ -94,8 +97,9 @@ Shared infrastructure:
 4. `clerkCannotChangePoliciesAndInvalidValuesAreRejected` — role restriction + validation (e.g. missing-after must exceed awaiting days).
 5. `demotedOfficerSnapshotCanNoLongerUpdatePolicies` — a stale Records Officer snapshot whose stored account was demoted to Clerk can no longer update policies (actor re-read from storage).
 6. `rangeInvalidValueFallsBackPerFieldInsteadOfResettingAll` — a range-invalid value (`loanDays=0`) falls back to its own default while other customs survive; a cross-field conflict (`missingAfterDays <= awaiting`) falls back only that pair.
+7. `loadOrDefaultsLogsFailureAndReturnsDefaults` — with the policies file unreadable/unwritable, `loadOrDefaults()` logs the failure (including the write error) and returns the documented defaults so render paths still work.
 
-### Missing lifecycle — `MissingLifecycleAcceptanceTest` (7)
+### Missing lifecycle — `MissingLifecycleAcceptanceTest` (11)
 
 1. `threeDaysOverdueAwaitsConfirmationAndSevenDaysBecomesMissing` — at 3 days overdue the derived stage is awaiting-confirmation; at 7 days with no valid claim the folder becomes `MISSING` with `missingSince` set.
 2. `validClaimKeepsFolderFromGoingMissingAndReconfirmExtendsIt` — a "still have it" claim blocks the missing transition and re-confirmation extends validity.
@@ -104,8 +108,12 @@ Shared infrastructure:
 5. `reminderIsInAppOncePerDayAndUnreadInRecipientInbox` — one reminder per folder per policy cooldown window (second attempt inside the window rejected), recipient sees it unread in the inbox.
 6. `selfServiceClaimAndReminderPermissionsAreEnforced` — holders can claim their own folder; others cannot claim/remind on their behalf without a staff role.
 7. `manualMissingAndFoundWorkflowRecordsAuditAndDashboardReminder` — manual missing + found recovery are transactional/audited and surface on the missing dashboard data.
+8. `deactivatedRecipientSnapshotCannotMarkNotificationsRead` — a login-time recipient snapshot deactivated mid-session can no longer mark notifications read/all-read (`SecurityException`, actor re-read from storage); the notification stays unread.
+9. `refreshAppliesLifecycleAndReturnsViews` — `refresh()` both persists the lifecycle transition (7-day overdue borrowed folder becomes `MISSING`) and returns the corresponding missing views.
+10. `archiveAndRestoreEventsRecordTransactions` — `archiveEvent`/`restoreEvent` record `ARCHIVE`/`RESTORE` transactions for the folder; a non-archive-manager is denied.
+11. `claimViewRereadFailureIsLoggedAndClaimStillPersists` — if `claim()`'s view re-read fails, the failure is logged, a locally built valid-claim view is returned, and the claim itself stays persisted.
 
-### Request queue and reservations — `QueueReservationAcceptanceTest` (11)
+### Request queue and reservations — `QueueReservationAcceptanceTest` (13)
 
 1. `queueOrdersByPriorityThenOldestAndRejectsDuplicates` — Emergency → Urgent → Routine, oldest first; duplicate active request for same folder+requester rejected.
 2. `reserveOnReturnHoldBlocksOthersAndSeparatesFifoQueue` — reserve-when-returned creates a hold on return; non-holders are blocked from checkout; next request stays queued.
@@ -118,6 +126,8 @@ Shared infrastructure:
 9. `queuePersistsAcrossServiceInstances` — requests survive reopening storage; creation is audited.
 10. `reservedCheckoutAcceptsRequesterUsername` - the hold holder can check out typing their username (not only display name/employee ID), and the request is fulfilled.
 11. `cancellingReservedHoldPromotesNextRequest` — the holder cancelling their own reserved hold cancels it and immediately promotes the next queued reserve request into the hold.
+12. `unknownRoleCannotEnqueueButUnverifiedClinicianCan` — a hand-edited account with an unrecognized role cannot enqueue a request (`SecurityException`; on-behalf creation reports "recognized role"), while an unverified clinician can enqueue (verification gates custody at fulfillment, not enqueueing).
+13. `failedNotificationIsLoggedAndDoesNotUndoRequestCreation` — when sending the `REQUEST_READY` notification fails (corrupt notifications store), the failure is logged and request creation still succeeds with the request active.
 
 ### Barcodes — `BarcodeAcceptanceTest` (7)
 
@@ -153,15 +163,17 @@ Shared infrastructure:
 2. `verifiedDoctorCanCheckoutButUnverifiedClinicalAccountCannot` — checkout eligibility follows verification state.
 3. `receptionistCanHandleMissingButNotArchive` — receptionist may work missing/reminders but may not archive.
 
-### Legacy compatibility — `LegacyRecordCompatibilityTest` (1)
+### Legacy compatibility — `LegacyRecordCompatibilityTest` (2)
 
 1. `previousRecordShapeLoadsAndGetsBackedUpBeforeUse` — pre-existing JSON (old folder/shelf/patient/transaction/notification/request shapes) loads with safe defaults, and storage snapshots a backup (with verified contents) before first use. The old employee shape is covered in the Identity suite.
+2. `nullTimestampsLoadAsEpochAndQueueOrderingDoesNotThrow` — transactions/requests predating the timestamp fields load with `Instant.EPOCH` (stray JSON `null` elements filtered) so queue ordering sorts them oldest-first instead of throwing; genuinely optional timestamps (`reservedUntil`, `fulfilledAt`) stay null.
 
-### Demo dataset — `DemoDataSeederAcceptanceTest` (1)
+### Demo dataset — `DemoDataSeederAcceptanceTest` (2)
 
 1. `everyDemoAccountCanSignInAndDatasetStaysIdempotent` — seeding produces 600 employees / 12 shelves / 16,000 folders / 16,000 patients / 1,000 seeded requests, **every** demo account signs in with its documented password (`admin123`, `doctor123`, `reception123`, `records123`, and `demo1234` for the rest), and reseeding adds nothing.
+2. `userReturnedOrRestoredDemoFoldersStayOnShelfWhenSeederReruns` — after a user returns a seeded borrowed demo folder and restores a seeded archived one, reseeding leaves both on the shelf (non-archived) and appends no new `CHECKOUT`/`ARCHIVE` transaction for either.
 
-### Persistence — `SingleModePersistenceTest` (7)
+### Persistence — `SingleModePersistenceTest` (8)
 
 1. `createsAndReadsLocalRecordsAfterReopeningStorage` — records written by one storage instance read back identically after reopen.
 2. `checkoutReturnAndOverdueStateAreRecorded` — checkout/return transactions and overdue derivation persist.
@@ -170,8 +182,9 @@ Shared infrastructure:
 5. `shutdownBackupIncludesRecordsAuditAndConfiguration` — shutdown backup copies the 7 record JSONs + audit log + both config files (10 data files) plus a `.complete` snapshot marker.
 6. `circulationUsesInjectedClock` — with a fixed clock, checkout's last-activity date, default due date (policy `loanDays`, +10 here), and transaction timestamp all come from the injected clock/policy.
 7. `unknownJsonFieldsAreIgnoredOnRead` — an extra unknown field in `patients.json` no longer crashes reads; known fields load normally.
+8. `readListFiltersJsonNullElementsInArrayAndKeyedObjectShapes` — JSON `null` elements are filtered on read in both the array shape and the legacy keyed-object shape, so services never receive null records; real records load normally.
 
-### TUI smoke tests — `LocarisTuiSmokeTest` (26)
+### TUI smoke tests — `LocarisTuiSmokeTest` (27)
 
 These drive the real `LocarisTui` model with window-size and key events:
 
@@ -201,6 +214,7 @@ These drive the real `LocarisTui` model with window-size and key events:
 24. `nonAdminCannotOpenEmployeeForm` — as a Clerk, the Employees screen warns and Enter does not open the edit/verify form (role gate at form-open time).
 25. `patientEditFailureLeavesPatientRecordUnchanged` — editing a patient name together with a duplicate folder number fails on the folder change first, leaving the stored patient record untouched.
 26. `gatedAltShortcutClearsDiscardedForm` — a Doctor discarding a dirty checkout form via Alt+N lands on a clean Patients list with the gate error, not the stale checkout form; the same holds for the gated Alt+P policy shortcut.
+27. `patientEditWithFutureDobLeavesPatientAndFolderUnchanged` — editing a patient with a future date of birth (and a new folder number) is rejected up front: the stored patient name/DOB and folder number are all unchanged, so no partial folder-only update is applied or audited.
 
 ### Shutdown race guard — `ShutdownRaceGuardTest` (5)
 

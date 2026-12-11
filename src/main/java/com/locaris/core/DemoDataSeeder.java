@@ -51,8 +51,8 @@ import java.util.concurrent.Future;
  * has content on first launch. The three primary demo logins are
  * {@code admin/admin123}, {@code doctor/doctor123}, and
  * {@code reception/reception123}. The seeder is idempotent: rerunning it fills
- * only missing demo records, repairs a half-applied demo folder pattern, and
- * never counts or mutates non-demo records.</p>
+ * only missing demo records and never counts or mutates non-demo records
+ * (including demo folders a user has since returned or restored).</p>
  */
 public final class DemoDataSeeder {
     private static final int TARGET_FOLDERS = 16000;
@@ -376,17 +376,13 @@ public final class DemoDataSeeder {
 
             FolderRecord existing = demoFolders.get(folderNumber);
             if (existing != null) {
-                // Repair a half-applied pattern from an interrupted seed:
-                // a still-fresh demo folder gets its intended state now.
-                if (!existing.archived() && existing.status() == FolderStatus.ON_SHELF) {
-                    FolderRecord updated = applySeedPattern(index, existing, borrower, ward, runner,
-                            admin, today, transactions, events);
-                    if (updated != existing) {
-                        folders.set(folderPosition.get(folderNumber), updated);
-                        demoFolders.put(folderNumber, updated);
-                        foldersDirty = true;
-                    }
-                }
+                // Already on disk: never re-apply the seed pattern. New
+                // folders reach disk only after applySeedPattern in the
+                // single batched write below, so an interrupted seed leaves
+                // them absent (recreated next run), never half-applied
+                // on-shelf. An on-shelf demo folder found here was put back
+                // deliberately (returned/restored), and reseeding must not
+                // silently undo that or append a fresh CHECKOUT/ARCHIVE.
                 continue;
             }
 

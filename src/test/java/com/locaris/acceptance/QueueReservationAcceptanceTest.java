@@ -7,6 +7,8 @@ import com.locaris.models.FolderRecord;
 import com.locaris.models.FolderRequest;
 import com.locaris.models.FolderStatus;
 import com.locaris.models.RequestStatus;
+import com.locaris.modules.Logs;
+import com.locaris.modules.Storage;
 import com.locaris.services.ArchiveService;
 import com.locaris.services.CirculationService;
 import com.locaris.services.NotificationService;
@@ -17,9 +19,11 @@ import com.locaris.services.ShelfService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -81,6 +85,13 @@ class QueueReservationAcceptanceTest {
     private FolderRequest request(World world, Employee actor, String number, String requesterId,
                                   String priority, boolean reserve) throws Exception {
         return world.requests().create(actor, number, requesterId, priority, reserve, "", "");
+    }
+
+    private static Employee withRoleAndVerified(Employee employee, String role, boolean verified) {
+        return new Employee(employee.id(), employee.username(), employee.displayName(), role,
+                employee.hospitalId(), employee.department(), employee.schedule(), verified,
+                employee.verifiedBy(), employee.verifiedAt(), employee.passwordHash(),
+                employee.recoveryHash(), employee.createdAt(), employee.active());
     }
 
     @Test
@@ -345,5 +356,57 @@ class QueueReservationAcceptanceTest {
                         && "F-1".equals(event.path("folderNumber").asText())
                         && "dr.who".equals(event.path("actor").asText()));
         assertTrue(audited, "Request creation must be audited.");
+    }
+
+    @Test
+    void unknownRoleCannotEnqueueButUnverifiedClinicianCan() throws Exception {
+        World world = world();
+        folder(world, "F-1");
+
+        // Simulate hand-edited legacy accounts: an unrecognized role, and a
+        // clinician who has not been verified yet.
+        List<Employee> employees = new ArrayList<>(
+                world.base().storage.readList(Storage.EMPLOYEES, Employee.class));
+        for (int i = 0; i < employees.size(); i++) {
+            Employee employee = employees.get(i);
+            if (employee.username().equals("clerk.one")) {
+                employees.set(i, withRoleAndVerified(employee, "Wizard", employee.verified()));
+            } else if (employee.username().equals("dr.who")) {
+                employees.set(i, withRoleAndVerified(employee, employee.role(), false));
+            }
+        }
+        world.base().storage.writeList(Storage.EMPLOYEES, employees);
+
+        assertThrows(SecurityException.class,
+                () -> request(world, world.clerk(), "F-1", "", "Routine", false));
+        IllegalArgumentException onBehalf = assertThrows(IllegalArgumentException.class,
+                () -> world.requests().create(world.reception(), "F-1", world.clerk().id(),
+                        "Routine", false, "", ""));
+        assertTrue(onBehalf.getMessage().contains("recognized role"));
+
+        FolderRequest queued = request(world, world.doctor(), "F-1", "", "Routine", false);
+        assertTrue(queued.active(),
+                "Verification gates folder custody at fulfillment, not enqueueing a request.");
+        assertEquals(world.doctor().id(), queued.requesterEmployeeId());
+    }
+
+    @Test
+    void failedNotificationIsLoggedAndDoesNotUndoRequestCreation() throws Exception {
+        World world = world();
+        folder(world, "F-1");
+
+        Path logFile = dataDir.resolve("logs/notify-quietly-test.log");
+        Logs.initialize(logFile);
+        FolderRequest request;
+        try {
+            Files.writeString(world.base().storage.recordPath(Storage.NOTIFICATIONS), "not json");
+            request = request(world, world.doctor(), "F-1", "", "Routine", false);
+        } finally {
+            Logs.close();
+        }
+
+        assertTrue(request.active(), "A failed notification must not undo the queue action.");
+        String log = Files.readString(logFile);
+        assertTrue(log.contains("Failed to send REQUEST_READY notification to " + world.doctor().id()), log);
     }
 }

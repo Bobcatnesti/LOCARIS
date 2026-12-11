@@ -39,6 +39,7 @@ public final class NotificationService {
     public static final String HOLD_RELEASED = "HOLD_RELEASED";
 
     private final RecordStore storage;
+    private final AuthorizationService authorization;
     private final Clock clock;
 
     public NotificationService(RecordStore storage) {
@@ -47,6 +48,7 @@ public final class NotificationService {
 
     public NotificationService(RecordStore storage, Clock clock) {
         this.storage = storage;
+        this.authorization = new AuthorizationService(storage);
         this.clock = clock == null ? Clock.systemDefaultZone() : clock;
     }
 
@@ -72,6 +74,12 @@ public final class NotificationService {
         return unread(recipient).size();
     }
 
+    /**
+     * System-internal send: no actor authorization is performed here.
+     * Callers (MissingService, RequestService) authorize the acting user
+     * before invoking this; never call it directly on behalf of a user
+     * whose permissions have not been checked.
+     */
     public Notification send(String recipientEmployeeId, String type, String folderNumber, String message)
             throws IOException {
         synchronized (storage) {
@@ -80,9 +88,11 @@ public final class NotificationService {
     }
 
     /**
-     * Persists many already-constructed notifications with one file write.
-     * Null elements and blank recipient/type/message entries are skipped
-     * rather than persisted, so a bad batch can never poison the file.
+     * System-internal batch send (see {@link #send}): no actor authorization
+     * is performed here; callers authorize first. Persists many
+     * already-constructed notifications with one file write. Null elements
+     * and blank recipient/type/message entries are skipped rather than
+     * persisted, so a bad batch can never poison the file.
      */
     public void sendAll(java.util.Collection<Notification> toSend) throws IOException {
         synchronized (storage) {
@@ -113,7 +123,11 @@ public final class NotificationService {
         }
     }
 
-    /** Removes one notification by ID (compensation for a failed follow-up write). */
+    /**
+     * System-internal removal (see {@link #send}): no actor authorization is
+     * performed here. Removes one notification by ID (compensation for a
+     * failed follow-up write).
+     */
     public void delete(String notificationId) throws IOException {
         synchronized (storage) {
             List<Notification> notifications = new ArrayList<>(list());
@@ -209,6 +223,11 @@ public final class NotificationService {
                 lastReminderIndex.get(folderNumber.toUpperCase(java.util.Locale.ROOT)));
     }
 
+    /**
+     * Marks one of the recipient's notifications read. The recipient is
+     * re-read from storage and must still be active — a login-time
+     * snapshot keeps no rights after mid-session deactivation.
+     */
     public Notification markRead(Employee recipient, String notificationId) throws IOException {
         synchronized (storage) {
             return markReadLocked(recipient, notificationId);
@@ -216,14 +235,12 @@ public final class NotificationService {
     }
 
     private Notification markReadLocked(Employee recipient, String notificationId) throws IOException {
-        if (recipient == null) {
-            throw new IllegalArgumentException("Recipient is required.");
-        }
+        Employee freshRecipient = requireFreshRecipient(recipient);
         List<Notification> notifications = new ArrayList<>(list());
         for (int i = 0; i < notifications.size(); i++) {
             Notification notification = notifications.get(i);
             if (!notification.id().equals(notificationId)) continue;
-            if (!notification.recipientEmployeeId().equals(recipient.id())) {
+            if (!notification.recipientEmployeeId().equals(freshRecipient.id())) {
                 throw new SecurityException("This notification belongs to another account.");
             }
             if (!notification.unread()) return notification;
@@ -235,6 +252,10 @@ public final class NotificationService {
         throw new IllegalArgumentException("Notification was not found.");
     }
 
+    /**
+     * Marks all of the recipient's unread notifications read, under the
+     * same fresh-recipient requirement as {@link #markRead}.
+     */
     public int markAllRead(Employee recipient) throws IOException {
         synchronized (storage) {
             return markAllReadLocked(recipient);
@@ -242,21 +263,33 @@ public final class NotificationService {
     }
 
     private int markAllReadLocked(Employee recipient) throws IOException {
-        if (recipient == null) {
-            throw new IllegalArgumentException("Recipient is required.");
-        }
+        Employee freshRecipient = requireFreshRecipient(recipient);
         List<Notification> notifications = new ArrayList<>(list());
         Instant now = clock.instant();
         int changed = 0;
         for (int i = 0; i < notifications.size(); i++) {
             Notification notification = notifications.get(i);
-            if (notification.recipientEmployeeId().equals(recipient.id()) && notification.unread()) {
+            if (notification.recipientEmployeeId().equals(freshRecipient.id()) && notification.unread()) {
                 notifications.set(i, notification.markedRead(now));
                 changed++;
             }
         }
         if (changed > 0) storage.writeList(Storage.NOTIFICATIONS, notifications);
         return changed;
+    }
+
+    /**
+     * Re-reads the recipient from storage and requires the account to be
+     * active, mirroring {@link AuthorizationService#requireActive}: the
+     * passed Employee is a login-time snapshot and must not keep mutation
+     * rights after the account was deactivated mid-session. The fresh
+     * record's ID (not the snapshot's) is used for ownership checks.
+     */
+    private Employee requireFreshRecipient(Employee recipient) throws IOException {
+        if (recipient == null) {
+            throw new IllegalArgumentException("Recipient is required.");
+        }
+        return authorization.requireActive(recipient.username());
     }
 
     public Optional<Notification> findById(String notificationId) throws IOException {

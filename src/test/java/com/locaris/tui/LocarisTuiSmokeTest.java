@@ -63,6 +63,7 @@ class LocarisTuiSmokeTest {
         assertTrue(rendered.contains("LOCARIS"));
         assertTrue(rendered.contains("SIGN IN"));
         assertTrue(rendered.contains("Ctrl+R"));
+        assertTrue(rendered.contains("administrator activation"), rendered);
         assertTrue(rendered.lines().count() == 30, "Sign-in should fill the terminal height.");
         int signInWidth = rendered.lines().map(LocarisTuiSmokeTest::stripAnsi).mapToInt(String::length).max().orElse(0);
         assertTrue(signInWidth == 100, "Sign-in frame width was " + signInWidth + ".");
@@ -685,6 +686,74 @@ class LocarisTuiSmokeTest {
         assertEquals("Original Name",
                 patients.findByNumber("P-1").orElseThrow().fullName(),
                 "Patient record must be untouched when the folder change fails.");
+    }
+
+    @Test
+    void patientEditWithFutureDobLeavesPatientAndFolderUnchanged() throws Exception {
+        Storage storage = new Storage(dataDir);
+        storage.initialize();
+        AuthenticationService auth = new AuthenticationService(storage);
+        PatientService patients = new PatientService(storage);
+        ShelfService shelves = new ShelfService(storage);
+        ArchiveService archive = new ArchiveService(storage, patients, shelves);
+        CirculationService circulation = new CirculationService(storage, archive);
+        DashboardService dashboard = new DashboardService(storage, shelves);
+        EmployeeService employees = new EmployeeService(storage);
+        employees.ensureBootstrapAdmin("admin", "Records Administrator", "admin123", "LOCARIS1");
+        shelves.create("A-01", 50, 60, "admin");
+        patients.create("P-1", "Original Name", LocalDate.of(1990, 1, 1), "", "", "admin");
+        var first = patients.findByNumber("P-1").orElseThrow();
+        archive.create(first.id(), "F-1", "A-01", "admin");
+        PolicyService policies = new PolicyService(storage);
+        NotificationService notifications = new NotificationService(storage);
+        MissingService missing = new MissingService(storage, archive, notifications, policies,
+                java.time.Clock.systemDefaultZone());
+        RequestService requests = new RequestService(storage, archive, policies, notifications,
+                java.time.Clock.systemDefaultZone());
+        circulation.setRequestHook(requests);
+        BarcodeService barcodes = new BarcodeService(dataDir, archive);
+        LocarisTui tui = new LocarisTui(new Config(), storage, auth, patients, shelves, archive,
+                circulation, dashboard, employees, policies, notifications, missing, requests, barcodes);
+
+        tui.update(new WindowSizeMessage(120, 34));
+        type(tui, "admin");
+        tui.update(new KeyPressMessage(new Key(KeyType.keyHT)));
+        type(tui, "admin123");
+        tui.update(new KeyPressMessage(new Key(KeyType.keyCR)));
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'9'})));
+        tui.update(new KeyPressMessage(new Key(KeyType.keyCR))); // edit first patient
+
+        tui.update(new KeyPressMessage(new Key(KeyType.keyCR))); // -> DOB
+        for (int i = 0; i < "1990-01-01".length(); i++) {
+            tui.update(new KeyPressMessage(new Key(KeyType.keyBS)));
+        }
+        type(tui, "2999-01-01"); // future DOB: patients.update would reject this
+        tui.update(new KeyPressMessage(new Key(KeyType.keyCR))); // -> Full name
+        for (int i = 0; i < "Original Name".length(); i++) {
+            tui.update(new KeyPressMessage(new Key(KeyType.keyBS)));
+        }
+        type(tui, "Changed Name");
+        tui.update(new KeyPressMessage(new Key(KeyType.keyCR))); // -> Phone
+        tui.update(new KeyPressMessage(new Key(KeyType.keyCR))); // -> Notes
+        tui.update(new KeyPressMessage(new Key(KeyType.keyCR))); // -> Folder no.
+        for (int i = 0; i < 3; i++) {
+            tui.update(new KeyPressMessage(new Key(KeyType.keyBS)));
+        }
+        type(tui, "F-99"); // unique new folder number: folder update alone would succeed
+        tui.update(new KeyPressMessage(new Key(KeyType.keyCR))); // -> Shelf
+        tui.update(new KeyPressMessage(new Key(KeyType.keyCR))); // -> Slot
+        tui.update(new KeyPressMessage(new Key(KeyType.keyCR))); // submit
+
+        assertTrue(tui.view().contains("Date of birth cannot be in the future"), tui.view());
+        var stored = patients.findByNumber("P-1").orElseThrow();
+        assertEquals("Original Name", stored.fullName(),
+                "Patient name must be unchanged when the future DOB is rejected.");
+        assertEquals(LocalDate.of(1990, 1, 1), stored.dateOfBirth(),
+                "Patient DOB must be unchanged when the future DOB is rejected.");
+        assertTrue(archive.findByNumber("F-1").isPresent(),
+                "Folder number must be unchanged when the future DOB is rejected.");
+        assertTrue(archive.findByNumber("F-99").isEmpty(),
+                "Folder must not be renumbered when the future DOB is rejected.");
     }
 
     @Test

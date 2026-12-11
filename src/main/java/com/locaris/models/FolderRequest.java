@@ -34,6 +34,10 @@ public record FolderRequest(
         status = status == null ? RequestStatus.QUEUED : status;
         runner = runner == null ? "" : runner;
         reason = reason == null ? "" : reason;
+        // Legacy/hand-edited JSON may omit these; EPOCH keeps queue ordering
+        // null-safe. reservedUntil/fulfilledAt stay nullable by design.
+        createdAt = createdAt == null ? Instant.EPOCH : createdAt;
+        updatedAt = updatedAt == null ? Instant.EPOCH : updatedAt;
     }
 
     public boolean active() {

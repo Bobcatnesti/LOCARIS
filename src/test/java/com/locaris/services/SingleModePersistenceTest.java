@@ -73,8 +73,17 @@ class SingleModePersistenceTest {
     void authenticationHashesPasswordsAndSupportsRecovery() throws Exception {
         Storage storage = new Storage(dataDir);
         storage.initialize();
+        EmployeeService employees = new EmployeeService(storage);
+        var admin = employees.ensureBootstrapAdmin("admin", "Records Administrator", "admin123", "LOCARIS1");
         AuthenticationService auth = new AuthenticationService(storage);
-        auth.register("records", "Records Clerk", "Clerk", "correct-horse", "recovery-code");
+        var pending = auth.register("records", "Records Clerk", "Clerk", "correct-horse", "recovery-code");
+
+        assertFalse(pending.active(),
+                "Self-registered accounts must start pending (inactive) until an admin activates them.");
+        assertFalse(auth.authenticate("records", "correct-horse").isPresent(),
+                "A pending account must not sign in before admin activation.");
+
+        employees.setActive(admin, pending.id(), true);
 
         assertTrue(auth.authenticate("records", "correct-horse").isPresent());
         assertFalse(auth.authenticate("records", "wrong-password").isPresent());
@@ -86,7 +95,9 @@ class SingleModePersistenceTest {
                 () -> auth.recover("records", "recovery-code", "another-password", "another-recovery"),
                 "The pre-rotation recovery code must no longer work.");
 
-        var stored = storage.readList(Storage.EMPLOYEES, com.locaris.models.Employee.class).get(0);
+        var stored = storage.readList(Storage.EMPLOYEES, com.locaris.models.Employee.class).stream()
+                .filter(employee -> employee.username().equals("records"))
+                .findFirst().orElseThrow();
         assertNotNull(stored.passwordHash());
         assertTrue(stored.passwordHash().startsWith("pbkdf2-sha256$120000$"),
                 "Passwords must be stored as PBKDF2 hashes: " + stored.passwordHash());
@@ -151,6 +162,32 @@ class SingleModePersistenceTest {
         var transaction = storage.readList(Storage.TRANSACTIONS, com.locaris.models.Transaction.class).stream()
                 .filter(t -> "CHECKOUT".equals(t.action())).findFirst().orElseThrow();
         assertEquals(java.time.Instant.parse("2026-01-05T09:00:00Z"), transaction.timestamp());
+    }
+
+    @Test
+    void readListFiltersJsonNullElementsInArrayAndKeyedObjectShapes() throws Exception {
+        Storage storage = new Storage(dataDir);
+        storage.initialize();
+
+        Files.writeString(storage.recordPath(Storage.PATIENTS), """
+                [null,
+                 {"id":"patient-1","patientNumber":"P-00001","fullName":"Ada Lovelace",
+                  "dateOfBirth":null,"phone":"","notes":"","createdAt":"2025-01-01T00:00:00Z"},
+                 null]
+                """);
+        var loaded = storage.readList(Storage.PATIENTS, Patient.class);
+        assertEquals(1, loaded.size(), "Null array elements must not reach services that dereference records.");
+        assertEquals("P-00001", loaded.get(0).patientNumber());
+
+        // The pre-array keyed-object shape takes the same tolerance path.
+        Files.writeString(storage.recordPath(Storage.PATIENTS), """
+                {"dropped":null,
+                 "patient-1":{"id":"patient-1","patientNumber":"P-00001","fullName":"Ada Lovelace",
+                  "dateOfBirth":null,"phone":"","notes":"","createdAt":"2025-01-01T00:00:00Z"}}
+                """);
+        loaded = storage.readList(Storage.PATIENTS, Patient.class);
+        assertEquals(1, loaded.size(), "Null keyed-object values must not reach services either.");
+        assertEquals("Ada Lovelace", loaded.get(0).fullName());
     }
 
     @Test

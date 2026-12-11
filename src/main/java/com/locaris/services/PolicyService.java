@@ -140,7 +140,10 @@ public final class PolicyService {
     public Policies loadOrDefaults() {
         try {
             return load();
-        } catch (IOException ignored) {
+        } catch (IOException failure) {
+            // Render paths still get defaults, but a persistent IO failure
+            // must be diagnosable from the log instead of silently ignored.
+            Logs.error("Failed to load policies; using defaults", failure);
             return DEFAULTS;
         }
     }

@@ -169,15 +169,22 @@ public final class CirculationService {
     }
 
     public Transaction archiveEvent(FolderRecord before, FolderRecord after, String actor) throws java.io.IOException {
-        authorization.requireArchiveManager(actor);
-        return record("ARCHIVE", after, actor, "", "", "", location(before), location(after),
-                "Moved to long-term storage");
+        // Authorization check + audit append are one compound under the
+        // storage monitor (record() re-enters it) so no interleaving
+        // mutation can slip between the check and the recorded event.
+        synchronized (storage) {
+            authorization.requireArchiveManager(actor);
+            return record("ARCHIVE", after, actor, "", "", "", location(before), location(after),
+                    "Moved to long-term storage");
+        }
     }
 
     public Transaction restoreEvent(FolderRecord before, FolderRecord after, String actor) throws java.io.IOException {
-        authorization.requireArchiveManager(actor);
-        return record("RESTORE", after, actor, "", "", "", location(before), location(after),
-                "Restored to shelf");
+        synchronized (storage) {
+            authorization.requireArchiveManager(actor);
+            return record("RESTORE", after, actor, "", "", "", location(before), location(after),
+                    "Restored to shelf");
+        }
     }
 
     /**

@@ -9,6 +9,7 @@ import com.locaris.models.FolderStatus;
 import com.locaris.models.RequestPriority;
 import com.locaris.models.RequestStatus;
 import com.locaris.models.Transaction;
+import com.locaris.modules.Logs;
 import com.locaris.modules.Storage;
 import com.locaris.storage.RecordStore;
 import com.locaris.utils.Validation;
@@ -39,7 +40,8 @@ import java.util.Optional;
 public final class RequestService implements CirculationService.RequestHook {
     private static final Comparator<FolderRequest> QUEUE_ORDER =
             Comparator.comparingInt((FolderRequest request) -> request.priority().rank())
-                    .thenComparing(FolderRequest::createdAt)
+                    .thenComparing(FolderRequest::createdAt,
+                            Comparator.nullsLast(Comparator.naturalOrder()))
                     .thenComparing(FolderRequest::id);
 
     private final RecordStore storage;
@@ -101,7 +103,7 @@ public final class RequestService implements CirculationService.RequestHook {
                                        String priority, boolean reserveOnReturn, String department, String runner)
             throws IOException {
         Employee staff = authorization.requireActive(actor == null ? null : actor.username());
-        if (!Roles.canCreateRequests(staff)) {
+        if (!Roles.canCreateRequests(staff) || !Roles.isValid(staff.role())) {
             throw new SecurityException("Only active staff may request a folder.");
         }
         FolderRecord folder = folder(folderNumber);
@@ -110,6 +112,14 @@ public final class RequestService implements CirculationService.RequestHook {
                 .orElseThrow(() -> new IllegalArgumentException("Requester employee was not found."));
         if (!requester.active()) {
             throw new IllegalArgumentException("The requester account is inactive.");
+        }
+        // Unknown/legacy roles fail closed at enqueue (as they do at checkout
+        // via Roles.canCheckout): such a request could never be fulfilled and
+        // would block the queue head. Verification is deliberately not
+        // required here — an unverified clinician may queue and be verified
+        // before fulfillment.
+        if (!Roles.isValid(requester.role())) {
+            throw new IllegalArgumentException("The requester account does not have a recognized role.");
         }
         if (!staff.id().equals(requester.id()) && !Roles.canCreateRequestsForOthers(staff)) {
             throw new SecurityException("Only reception or an administrator may create a request for someone else.");
@@ -655,8 +665,10 @@ public final class RequestService implements CirculationService.RequestHook {
         if (recipientEmployeeId == null || recipientEmployeeId.isBlank()) return;
         try {
             notifications.send(recipientEmployeeId, type, folderNumber, message);
-        } catch (IOException ignored) {
-            // Notifications are best-effort and must not undo a queue action.
+        } catch (IOException failure) {
+            // Notifications are best-effort and must not undo a queue action,
+            // but the failure must not vanish silently either.
+            Logs.error("Failed to send " + type + " notification to " + recipientEmployeeId, failure);
         }
     }
 

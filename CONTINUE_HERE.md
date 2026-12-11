@@ -23,10 +23,11 @@ Repeat until clean, then push to GitHub:
 3. **Static search** (every file, line-by-line) → if a bug is found, fix it
    and static-search again; if clean, **push**.
 
-Status at handoff: the loop just completed a full cycle
-(optimization → dynamic rounds → static rounds → fixes → re-verification).
-`mvn -o clean verify`: **105 tests, BUILD SUCCESS**. Tree is pushed to
-GitHub `main`. On the new PC, re-run the loop from step 1 if more work is
+Status at handoff: the loop completed a full cycle
+(optimization → dynamic rounds → static rounds → fixes → re-verification),
+and the follow-up static-audit fix round has since landed and been
+re-verified. `mvn -o clean verify`: **119 tests, BUILD SUCCESS**.
+On the new PC, re-run the loop from step 1 if more work is
 requested; the natural next items are listed under "Optional next steps".
 
 ## Build & run
@@ -63,7 +64,7 @@ mvn exec:java -Dexec.mainClass=com.locaris.Main
 `DemoDataSeeder` (demo mode auto-seeds; standalone:
 `mvn compile exec:java -Dexec.mainClass=com.locaris.core.DemoDataSeeder`):
 
-- **600 employees** (1 admin, 3 primary logins, 581 filler staff with
+- **600 employees** (1 admin, 3 primary logins, 596 filler staff with
   shared published credentials `demo1234` / recovery `recover123`).
 - **12 shelves** (`DEMO-A`…`DEMO-L`) with varied capacity thresholds.
 - **16,000 folders + 16,000 fictional patients** — every 13th archived,
@@ -144,7 +145,7 @@ mvn exec:java -Dexec.mainClass=com.locaris.Main
 
 ## Optional next steps (if continuing the loop)
 
-1. `git pull`, then `mvn clean verify` (expect 105 passing).
+1. `git pull`, then `mvn clean verify` (expect 119 passing).
 2. Run demo mode and click through Find/Patients/Missing/Queue at the
    16,000-folder scale; watch for lag on a 2-core Codespace. If Find
    renders feel slow there, the next optimization is table-row
@@ -152,5 +153,5 @@ mvn exec:java -Dexec.mainClass=com.locaris.Main
    careful: selection helpers use service lists, not table rows.
 3. Re-run a dynamic probe round on any new change (temp data dirs only —
    never seed into the repo `./data` while testing).
-4. Keep docs counts (105 tests; 600/12/16,000 demo dataset) in sync with
+4. Keep docs counts (119 tests; 600/12/16,000 demo dataset) in sync with
    surefire/seeder output whenever either changes.

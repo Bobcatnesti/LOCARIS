@@ -1,13 +1,17 @@
 package com.locaris.acceptance;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.locaris.identity.Roles;
 import com.locaris.models.Employee;
+import com.locaris.modules.Logs;
+import com.locaris.modules.Storage;
 import com.locaris.services.PolicyService;
 import com.locaris.services.PolicyService.Policies;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -144,5 +148,36 @@ class PolicyServiceAcceptanceTest {
                     () -> policies.update(officer, new Policies(3, 8, 7, 6, 24, 24, 50, 60)));
             assertEquals(policies.defaults(), policies.load());
         }
+    }
+
+    @Test
+    void loadOrDefaultsLogsFailureAndReturnsDefaults() throws Exception {
+        Storage broken = new Storage(dataDir) {
+            @Override
+            public synchronized ObjectNode readObject(Path path) throws IOException {
+                throw new IOException("simulated unreadable policies");
+            }
+
+            @Override
+            public synchronized void write(Path path, JsonNode data) throws IOException {
+                throw new IOException("simulated unwritable policies");
+            }
+        };
+        PolicyService policies = new PolicyService(broken);
+
+        Path logFile = dataDir.resolve("logs/load-or-defaults-test.log");
+        Logs.initialize(logFile);
+        Policies loaded;
+        try {
+            loaded = policies.loadOrDefaults();
+        } finally {
+            Logs.close();
+        }
+
+        assertEquals(policies.defaults(), loaded,
+                "Render paths must still get defaults when config IO fails.");
+        String log = Files.readString(logFile);
+        assertTrue(log.contains("Failed to load policies; using defaults"), log);
+        assertTrue(log.contains("simulated unwritable policies"), log);
     }
 }
