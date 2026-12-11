@@ -5,7 +5,10 @@ import com.locaris.identity.Roles;
 import com.locaris.identity.UuidGenerator;
 import com.locaris.models.Employee;
 import com.locaris.models.FolderRecord;
+import com.locaris.models.FolderRequest;
 import com.locaris.models.FolderStatus;
+import com.locaris.models.RequestPriority;
+import com.locaris.models.RequestStatus;
 import com.locaris.models.Notification;
 import com.locaris.models.Patient;
 import com.locaris.models.Transaction;
@@ -42,15 +45,28 @@ import java.util.concurrent.Future;
  * Creates a clearly fictional demo dataset whose relative overdue/archived
  * states are computed from the run date.
  *
- * <p>Target: 20 employee accounts, 4 shelves, and 153 demo folders. The three
- * primary demo logins are {@code admin/admin123}, {@code doctor/doctor123}, and
+ * <p>Target: 80 employee accounts, 12 shelves, and 2,000 demo folders (each
+ * with its own fictional patient), plus seeded folder requests so the queue
+ * has content on first launch. The three primary demo logins are
+ * {@code admin/admin123}, {@code doctor/doctor123}, and
  * {@code reception/reception123}. The seeder is idempotent: rerunning it fills
  * only missing demo records, repairs a half-applied demo folder pattern, and
  * never counts or mutates non-demo records.</p>
  */
 public final class DemoDataSeeder {
-    private static final int TARGET_FOLDERS = 153;
-    private static final List<String> SHELF_CODES = List.of("DEMO-A", "DEMO-B", "DEMO-C", "DEMO-D");
+    private static final int TARGET_FOLDERS = 2000;
+
+    /** Demo shelves with intentionally varied thresholds so every capacity class is represented. */
+    private record ShelfSpec(String code, int crampedAt, int fullAt) {
+    }
+
+    private static final List<ShelfSpec> SHELF_SPECS = List.of(
+            new ShelfSpec("DEMO-A", 50, 60), new ShelfSpec("DEMO-B", 50, 60),
+            new ShelfSpec("DEMO-C", 90, 120), new ShelfSpec("DEMO-D", 90, 120),
+            new ShelfSpec("DEMO-E", 150, 200), new ShelfSpec("DEMO-F", 150, 200),
+            new ShelfSpec("DEMO-G", 10, 20), new ShelfSpec("DEMO-H", 10, 20),
+            new ShelfSpec("DEMO-I", 250, 400), new ShelfSpec("DEMO-J", 250, 400),
+            new ShelfSpec("DEMO-K", 60, 80), new ShelfSpec("DEMO-L", 60, 80));
     private static final List<String> WARDS = List.of("Ward A", "Ward B", "Ward C", "Ward D");
     private static final String RECOVERY = "recover123";
 
@@ -105,8 +121,10 @@ public final class DemoDataSeeder {
 
         ensureAccountsParallel(storage, employees, admin);
 
-        for (String code : SHELF_CODES) {
-            if (shelves.findByCode(code).isEmpty()) shelves.create(code, 50, 60, admin.username());
+        for (ShelfSpec spec : SHELF_SPECS) {
+            if (shelves.findByCode(spec.code()).isEmpty()) {
+                shelves.create(spec.code(), spec.crampedAt(), spec.fullAt(), admin.username());
+            }
         }
 
         List<Employee> doctors = employees.list().stream().filter(employee -> Roles.isDoctor(employee)
@@ -121,6 +139,9 @@ public final class DemoDataSeeder {
         missing.applyLifecycle();
         synchronized (storage) {
             seedClaims(storage, admin, policies.loadOrDefaults().claimValidityDays(), doctors);
+        }
+        synchronized (storage) {
+            seedRequests(storage, policies);
         }
 
         System.out.printf("Demo data ready: %d employees, %d shelves, %d patients, %d folders (%d added).%n",
@@ -329,7 +350,7 @@ public final class DemoDataSeeder {
                         "patientNumber", patientNumber, "timestamp", Instant.now().toString()));
             }
 
-            String shelfCode = SHELF_CODES.get((index - 1) % SHELF_CODES.size());
+            String shelfCode = SHELF_SPECS.get((index - 1) % SHELF_SPECS.size()).code();
             FolderRecord folder = new FolderRecord(UuidGenerator.generateV7().toString(), patient.id(),
                     folderNumber, shelfCode, false, "", FolderStatus.ON_SHELF, "", "", "", null, today,
                     Instant.now(), null, "", "", null, null, "", null, "");
@@ -358,9 +379,7 @@ public final class DemoDataSeeder {
         if (transactions.size() > initialTransactions) {
             storage.writeList(Storage.TRANSACTIONS, transactions);
         }
-        for (Map<String, String> event : events) {
-            storage.appendEvent(event);
-        }
+        storage.appendEvents(events);
         return added;
     }
 
@@ -411,6 +430,132 @@ public final class DemoDataSeeder {
                 "folderNumber", folder.folderNumber(), "actor", admin.username(),
                 "timestamp", transaction.timestamp().toString(), "note", transaction.note()));
         return borrowed;
+    }
+
+    /**
+     * Seeds a realistic request queue in memory: roughly every 16th demo
+     * folder gets one request, rotating requesters/priorities, with the
+     * status {@code RequestService.refresh()} would leave it in (READY or
+     * RESERVED with the folder hold written, QUEUED while borrowed,
+     * UNAVAILABLE for missing/archived folders). Skipped entirely when any
+     * demo-folder request already exists, so restarts stay idempotent.
+     */
+    private static void seedRequests(Storage storage, PolicyService policies) throws Exception {
+        List<FolderRequest> requests = new ArrayList<>(storage.readList(Storage.REQUESTS, FolderRequest.class));
+        for (FolderRequest existing : requests) {
+            if (existing.folderNumber().toUpperCase(Locale.ROOT).startsWith("DEMO-F-")) {
+                return;
+            }
+        }
+        List<Employee> employees = storage.readList(Storage.EMPLOYEES, Employee.class);
+        if (employees.isEmpty()) {
+            return;
+        }
+        List<Employee> nurses = employees.stream().filter(employee -> Roles.isNurse(employee)
+                && employee.active()).toList();
+        List<FolderRecord> folders = new ArrayList<>(storage.readList(Storage.FOLDERS, FolderRecord.class));
+        List<Transaction> transactions = new ArrayList<>(
+                storage.readList(Storage.TRANSACTIONS, Transaction.class));
+        List<Notification> notifications = new ArrayList<>(
+                storage.readList(Storage.NOTIFICATIONS, Notification.class));
+        int initialTransactions = transactions.size();
+        List<Map<String, String>> events = new ArrayList<>();
+        boolean foldersDirty = false;
+
+        Instant now = Instant.now();
+        Instant holdUntil = now.plus(policies.loadOrDefaults().reservationHoldHours(), ChronoUnit.HOURS);
+        List<RequestPriority> priorities = List.of(RequestPriority.EMERGENCY, RequestPriority.URGENT,
+                RequestPriority.ROUTINE);
+        int eligibleSeen = 0;
+        int seeded = 0;
+        for (int i = 0; i < folders.size(); i++) {
+            FolderRecord folder = folders.get(i);
+            if (!folder.folderNumber().toUpperCase(Locale.ROOT).startsWith("DEMO-F-")
+                    || folder.hasActiveReservation(now)) {
+                continue;
+            }
+            if (eligibleSeen++ % 16 != 15) {
+                continue;
+            }
+            int k = seeded++;
+            Employee requester = employees.get(k % employees.size());
+            String ward = requester.department().isBlank() ? "Ward A" : requester.department();
+            String runner = k % 2 == 0 && !nurses.isEmpty()
+                    ? nurses.get(k % nurses.size()).displayName() : "";
+            RequestPriority priority = priorities.get(k % priorities.size());
+            boolean reserve = k % 2 == 0;
+            Instant createdAt = now.minus(java.time.Duration.ofMinutes(k));
+
+            RequestStatus status;
+            String reason = "";
+            Instant reservedUntil = null;
+            if (folder.archived()) {
+                status = RequestStatus.UNAVAILABLE;
+                reason = "Folder is archived";
+            } else if (folder.status() == FolderStatus.MISSING) {
+                status = RequestStatus.UNAVAILABLE;
+                reason = "Folder is missing";
+            } else if (folder.status() == FolderStatus.ON_SHELF && reserve) {
+                status = RequestStatus.RESERVED;
+                reservedUntil = holdUntil;
+            } else if (folder.status() == FolderStatus.ON_SHELF) {
+                status = RequestStatus.READY;
+            } else {
+                status = RequestStatus.QUEUED;
+            }
+            Instant updatedAt = status == RequestStatus.QUEUED ? createdAt : now;
+
+            String requestId = UuidGenerator.generateV7().toString();
+            FolderRequest request = new FolderRequest(requestId, folder.folderNumber(), requester.id(),
+                    requester.displayName(), ward, priority, status, reserve, runner, reason,
+                    createdAt, updatedAt, reservedUntil, null);
+            requests.add(request);
+            if (status == RequestStatus.RESERVED) {
+                folders.set(i, folder.withReservation(requestId, reservedUntil));
+                foldersDirty = true;
+            }
+
+            Transaction transaction = new Transaction(UuidGenerator.generateV7().toString(), "REQUEST_CREATED",
+                    folder.folderNumber(), requester.username(), requester.displayName(), ward, runner,
+                    CirculationService.location(folder), CirculationService.location(folder), createdAt,
+                    "Request created with " + priority + " priority");
+            transactions.add(transaction);
+            events.add(Map.of("id", transaction.id(), "action", "REQUEST_CREATED",
+                    "folderNumber", folder.folderNumber(), "actor", requester.username(),
+                    "timestamp", createdAt.toString(), "note", transaction.note()));
+
+            String notificationType = switch (status) {
+                case RESERVED -> NotificationService.RESERVATION_READY;
+                case READY -> NotificationService.REQUEST_READY;
+                case UNAVAILABLE -> NotificationService.REQUEST_UNAVAILABLE;
+                default -> null;
+            };
+            if (notificationType != null) {
+                String message = switch (status) {
+                    case RESERVED -> folder.folderNumber() + " is reserved for you until " + reservedUntil + ".";
+                    case READY -> folder.folderNumber() + " is ready for pickup.";
+                    case UNAVAILABLE -> "Request for " + folder.folderNumber()
+                            + " is unavailable: " + reason + ".";
+                    default -> "";
+                };
+                notifications.add(new Notification(UuidGenerator.generateV7().toString(), requester.id(),
+                        notificationType, folder.folderNumber(), message, now, null));
+            }
+        }
+
+        if (foldersDirty) {
+            storage.writeList(Storage.FOLDERS, folders);
+        }
+        if (seeded > 0) {
+            storage.writeList(Storage.REQUESTS, requests);
+        }
+        if (transactions.size() > initialTransactions) {
+            storage.writeList(Storage.TRANSACTIONS, transactions);
+        }
+        if (seeded > 0) {
+            storage.writeList(Storage.NOTIFICATIONS, notifications);
+        }
+        storage.appendEvents(events);
     }
 
     /**
@@ -534,9 +679,7 @@ public final class DemoDataSeeder {
         if (foldersDirty) {
             storage.writeList(Storage.NOTIFICATIONS, notifications);
         }
-        for (Map<String, String> event : events) {
-            storage.appendEvent(event);
-        }
+        storage.appendEvents(events);
     }
 
     private static String sentKey(String folderNumber, String type, String recipientId) {
@@ -544,7 +687,7 @@ public final class DemoDataSeeder {
     }
 
     private static List<DemoAccount> accountTemplates() {
-        return List.of(
+        List<DemoAccount> accounts = new ArrayList<>(List.of(
                 new DemoAccount("nurse1", "Demo Nurse One", Roles.NURSE, "DEMO-H-0005", "Ward A", "", "demo1234"),
                 new DemoAccount("nurse2", "Demo Nurse Two", Roles.NURSE, "DEMO-H-0006", "Ward B", "", "demo1234"),
                 new DemoAccount("clerk1", "Demo Clerk One", Roles.CLERK, "DEMO-H-0007", "Front desk", "", "demo1234"),
@@ -566,7 +709,34 @@ public final class DemoDataSeeder {
                 new DemoAccount("doctor5", "Dr. Five", Roles.DOCTOR, "DEMO-H-0018", "Ward B",
                         "Mon-Fri 10:00-18:00", "demo1234"),
                 new DemoAccount("nurse6", "Demo Nurse Six", Roles.NURSE, "DEMO-H-0019", "Ward C", "", "demo1234"),
-                new DemoAccount("clerk4", "Demo Clerk Four", Roles.CLERK, "DEMO-H-0020", "Records", "", "demo1234"));
+                new DemoAccount("clerk4", "Demo Clerk Four", Roles.CLERK, "DEMO-H-0020", "Records", "", "demo1234")));
+        // Generated filler staff (60 more accounts, DEMO-H-0021..0080) so the
+        // demo directory feels like a full hospital roster. All use the
+        // shared filler credentials documented in the user guide.
+        int hospitalSequence = 21;
+        for (int i = 6; i <= 25; i++) {
+            accounts.add(new DemoAccount("doctor" + i, "Demo Doctor " + i, Roles.DOCTOR,
+                    String.format("DEMO-H-%04d", hospitalSequence++), WARDS.get(i % WARDS.size()),
+                    "Mon-Fri 08:00-17:00", "demo1234"));
+        }
+        for (int i = 7; i <= 26; i++) {
+            accounts.add(new DemoAccount("nurse" + i, "Demo Nurse " + i, Roles.NURSE,
+                    String.format("DEMO-H-%04d", hospitalSequence++), WARDS.get(i % WARDS.size()), "", "demo1234"));
+        }
+        for (int i = 4; i <= 13; i++) {
+            accounts.add(new DemoAccount("clerk" + i, "Demo Clerk " + i, Roles.CLERK,
+                    String.format("DEMO-H-%04d", hospitalSequence++), i % 2 == 0 ? "Front desk" : "Records",
+                    "", "demo1234"));
+        }
+        for (int i = 4; i <= 8; i++) {
+            accounts.add(new DemoAccount("reception" + i, "Demo Reception " + i, Roles.RECEPTIONIST,
+                    String.format("DEMO-H-%04d", hospitalSequence++), "Reception", "", "demo1234"));
+        }
+        for (int i = 2; i <= 7; i++) {
+            accounts.add(new DemoAccount("records" + i, "Demo Records Officer " + i, Roles.RECORDS_OFFICER,
+                    String.format("DEMO-H-%04d", hospitalSequence++), "Records", "", "demo1234"));
+        }
+        return accounts;
     }
 
     private record DemoAccount(String username, String displayName, String role, String hospitalId,

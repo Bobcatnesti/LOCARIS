@@ -276,8 +276,9 @@ public final class MissingService {
             List<Transaction> transactions = new ArrayList<>(existingTransactions);
             transactions.addAll(pendingTransactions);
             storage.writeList(Storage.TRANSACTIONS, transactions);
+            List<Map<String, String>> transactionEvents = new ArrayList<>();
             for (Transaction transaction : pendingTransactions) {
-                storage.appendEvent(Map.of(
+                transactionEvents.add(Map.of(
                         "id", transaction.id(),
                         "action", transaction.action(),
                         "folderNumber", transaction.folderNumber(),
@@ -285,6 +286,7 @@ public final class MissingService {
                         "timestamp", transaction.timestamp().toString(),
                         "note", transaction.note()));
             }
+            storage.appendEvents(transactionEvents);
         }
         notifications.sendAll(pendingNotifications);
         return changed;

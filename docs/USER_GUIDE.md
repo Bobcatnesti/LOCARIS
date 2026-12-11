@@ -66,7 +66,7 @@ By default the program starts empty (production mode — only the bootstrap `adm
 mvn compile exec:java "-Dexec.mainClass=com.locaris.core.DemoDataSeeder"
 ```
 
-The seeder creates 20 demo accounts, 4 shelves, and 153 folders. Sign in with `admin` / `admin123`, `doctor` / `doctor123`, `reception` / `reception123`, or `records` / `records123`; all other demo accounts use `demo1234`, and every demo account uses recovery code `recover123`. It is safe to run more than once.
+The seeder creates 80 demo accounts, 12 shelves, and 2,000 folders (each with its own fictional patient), plus seeded folder requests so the request queue has content on first launch. Sign in with `admin` / `admin123`, `doctor` / `doctor123`, `reception` / `reception123`, or `records` / `records123`; all other demo accounts use `demo1234`, and every demo account uses recovery code `recover123`. It is safe to run more than once.
 
 ## 4. Patient and folder fields
 

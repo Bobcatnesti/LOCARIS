@@ -229,6 +229,11 @@ public class Storage implements RecordStore {
         return result;
     }
 
+    @Override
+    public synchronized String recordStamp(String filename) {
+        return cacheStamp(recordPath(filename));
+    }
+
     private static String cacheStamp(Path path) {
         if (Files.notExists(path)) {
             return "";
@@ -350,12 +355,32 @@ public class Storage implements RecordStore {
     }
 
     public synchronized void appendEvent(JsonNode event) throws IOException {
-        Files.createDirectories(eventPath(AUDIT).getParent());
         byte[] line = (eventMapper.writeValueAsString(event) + System.lineSeparator())
                 .getBytes(StandardCharsets.UTF_8);
+        writeAuditLines(line);
+    }
+
+    /** Appends many audit events with one channel open/write (batch seeding writes thousands). */
+    @Override
+    public synchronized void appendEvents(java.util.Collection<? extends java.util.Map<String, String>> events)
+            throws IOException {
+        if (events == null || events.isEmpty()) {
+            return;
+        }
+        StringBuilder batch = new StringBuilder();
+        for (var event : events) {
+            ObjectNode node = mapper.createObjectNode();
+            event.forEach(node::put);
+            batch.append(eventMapper.writeValueAsString(node)).append(System.lineSeparator());
+        }
+        writeAuditLines(batch.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    private void writeAuditLines(byte[] bytes) throws IOException {
+        Files.createDirectories(eventPath(AUDIT).getParent());
         try (FileChannel channel = FileChannel.open(eventPath(AUDIT),
                 StandardOpenOption.CREATE, StandardOpenOption.APPEND)) {
-            ByteBuffer buffer = ByteBuffer.wrap(line);
+            ByteBuffer buffer = ByteBuffer.wrap(bytes);
             while (buffer.hasRemaining()) {
                 channel.write(buffer);
             }

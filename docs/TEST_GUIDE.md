@@ -159,7 +159,7 @@ Shared infrastructure:
 
 ### Demo dataset — `DemoDataSeederAcceptanceTest` (1)
 
-1. `everyDemoAccountCanSignInAndDatasetStaysIdempotent` — seeding produces 20 employees / 4 shelves / 153 folders, **every** demo account signs in with its documented password (`admin123`, `doctor123`, `reception123`, `records123`, and `demo1234` for the rest), and reseeding adds nothing.
+1. `everyDemoAccountCanSignInAndDatasetStaysIdempotent` — seeding produces 80 employees / 12 shelves / 2,000 folders / 2,000 patients / 125 seeded requests, **every** demo account signs in with its documented password (`admin123`, `doctor123`, `reception123`, `records123`, and `demo1234` for the rest), and reseeding adds nothing.
 
 ### Persistence — `SingleModePersistenceTest` (7)
 
@@ -227,7 +227,7 @@ same dataset during startup; production mode (the default) leaves the
 database empty apart from the bootstrap admin (`ConfigDataModeTest` covers
 the parsing, and live startup checks confirm both modes).
 
-Expected: seeder reports 20 employees / 4 shelves / 153 folders (153 added
+Expected: seeder reports 80 employees / 12 shelves / 2,000 folders (2,000 added
 first time, 0 added on rerun). Sign in as `admin`/`admin123`,
 `doctor`/`doctor123`, `reception`/`reception123`, `records`/`records123`;
 all other demo accounts use `demo1234`. Recovery code is `recover123`

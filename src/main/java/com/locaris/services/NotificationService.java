@@ -139,36 +139,74 @@ public final class NotificationService {
         return notification;
     }
 
+    /** Unsorted backing read for membership checks; {@link #list()} sorts for display. */
+    private List<Notification> all() throws IOException {
+        return storage.readList(Storage.NOTIFICATIONS, Notification.class);
+    }
+
+    // Stamp-validated dedupe indexes: lifecycle passes ask sentToday() once
+    // per recipient per folder, so rescanning (and formerly re-sorting) the
+    // whole notification list per question dominated startup at demo scale.
+    // The index rebuilds only when the notifications file stamp changes.
+    private String indexStamp;
+    private java.util.Set<String> sentAnyRecipientIndex = java.util.Set.of();
+    private java.util.Set<String> sentByRecipientIndex = java.util.Set.of();
+    private java.util.Map<String, Instant> lastReminderIndex = java.util.Map.of();
+
+    private synchronized void ensureIndex() throws IOException {
+        String stamp = storage.recordStamp(Storage.NOTIFICATIONS);
+        if (stamp.equals(indexStamp)) {
+            return;
+        }
+        java.util.Set<String> anyRecipient = new java.util.HashSet<>();
+        java.util.Set<String> byRecipient = new java.util.HashSet<>();
+        java.util.Map<String, Instant> reminders = new java.util.HashMap<>();
+        for (Notification notification : all()) {
+            if (notification == null || notification.createdAt() == null) {
+                continue;
+            }
+            String folderKey = notification.folderNumber().toUpperCase(java.util.Locale.ROOT);
+            String date = LocalDate.ofInstant(notification.createdAt(), clock.getZone()).toString();
+            anyRecipient.add(folderKey + "|" + notification.type() + "|" + date);
+            byRecipient.add(folderKey + "|" + notification.type() + "|"
+                    + notification.recipientEmployeeId() + "|" + date);
+            if (REMINDER.equals(notification.type())) {
+                reminders.merge(folderKey, notification.createdAt(), (a, b) -> a.isAfter(b) ? a : b);
+            }
+        }
+        sentAnyRecipientIndex = anyRecipient;
+        sentByRecipientIndex = byRecipient;
+        lastReminderIndex = reminders;
+        indexStamp = stamp;
+    }
+
     /** True when any notification of this type for this folder was sent today. */
     public boolean sentToday(String folderNumber, String type) throws IOException {
-        LocalDate today = LocalDate.now(clock);
-        return list().stream()
-                .filter(notification -> notification.type().equals(type))
-                .filter(notification -> notification.folderNumber().equalsIgnoreCase(folderNumber))
-                .filter(notification -> notification.createdAt() != null)
-                .anyMatch(notification -> LocalDate.ofInstant(notification.createdAt(), clock.getZone())
-                        .equals(today));
+        if (folderNumber == null || type == null) {
+            return false;
+        }
+        ensureIndex();
+        return sentAnyRecipientIndex.contains(folderNumber.toUpperCase(java.util.Locale.ROOT)
+                + "|" + type + "|" + LocalDate.now(clock));
     }
 
     public boolean sentToday(String folderNumber, String type, String recipientEmployeeId) throws IOException {
-        LocalDate today = LocalDate.now(clock);
-        return list().stream()
-                .filter(notification -> notification.type().equals(type))
-                .filter(notification -> notification.folderNumber().equalsIgnoreCase(folderNumber))
-                .filter(notification -> notification.createdAt() != null)
-                .filter(notification -> notification.recipientEmployeeId().equals(recipientEmployeeId))
-                .anyMatch(notification -> LocalDate.ofInstant(notification.createdAt(), clock.getZone())
-                        .equals(today));
+        if (folderNumber == null || type == null || recipientEmployeeId == null) {
+            return false;
+        }
+        ensureIndex();
+        return sentByRecipientIndex.contains(folderNumber.toUpperCase(java.util.Locale.ROOT)
+                + "|" + type + "|" + recipientEmployeeId + "|" + LocalDate.now(clock));
     }
 
     /** Most recent reminder sent for a folder, used by the missing dashboard. */
     public Optional<Instant> lastReminder(String folderNumber) throws IOException {
-        return list().stream()
-                .filter(notification -> REMINDER.equals(notification.type()))
-                .filter(notification -> notification.folderNumber().equalsIgnoreCase(folderNumber))
-                .filter(notification -> notification.createdAt() != null)
-                .map(Notification::createdAt)
-                .max(Comparator.naturalOrder());
+        if (folderNumber == null) {
+            return Optional.empty();
+        }
+        ensureIndex();
+        return Optional.ofNullable(
+                lastReminderIndex.get(folderNumber.toUpperCase(java.util.Locale.ROOT)));
     }
 
     public Notification markRead(Employee recipient, String notificationId) throws IOException {

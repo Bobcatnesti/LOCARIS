@@ -1,6 +1,7 @@
 package com.locaris.storage;
 
 import java.io.IOException;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 
@@ -11,4 +12,19 @@ public interface RecordStore {
     <T> void writeList(String filename, List<T> records) throws IOException;
 
     void appendEvent(Map<String, String> event) throws IOException;
+
+    /** Cache-validity stamp for a record file (mtime+size); empty when unknown. */
+    default String recordStamp(String filename) {
+        return "";
+    }
+
+    /** Batch append; stores may override with a single-write implementation. */
+    default void appendEvents(Collection<? extends Map<String, String>> events) throws IOException {
+        if (events == null) {
+            return;
+        }
+        for (Map<String, String> event : events) {
+            appendEvent(event);
+        }
+    }
 }

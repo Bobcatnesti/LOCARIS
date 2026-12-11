@@ -49,9 +49,12 @@ class DemoDataSeederAcceptanceTest {
                     employee.username() + " should be able to sign in.");
         }
 
-        assertEquals(20, storage.readList(Storage.EMPLOYEES, Employee.class).size());
-        assertEquals(4, storage.readList(Storage.SHELVES, Shelf.class).size());
-        assertEquals(153, storage.readList(Storage.FOLDERS, FolderRecord.class).size());
+        assertEquals(80, storage.readList(Storage.EMPLOYEES, Employee.class).size());
+        assertEquals(12, storage.readList(Storage.SHELVES, Shelf.class).size());
+        assertEquals(2000, storage.readList(Storage.FOLDERS, FolderRecord.class).size());
+        assertEquals(2000, storage.readList(Storage.PATIENTS, com.locaris.models.Patient.class).size());
+        assertEquals(125, storage.readList(Storage.REQUESTS, com.locaris.models.FolderRequest.class).size(),
+                "Every 16th demo folder gets one seeded request.");
     }
 
     private static void assertLogin(AuthenticationService auth, String username, String password,
