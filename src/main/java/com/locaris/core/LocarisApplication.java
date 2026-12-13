@@ -17,6 +17,9 @@ import com.locaris.services.PatientService;
 import com.locaris.services.PolicyService;
 import com.locaris.services.RequestService;
 import com.locaris.services.ShelfService;
+import com.locaris.storage.ModeStores;
+import com.locaris.storage.RecordStore;
+import com.locaris.sync.SyncStatusProvider;
 import com.locaris.tui.LocarisTui;
 import com.williamcallahan.tui4j.compat.bubbletea.Program;
 
@@ -32,10 +35,13 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
-/** Composes Single Mode dependencies and owns the application lifecycle. */
+/** Composes mode dependencies (via {@link ModeStores}) and owns the application lifecycle. */
 public final class LocarisApplication implements AutoCloseable {
     private final Config config;
-    private final Storage storage;
+    private final RecordStore store;
+    private final Storage localStorage;
+    private final SyncStatusProvider syncProvider;
+    private final AutoCloseable syncLifecycle;
     private final AuthenticationService authentication;
     private final PatientService patients;
     private final ShelfService shelves;
@@ -55,14 +61,17 @@ public final class LocarisApplication implements AutoCloseable {
     private static Thread.UncaughtExceptionHandler shutdownRaceHandler;
     private static Thread.UncaughtExceptionHandler previousUncaughtExceptionHandler;
 
-    private LocarisApplication(Config config, Storage storage, AuthenticationService authentication,
+    private LocarisApplication(Config config, ModeStores.Composed composed, AuthenticationService authentication,
                                PatientService patients, ShelfService shelves, ArchiveService archive,
                                CirculationService circulation, DashboardService dashboard,
                                EmployeeService employees, PolicyService policies,
                                NotificationService notifications, MissingService missing,
                                RequestService requests, BarcodeService barcodes) {
         this.config = config;
-        this.storage = storage;
+        this.store = composed.store();
+        this.localStorage = composed.localStorage();
+        this.syncProvider = composed.syncProvider();
+        this.syncLifecycle = composed.syncLifecycle();
         this.authentication = authentication;
         this.patients = patients;
         this.shelves = shelves;
@@ -84,20 +93,25 @@ public final class LocarisApplication implements AutoCloseable {
     }
 
     public static LocarisApplication initialize(Config config) throws IOException {
-        if (!config.isSingleMode()) {
-            throw new UnsupportedOperationException("Only Single Mode is implemented in this release.");
-        }
         // Single instance per data directory: a second process would race
         // the JSON writes. Fail fast with a clear message instead. The lock
         // is taken before storage.initialize() so a refused launch does not
         // even write a backup snapshot.
         Files.createDirectories(config.dataDirectory());
         InstanceLock lock = acquireSingleInstanceLock(config.dataDirectory());
+        ModeStores.Composed composed = null;
         try {
             Clock clock = Clock.systemDefaultZone();
-            Storage storage = new Storage(config.dataDirectory());
-            storage.initialize();
-            if (config.isDemoMode()) {
+            composed = ModeStores.create(config);
+            RecordStore storage = composed.store();
+            if (composed.localStorage() != null) {
+                composed.localStorage().initialize();
+            }
+            if (config.isDemoMode() && composed.localStorage() == null) {
+                Logs.log("Demo seeding skipped: mode " + config.mode
+                        + " has no local storage to seed; seed the authoritative node instead.");
+            }
+            if (config.isDemoMode() && composed.localStorage() != null) {
                 // Demo mode: generate the deterministic fictional dataset so the
                 // app is explorable immediately. Production mode starts empty
                 // (bootstrap administrator only) and real records are added
@@ -125,17 +139,24 @@ public final class LocarisApplication implements AutoCloseable {
             MissingService missing = new MissingService(storage, archive, notifications, policies, clock);
             RequestService requests = new RequestService(storage, archive, policies, notifications, clock);
             circulation.setRequestHook(requests);
-            BarcodeService barcodes = new BarcodeService(storage.getDataDirectory(), archive);
+            BarcodeService barcodes = new BarcodeService(config.dataDirectory(), archive);
             missing.applyLifecycle();
             requests.refresh();
-            Logs.log("Single Mode storage initialized at " + storage.getDataDirectory());
-            LocarisApplication application = new LocarisApplication(config, storage, authentication, patients, shelves,
+            Logs.log("Mode " + config.mode + " storage initialized at " + config.dataDirectory());
+            LocarisApplication application = new LocarisApplication(config, composed, authentication, patients, shelves,
                     archive, circulation, dashboard, employees, policies, notifications, missing, requests, barcodes);
             application.instanceLock = lock;
             return application;
         } catch (IOException | RuntimeException | Error failure) {
             // Release the lock on any startup failure after acquisition;
             // otherwise an in-JVM caller stays locked out until GC/exit.
+            if (composed != null && composed.syncLifecycle() != null) {
+                try {
+                    composed.syncLifecycle().close();
+                } catch (Exception closeFailure) {
+                    failure.addSuppressed(closeFailure);
+                }
+            }
             try {
                 lock.close();
             } catch (IOException closeFailure) {
@@ -202,8 +223,11 @@ public final class LocarisApplication implements AutoCloseable {
                     + "macOS Terminal, or a Linux terminal) so it can read keyboard input.");
         }
         installShutdownRaceGuard();
-        LocarisTui tui = new LocarisTui(config, storage, authentication, patients, shelves, archive, circulation,
+        LocarisTui tui = new LocarisTui(config, store, authentication, patients, shelves, archive, circulation,
                 dashboard, employees, policies, notifications, missing, requests, barcodes);
+        if (syncProvider != null) {
+            tui.setSyncStatusProvider(syncProvider);
+        }
         new Program(tui).withAltScreen().run();
     }
 
@@ -271,6 +295,13 @@ public final class LocarisApplication implements AutoCloseable {
             return;
         }
         closed = true;
+        if (syncLifecycle != null) {
+            try {
+                syncLifecycle.close();
+            } catch (Exception e) {
+                Logs.error("Unable to close sync lifecycle", e);
+            }
+        }
         lifecycle.shutdownNow();
         try {
             // Let an in-flight lifecycle pass finish before backing up and
@@ -283,10 +314,12 @@ public final class LocarisApplication implements AutoCloseable {
                 && Thread.getDefaultUncaughtExceptionHandler() == shutdownRaceHandler) {
             Thread.setDefaultUncaughtExceptionHandler(previousUncaughtExceptionHandler);
         }
-        try {
-            storage.backup();
-        } catch (IOException e) {
-            Logs.error("Unable to create shutdown backup", e);
+        if (localStorage != null) {
+            try {
+                localStorage.backup();
+            } catch (IOException e) {
+                Logs.error("Unable to create shutdown backup", e);
+            }
         }
         if (instanceLock != null) {
             try {

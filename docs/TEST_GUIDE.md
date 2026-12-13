@@ -48,7 +48,7 @@ Shared infrastructure:
   no real terminal needed. Style assertions compare ANSI opening codes
   (`TuiStyles.openingCode(...)`) when colours are emitted.
 
-139 tests total across 16 suites:
+144 tests total across 16 suites:
 
 | Suite | Tests | Area |
 |---|---:|---|
@@ -64,10 +64,10 @@ Shared infrastructure:
 | `LegacyRecordCompatibilityTest` | 2 | Old JSON shapes still load, missing timestamps |
 | `DemoDataSeederAcceptanceTest` | 2 | Demo dataset + every demo login, reseed-after-return |
 | `SingleModePersistenceTest` | 14 | Storage, hashing/legacy hashes, corruption/backup incl. torn UTF-8 audit tails, ward transfer, null-element tolerance |
-| `LocarisTuiSmokeTest` | 29 | TUI model: rendering, keys, forms, overlays, scanned-number search, per-role workspaces |
+| `LocarisTuiSmokeTest` | 30 | TUI model: rendering, keys, forms, overlays, scanned-number search, per-role workspaces |
 | `ShutdownRaceGuardTest` | 5 | tui4j shutdown-race suppression |
 | `SingleInstanceLockTest` | 2 | One running instance per data directory |
-| `ConfigDataModeTest` | 8 | `LOCARIS_DATA_MODE` (production vs demo) + mode/data-dir/debug/port env parsing |
+| `ConfigDataModeTest` | 12 | `LOCARIS_DATA_MODE` (production vs demo) + mode/data-dir/debug/port env parsing, sync/centralized env parsing, ModeStores single composition |
 
 ## Suite-by-suite: what each test proves
 
@@ -202,7 +202,7 @@ Shared infrastructure:
 13. `legacy120kIterationHashStillVerifies` — a pre-upgrade PBKDF2 hash stored at 120,000 iterations still verifies (iteration count is read from the stored hash), and a wrong password is rejected.
 14. `byteTornUtf8TailIsToleratedLikeTornLastLine` — a crash-torn final audit append that splits a multi-byte UTF-8 character (lone `0xC3` lead byte) is tolerated like other torn last lines under lenient decoding: the valid preceding events survive instead of the read failing on malformed input.
 
-### TUI smoke tests — `LocarisTuiSmokeTest` (29)
+### TUI smoke tests — `LocarisTuiSmokeTest` (30)
 
 These drive the real `LocarisTui` model with window-size and key events:
 
@@ -235,6 +235,7 @@ These drive the real `LocarisTui` model with window-size and key events:
 27. `patientEditWithFutureDobLeavesPatientAndFolderUnchanged` — editing a patient with a future date of birth (and a new folder number) is rejected up front: the stored patient name/DOB and folder number are all unchanged, so no partial folder-only update is applied or audited.
 28. `findViewFindsScannedFolderNumber` — the Find view renders at 120×34 and 80×24 with no line wider than the terminal at either size; a scanned-style query (`f- 1`, lowercase with an internal space) is scan-normalized to find `F-1` and filter out `F-2`.
 29. `roleWorkspacesHideForbiddenScreensShortcutsAndCards` — signing in as Doctor, Clerk, then Administrator shows each role's own menu (Doctor: 1–6 incl. Logs at 6, no Shelves/Patients/Employees; Clerk: no Archive/Employees/Policies), dashboard cards (Doctor: MY BORROWED/RESERVED FOR ME, no totals/archive-ready), footer shortcuts, and Find hints; forbidden digits/Alt keys are no-ops.
+30. `syncScreenSlotAppearsOnlyForSyncCapableRoles` — with a fake sync provider installed, a Doctor sees no Sync item and Alt+Y is a no-op, while an Administrator gets `Y Sync status`, Alt+Y opens the status screen (remote/last-result/conflict), and `s` runs `syncNow()`.
 
 ### Shutdown race guard — `ShutdownRaceGuardTest` (5)
 
@@ -247,7 +248,7 @@ The guard in `LocarisApplication` suppresses only tui4j's late-resize
 4. `otherFailuresFromCommandExecutorAreNotSuppressed` — non-rejection errors from the same class still surface.
 5. `nullIsNotSuppressed` — null input is handled safely.
 
-### Config / environment parsing — `ConfigDataModeTest` (8)
+### Config / environment parsing — `ConfigDataModeTest` (12)
 
 1. `unsetOrBlankDefaultsToProduction` — null/empty/blank `LOCARIS_DATA_MODE` defaults to production.
 2. `productionIsAcceptedCaseInsensitively` — "production" is accepted in any case, trimmed.
@@ -257,6 +258,10 @@ The guard in `LocarisApplication` suppresses only tui4j's late-resize
 6. `trimmedDataDirTreatsBlankAsUnset` — a blank data-dir setting is treated as unset (null); surrounding whitespace is trimmed from real values.
 7. `debugAcceptsTruthySpellings` — `true`/`TRUE`/`1`/`yes`/`on` (trimmed, case-insensitive) enable debug; null/empty/`false`/`0`/`no`/`off` do not.
 8. `blankPortDefaultsTo6403AndIsTrimmed` — a blank port defaults to 6403, surrounding whitespace is trimmed, and a non-numeric port is rejected.
+9. `syncAndCentralizedConfigParsing` — git remote trimmed/blank-empty, sync peers split+drop blanks, sync interval default 5 with Single-Mode fallback vs network-mode rejection, centralized role master/client validation.
+10. `envInjectedConfigReadsSyncDefaultsAndMasterFallbacks` — env-map constructor: sync defaults, master host falls back to node IP, master port 6403, decentralized fields read through.
+11. `invalidSyncIntervalInNetworkModeFailsConstruction` — decentralized mode with a bad interval fails at startup instead of silently defaulting.
+12. `modeStoresSingleComposesLocalStorageWithoutSync` — Single composition returns the local Storage as both store and local storage with no sync provider/lifecycle; unknown modes are rejected.
 
 ## Demo-data verification (manual procedure the tests mirror)
 

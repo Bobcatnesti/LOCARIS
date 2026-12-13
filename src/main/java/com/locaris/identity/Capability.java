@@ -23,7 +23,8 @@ public enum Capability {
     REQUEST_SELF,
     REQUEST_FOR_OTHERS,
     WORK_QUEUE,
-    RELEASE_HOLD;
+    RELEASE_HOLD,
+    VIEW_SYNC_STATUS;
 
     /** The capabilities {@code employee} holds under the current {@link Roles} rules. */
     public static Set<Capability> of(Employee employee) {
@@ -53,6 +54,7 @@ public enum Capability {
             case REQUEST_FOR_OTHERS -> Roles.canCreateRequestsForOthers(employee);
             case WORK_QUEUE -> Roles.canWorkQueue(employee);
             case RELEASE_HOLD -> Roles.canReleaseHold(employee);
+            case VIEW_SYNC_STATUS -> Roles.isAdmin(employee) || Roles.isRecordsOfficer(employee);
         };
     }
 }

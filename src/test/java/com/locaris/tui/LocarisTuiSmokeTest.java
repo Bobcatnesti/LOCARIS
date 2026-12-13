@@ -6,6 +6,8 @@ import com.locaris.models.Employee;
 import com.locaris.models.FolderRecord;
 import com.locaris.modules.Storage;
 import com.locaris.modules.auth.AuthenticationService;
+import com.locaris.sync.SyncStatus;
+import com.locaris.sync.SyncStatusProvider;
 import com.locaris.services.ArchiveService;
 import com.locaris.services.BarcodeService;
 import com.locaris.services.CirculationService;
@@ -25,6 +27,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Path;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
 
@@ -1073,6 +1076,65 @@ class LocarisTuiSmokeTest {
         assertTrue(adminView.contains("Alt+A archive"), adminView);
         assertTrue(adminView.contains("a archive"), adminView);
         assertTrue(adminView.contains("d delete"), adminView);
+    }
+
+    @Test
+    void syncScreenSlotAppearsOnlyForSyncCapableRoles() throws Exception {
+        Storage storage = new Storage(dataDir);
+        storage.initialize();
+        AuthenticationService auth = new AuthenticationService(storage);
+        PatientService patients = new PatientService(storage);
+        ShelfService shelves = new ShelfService(storage);
+        ArchiveService archive = new ArchiveService(storage, patients, shelves);
+        CirculationService circulation = new CirculationService(storage, archive);
+        DashboardService dashboard = new DashboardService(storage, shelves);
+        EmployeeService employees = new EmployeeService(storage);
+        Employee admin = employees.ensureBootstrapAdmin("admin", "Records Administrator", "admin123", "LOCARIS1");
+        employees.create(admin, "dr.who", "Dr. Who", Roles.DOCTOR, "H-61", "Ward A",
+                "Mon-Fri", "doctor123", "recover123");
+        PolicyService policies = new PolicyService(storage);
+        NotificationService notifications = new NotificationService(storage);
+        MissingService missing = new MissingService(storage, archive, notifications, policies,
+                java.time.Clock.systemDefaultZone());
+        RequestService requests = new RequestService(storage, archive, policies, notifications,
+                java.time.Clock.systemDefaultZone());
+        circulation.setRequestHook(requests);
+        BarcodeService barcodes = new BarcodeService(dataDir, archive);
+        LocarisTui tui = new LocarisTui(new Config(), storage, auth, patients, shelves, archive,
+                circulation, dashboard, employees, policies, notifications, missing, requests, barcodes);
+        boolean[] synced = {false};
+        tui.setSyncStatusProvider(new SyncStatusProvider() {
+            @Override
+            public SyncStatus status() {
+                return new SyncStatus("decentralized", "node-1", true, "file:///tmp/bare.git",
+                        "ok", Instant.EPOCH, false, "");
+            }
+
+            @Override
+            public void syncNow() {
+                synced[0] = true;
+            }
+        });
+        tui.update(new WindowSizeMessage(120, 34));
+
+        // Doctor: no Sync item, Alt+Y is a no-op.
+        loginAs(tui, "dr.who", "doctor123");
+        String doctor = stripAnsi(tui.view());
+        assertTrue(!doctor.contains("Sync status"), doctor);
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'y'}, true)));
+        assertTrue(stripAnsi(tui.view()).contains("FIND FOLDER"), tui.view());
+        logout(tui);
+
+        // Administrator: Y Sync status in the menu, Alt+Y opens it, s syncs.
+        loginAs(tui, "admin", "admin123");
+        assertTrue(stripAnsi(tui.view()).contains("Y Sync status"), tui.view());
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'y'}, true)));
+        String syncView = stripAnsi(tui.view());
+        assertTrue(syncView.contains("SYNC STATUS"), syncView);
+        assertTrue(syncView.contains("file:///tmp/bare.git"), syncView);
+        assertTrue(syncView.contains("s sync now"), syncView);
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'s'})));
+        assertTrue(synced[0], "Admin pressing s on the Sync screen must run syncNow");
     }
 
     private static void loginAs(LocarisTui tui, String username, String password) {

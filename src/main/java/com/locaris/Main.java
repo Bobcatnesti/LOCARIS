@@ -31,19 +31,19 @@ public class Main {
                     Single.start(config);
                     break;
                 case "centralized": {
-                    boolean portAvailable = checkPort(config);
-                    if (!portAvailable) {
-                        throw new IllegalStateException("Port " + config.nodePort + " is unavailable.");
+                    // Only a listening master binds a port; clients connect outbound.
+                    if (!config.isCentralizedClient()) {
+                        boolean portAvailable = checkPort(config);
+                        if (!portAvailable) {
+                            throw new IllegalStateException("Port " + config.nodePort + " is unavailable.");
+                        }
                     }
-                    Centralized.start();
+                    Centralized.start(config);
                     break;
                 }
                 case "decentralized": {
-                    boolean portAvailable = checkPort(config);
-                    if (!portAvailable) {
-                        throw new IllegalStateException("Port " + config.nodePort + " is unavailable.");
-                    }
-                    Decentralized.start();
+                    // JGit sync uses a file/remote transport, not a local listener.
+                    Decentralized.start(config);
                     break;
                 }
                 default:

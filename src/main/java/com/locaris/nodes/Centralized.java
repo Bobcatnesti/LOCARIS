@@ -1,9 +1,23 @@
 package com.locaris.nodes;
 
-/** Future storage/communication seam. Not implemented in this release. */
+import com.locaris.Config;
+import com.locaris.core.LocarisApplication;
+
+import java.io.IOException;
+
+/**
+ * Centralized mode entry point: the master role serves records (Phase 7,
+ * {@code CentralServer}); the client role runs the normal TUI against a
+ * remote store composed by ModeStores.
+ */
 public class Centralized {
-    public static void start() {
-        throw new UnsupportedOperationException(
-                "Centralized mode is not implemented in this release; run with LOCARIS_MODE=single.");
+    public static void start(Config config) throws IOException {
+        if (config.isCentralizedClient()) {
+            try (LocarisApplication application = LocarisApplication.initialize(config)) {
+                application.run();
+            }
+            return;
+        }
+        com.locaris.sync.remote.CentralServer.start(config);
     }
 }

@@ -3,7 +3,9 @@ package com.locaris;
 import java.net.URL;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Locale;
+import java.util.function.Function;
 
 /**
  * Runtime configuration for a LOCARIS node.
@@ -25,9 +27,28 @@ public final class Config {
     public final String nodeDir;
     public final String dataMode;
     public final boolean debug;
+    /** JGit remote for decentralized mode (blank = local-only repository); unused in single mode. */
+    public final String gitRemote;
+    /** Extra sync peers for decentralized mode (comma-separated env); unused in single mode. */
+    public final List<String> syncPeers;
+    /** Minutes between background syncs in network modes; single mode never syncs. */
+    public final int syncIntervalMinutes;
+    /** Centralized role: {@code master} (default, serves) or {@code client} (connects to a master). */
+    public final String centralizedRole;
+    /** Master host a centralized client connects to (defaults to this node's IP). */
+    public final String masterHost;
+    /** Master port a centralized client connects to (default 6403). */
+    public final int masterPort;
     private final boolean dataDirConfigured;
+    private final Function<String, String> envLookup;
 
     public Config() {
+        this(System::getenv);
+    }
+
+    /** Injectable environment for tests; production code uses {@link #Config()}. */
+    Config(Function<String, String> env) {
+        this.envLookup = env;
         this.mode = parseMode(envTrimmed("LOCARIS_MODE"));
         this.dataMode = parseDataMode(envTrimmed("LOCARIS_DATA_MODE"));
 
@@ -51,12 +72,80 @@ public final class Config {
         this.nodeDir = dataDirConfigured ? configuredDataDir : "./data";
 
         this.debug = parseDebug(envTrimmed("LOCARIS_DEBUG"));
+        this.gitRemote = parseGitRemote(envTrimmed("LOCARIS_GIT_REMOTE"));
+        this.syncPeers = parseSyncPeers(envTrimmed("LOCARIS_SYNC_PEERS"));
+        this.syncIntervalMinutes = parseSyncIntervalMinutes(
+                envTrimmed("LOCARIS_SYNC_INTERVAL_MINUTES"), isSingleMode());
+        this.centralizedRole = parseCentralizedRole(envTrimmed("LOCARIS_CENTRALIZED_ROLE"));
+        String configuredMasterHost = envTrimmed("LOCARIS_MASTER_HOST");
+        this.masterHost = configuredMasterHost == null || configuredMasterHost.isBlank()
+                ? this.nodeIp : configuredMasterHost;
+        this.masterPort = parsePort(envTrimmed("LOCARIS_MASTER_PORT"));
     }
 
     /** Reads an environment value once, trimmed; null when unset. */
-    private static String envTrimmed(String name) {
-        String value = System.getenv(name);
+    private String envTrimmed(String name) {
+        String value = envLookup.apply(name);
         return value == null ? null : value.trim();
+    }
+
+    /** Parses {@code LOCARIS_GIT_REMOTE}; unset/blank means local-only (empty). */
+    public static String parseGitRemote(String value) {
+        return value == null ? "" : value.trim();
+    }
+
+    /** Parses {@code LOCARIS_SYNC_PEERS} (comma-separated); blank entries are dropped. */
+    public static List<String> parseSyncPeers(String value) {
+        if (value == null || value.isBlank()) {
+            return List.of();
+        }
+        List<String> peers = new java.util.ArrayList<>();
+        for (String peer : value.split(",")) {
+            String trimmed = peer.trim();
+            if (!trimmed.isEmpty()) {
+                peers.add(trimmed);
+            }
+        }
+        return List.copyOf(peers);
+    }
+
+    /**
+     * Parses {@code LOCARIS_SYNC_INTERVAL_MINUTES} (1–1440, default 5).
+     * Single Mode never syncs, so an invalid value there falls back to
+     * the default instead of blocking startup; network modes fail loudly.
+     */
+    public static int parseSyncIntervalMinutes(String value, boolean singleMode) {
+        if (value == null || value.isBlank()) {
+            return 5;
+        }
+        try {
+            int minutes = Integer.parseInt(value.trim());
+            if (minutes < 1 || minutes > 1440) {
+                throw new IllegalArgumentException(
+                        "LOCARIS_SYNC_INTERVAL_MINUTES must be between 1 and 1440, was: " + value);
+            }
+            return minutes;
+        } catch (NumberFormatException invalid) {
+            if (singleMode) {
+                return 5;
+            }
+            throw new IllegalArgumentException(
+                    "LOCARIS_SYNC_INTERVAL_MINUTES must be an integer between 1 and 1440, was: " + value,
+                    invalid);
+        }
+    }
+
+    /** Parses {@code LOCARIS_CENTRALIZED_ROLE}; unset/blank means master. */
+    public static String parseCentralizedRole(String value) {
+        if (value == null || value.isBlank()) {
+            return "master";
+        }
+        String normalized = value.trim().toLowerCase(Locale.ROOT);
+        if (!normalized.equals("master") && !normalized.equals("client")) {
+            throw new IllegalArgumentException(
+                    "LOCARIS_CENTRALIZED_ROLE must be 'master' or 'client', was: " + value);
+        }
+        return normalized;
     }
 
     /** Parses {@code LOCARIS_MODE}; unset/blank means single mode. */
@@ -154,6 +243,19 @@ public final class Config {
 
     public boolean isSingleMode() {
         return "single".equals(mode);
+    }
+
+    public boolean isDecentralizedMode() {
+        return "decentralized".equals(mode);
+    }
+
+    public boolean isCentralizedMode() {
+        return "centralized".equals(mode);
+    }
+
+    /** Centralized client connects to a master; the master role itself serves and runs no TUI. */
+    public boolean isCentralizedClient() {
+        return isCentralizedMode() && "client".equals(centralizedRole);
     }
 
     /** Demo mode auto-generates the fictional demo dataset on startup. */

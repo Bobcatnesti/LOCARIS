@@ -3,7 +3,7 @@
 **Saved:** 2026-12-13
 **Status:** Approved direction; **Phase 1 (Logs rename) and Phase 2
 (role workspaces + D8–D10 service changes) implemented 2026-12-13** —
-`mvn -o clean verify`: 139 tests, 0 failures. Demo dataset scaled down
+`mvn -o clean verify`: 144 tests, 0 failures. Demo dataset scaled down
 the same day (78 employees / 100 folders).
 **§5.0 verified role-capability list locked 2026-12-13** (service-enforced
 today). Three follow-up decisions locked the same day (D8–D10, §10.6–§10.8
@@ -536,6 +536,17 @@ change.** Only composition (`LocarisApplication`, `nodes.*`), the
 
 **Done when:** Single Mode behavior/tests identical; unit tests cover
 config parsing and composition selection.
+**Status 2026-12-13:** done — `ModeStores.Composed` composition in
+`LocarisApplication` (RecordStore + optional local Storage + sync
+provider/lifecycle), `SyncStatus`/`SyncStatusProvider`, Sync screen
+slot (`ScreenId.SYNC`, `Y` menu key / `Alt+Y`, Admin sync-now,
+Officer read-only, hidden in Single), `nodes.*.start(Config)`, Main
+port-check only for a listening master, `RecordStore` JSON-object
+defaults with `PolicyService` on the interface, config additions
+(`LOCARIS_GIT_REMOTE`, `LOCARIS_SYNC_PEERS`,
+`LOCARIS_SYNC_INTERVAL_MINUTES`, `LOCARIS_CENTRALIZED_ROLE`,
+`LOCARIS_MASTER_HOST/PORT`) with env-injectable `Config` for tests.
+144 tests green.
 
 ### Phase 6 — Decentralized mode with JGit
 
@@ -659,6 +670,6 @@ behavior documented and tested at the store level.
 - [x] **Phase 2** — `Capability`, role-filtered menu/dashboard/shortcuts, Logs scoping, visibility tests, Clerk/Nurse demo logins (2026-12-13; + D8–D10 service changes; demo scaled to 78 employees/100 folders)
 - [x] **Phase 3** — Split `LocarisTui` into shell + screen/form modules (2026-12-13 first extraction: TuiRender/DashboardCards/MenuBarRenderer/FooterBar/ScreenId/ScreenDef; screen bodies remain behind routing in shell)
 - [x] **Phase 4** — Per-role dashboard queries (landed in Phase 2 per D10), unverified-clinical notice (Phase 2), docs + screenshots (2026-12-13: header profile line at tall heights, USER_GUIDE roles section, `docs/screenshots/10-role-*-120x34.txt` per role)
-- [ ] **Phase 5** — Sync seams: composition, `SyncStatus`, reserved Sync slot, config (no live modes)
+- [x] **Phase 5** — Sync seams: composition, `SyncStatus`, reserved Sync slot, config (2026-12-13)
 - [ ] **Phase 6** — Decentralized JGit store + sync, layout POC gate, two-node tests
 - [ ] **Phase 7** — Centralized remote store (design gate first)

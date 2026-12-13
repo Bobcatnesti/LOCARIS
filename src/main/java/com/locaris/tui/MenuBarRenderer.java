@@ -21,7 +21,7 @@ final class MenuBarRenderer {
             int used = "MENU".length();
             boolean selectedFitted = false;
             for (int i = 0; i < visible.size(); i++) {
-                String key = i == 9 ? "0" : String.valueOf(i + 1);
+                String key = i == 9 ? "0" : i > 9 ? "Y" : String.valueOf(i + 1);
                 String token = String.format(" %s %s ", key, visible.get(i).label());
                 int separator = i == 0 ? 1 : 2;
                 if (used + separator + token.length() > innerWidth) {
@@ -39,7 +39,7 @@ final class MenuBarRenderer {
                 // The selected screen's token fell past the fitted prefix
                 // (screens 5-10 at narrow widths): show just the label and
                 // that token instead of omitting the selection entirely.
-                String key = screen == 9 ? "0" : String.valueOf(screen + 1);
+                String key = screen == 9 ? "0" : screen > 9 ? "Y" : String.valueOf(screen + 1);
                 String token = String.format(" %s %s ", key, visible.get(screen).label());
                 int separator = 1;
                 if ("MENU".length() + separator + token.length() <= innerWidth) {
@@ -53,7 +53,7 @@ final class MenuBarRenderer {
         StringBuilder body = new StringBuilder();
         int currentWidth = 0;
         for (int i = 0; i < visible.size(); i++) {
-            String key = i == 9 ? "0" : String.valueOf(i + 1);
+            String key = i == 9 ? "0" : i > 9 ? "Y" : String.valueOf(i + 1);
             String token = String.format(" %s %s ", key, visible.get(i).label());
             int tokenWidth = token.length();
             int separatorWidth = currentWidth == 0 ? 0 : 2;

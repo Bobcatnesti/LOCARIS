@@ -65,7 +65,7 @@ public final class PolicyService {
 
     private static final Policies DEFAULTS = new Policies(3, 7, 7, 6, 24, 24, 50, 60, 3);
 
-    private final Storage storage;
+    private final com.locaris.storage.RecordStore storage;
     private final Clock clock;
     private Policies cachedPolicies;
     private String cachedStamp;
@@ -75,6 +75,10 @@ public final class PolicyService {
     }
 
     public PolicyService(Storage storage, Clock clock) {
+        this((com.locaris.storage.RecordStore) storage, clock);
+    }
+
+    public PolicyService(com.locaris.storage.RecordStore storage, Clock clock) {
         this.storage = storage;
         this.clock = clock == null ? Clock.systemDefaultZone() : clock;
     }
@@ -322,14 +326,14 @@ public final class PolicyService {
     }
 
     private void write(Policies policies) throws IOException {
-        ObjectNode node = storage.getMapper().createObjectNode();
+        ObjectNode node = storage.mapper().createObjectNode();
         values(policies).forEach(node::put);
-        storage.write(path(), node);
+        storage.writeJson(path(), node);
         cachedPolicies = policies;
         cachedStamp = stampOf(path());
     }
 
     private Path path() {
-        return storage.getPath("config", FILE);
+        return storage.resolvePath("config", FILE);
     }
 }

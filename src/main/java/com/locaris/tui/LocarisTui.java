@@ -19,6 +19,7 @@ import com.locaris.models.LogEntry;
 import com.locaris.modules.Logs;
 import com.locaris.modules.Storage;
 import com.locaris.storage.RecordStore;
+import com.locaris.sync.SyncStatusProvider;
 import com.locaris.modules.auth.AuthenticationService;
 import com.locaris.services.ArchiveService;
 import com.locaris.services.BarcodeService;
@@ -85,7 +86,8 @@ public final class LocarisTui implements Model {
             new ScreenDef(ScreenId.ARCHIVE, "Archive"),
             new ScreenDef(ScreenId.LOGS, "Logs"),
             new ScreenDef(ScreenId.PATIENTS, "Patients"),
-            new ScreenDef(ScreenId.EMPLOYEES, "Employees"));
+            new ScreenDef(ScreenId.EMPLOYEES, "Employees"),
+            new ScreenDef(ScreenId.SYNC, "Sync status"));
 
     private enum AuthView { LOGIN, REGISTER, RECOVER }
     private enum FormKind { NONE, PATIENT, SHELF, CHECKOUT, RETURN, TRANSFER, EMPLOYEE, POLICY, REQUEST, RELEASE }
@@ -107,6 +109,7 @@ public final class LocarisTui implements Model {
     private final RequestService requests;
     private final BarcodeService barcodes;
     private final DashboardCards dashboardCards;
+    private SyncStatusProvider syncProvider;
 
     private AuthView authView = AuthView.LOGIN;
     private TextInput[] authInputs = new TextInput[0];
@@ -188,6 +191,8 @@ public final class LocarisTui implements Model {
                     case SHELVES, PATIENTS -> capabilities.contains(Capability.MANAGE_FOLDERS);
                     case ARCHIVE -> capabilities.contains(Capability.ARCHIVE);
                     case EMPLOYEES -> capabilities.contains(Capability.MANAGE_EMPLOYEES);
+                    case SYNC -> syncProvider != null
+                            && capabilities.contains(Capability.VIEW_SYNC_STATUS);
                     default -> true;
                 })
                 .toList();
@@ -198,6 +203,11 @@ public final class LocarisTui implements Model {
         List<ScreenDef> visible = visibleScreens();
         int index = Math.max(0, Math.min(visible.size() - 1, screen));
         return visible.get(index).id();
+    }
+
+    /** Installs the mode's sync provider (null in Single Mode hides the Sync screen). */
+    public void setSyncStatusProvider(SyncStatusProvider provider) {
+        this.syncProvider = provider;
     }
 
     private int screenIndex(ScreenId id) {
@@ -530,7 +540,7 @@ public final class LocarisTui implements Model {
     }
 
     private static boolean isAltShortcut(String key) {
-        return List.of("alt+n", "alt+s", "alt+p", "alt+m", "alt+i", "alt+q", "alt+a").contains(key);
+        return List.of("alt+n", "alt+s", "alt+p", "alt+m", "alt+i", "alt+q", "alt+a", "alt+y").contains(key);
     }
 
     private boolean isFormDirty() {
@@ -562,6 +572,7 @@ public final class LocarisTui implements Model {
             case "alt+p" -> Capability.OPERATIONAL_POLICIES.allows(user);
             case "alt+m" -> Capability.HANDLE_MISSING.allows(user);
             case "alt+a" -> Capability.ARCHIVE.allows(user);
+            case "alt+y" -> syncProvider != null && Capability.VIEW_SYNC_STATUS.allows(user);
             default -> true; // alt+i inbox, alt+q logout: every signed-in role
         };
     }
@@ -586,6 +597,8 @@ public final class LocarisTui implements Model {
             logout();
         } else if ("alt+a".equals(key)) {
             openCandidates();
+        } else if ("alt+y".equals(key)) {
+            jumpToScreen(ScreenId.SYNC);
         }
     }
 
@@ -674,6 +687,12 @@ public final class LocarisTui implements Model {
                     if ("n".equals(key)) startEmployeeForm(null);
                     else if ("enter".equals(key) || "e".equals(key)) startEmployeeForm(selectedEmployee());
                     else if ("a".equals(key)) toggleSelectedEmployee();
+                }
+                case SYNC -> {
+                    if ("s".equals(key) && Roles.isAdmin(user) && syncProvider != null) {
+                        syncProvider.syncNow();
+                        showSuccess("Sync completed: " + syncProvider.status().lastResult());
+                    }
                 }
                 default -> {
                 }
@@ -1592,6 +1611,14 @@ public final class LocarisTui implements Model {
             if (digit == 0) return visibleCount > 9 ? 9 : null;
             if (digit >= 1 && digit <= visibleCount) return digit - 1;
         }
+        if ("y".equals(key)) {
+            List<ScreenDef> visible = visibleScreens();
+            for (int i = 0; i < visible.size(); i++) {
+                if (visible.get(i).id() == ScreenId.SYNC) {
+                    return i;
+                }
+            }
+        }
         return null;
     }
 
@@ -1994,6 +2021,7 @@ public final class LocarisTui implements Model {
             case LOGS -> logsBody();
             case PATIENTS -> patientsBody();
             case EMPLOYEES -> employeesBody();
+            case SYNC -> syncBody();
             };
         }
         if (pendingAction != PendingAction.NONE) {
@@ -2257,6 +2285,31 @@ public final class LocarisTui implements Model {
                 + "\n" + TuiStyles.ARCHIVE_STYLE.render("* archived: searchable; restore before checkout");
     }
 
+    private String syncBody() {
+        if (syncProvider == null) {
+            return TuiStyles.HELP.render("Sync is not configured in this mode.")
+                    + "\n\n" + TuiStyles.keyHints("Esc menu");
+        }
+        var status = syncProvider.status();
+        StringBuilder body = new StringBuilder();
+        body.append("Mode          ").append(status.mode()).append("\n");
+        body.append("Node          ").append(status.nodeId()).append("\n");
+        body.append("Remote        ")
+                .append(status.remote().isBlank() ? "(local only)" : status.remote()).append("\n");
+        body.append("Last sync     ")
+                .append(status.lastSyncAt() == null ? "-" : status.lastSyncAt().toString()).append("\n");
+        body.append("Result        ").append(status.lastResult()).append("\n");
+        body.append("Conflict      ").append(status.conflict()
+                ? TuiStyles.CRIT_STYLE.render("YES — resolve before syncing again")
+                : "none").append("\n");
+        if (!status.detail().isBlank()) {
+            body.append("Detail        ").append(status.detail()).append("\n");
+        }
+        body.append("\n").append(TuiStyles.keyHints(
+                Roles.isAdmin(user) ? "s sync now  Esc menu" : "Esc menu"));
+        return body.toString();
+    }
+
     private String logsBody() throws IOException {
         refreshTable();
         List<LogEntry> rows = logEntries();
@@ -2359,7 +2412,9 @@ public final class LocarisTui implements Model {
     }
 
     private String footer() {
-        return FooterBar.render(user, notice, noticeStyle, compactLayout, width);
+        boolean showSync = syncProvider != null
+                && Capability.VIEW_SYNC_STATUS.allows(user);
+        return FooterBar.render(user, notice, noticeStyle, compactLayout, width, showSync);
     }
 
     /** Truncates a styled string to a visible width, keeping ANSI sequences intact. */

@@ -13,7 +13,8 @@ final class FooterBar {
     }
 
     public static String render(com.locaris.models.Employee user, String notice,
-                                Style noticeStyle, boolean compactLayout, int width) {
+                                Style noticeStyle, boolean compactLayout, int width,
+                                boolean showSyncHint) {
         // Colorize each shortcut group explicitly: keyHints() splits groups
         // on double spaces, but this line is single-spaced, which would
         // otherwise leave everything after the first token in one color.
@@ -36,6 +37,9 @@ final class FooterBar {
         hintParts.add(TuiStyles.keyHints("q queue"));
         if (Capability.ARCHIVE.allows(user)) {
             hintParts.add(TuiStyles.keyHints("Alt+A archive"));
+        }
+        if (showSyncHint) {
+            hintParts.add(TuiStyles.keyHints("Alt+Y sync"));
         }
         hintParts.add(TuiStyles.keyHints("Alt+Q logout"));
         String help = String.join(" ", hintParts);

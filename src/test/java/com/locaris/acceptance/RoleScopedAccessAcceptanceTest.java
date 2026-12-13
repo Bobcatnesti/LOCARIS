@@ -110,6 +110,7 @@ class RoleScopedAccessAcceptanceTest {
         assertTrue(officer.contains(Capability.OPERATIONAL_POLICIES));
         assertTrue(officer.contains(Capability.RELEASE_HOLD));
         assertTrue(officer.contains(Capability.MARK_FOUND));
+        assertTrue(officer.contains(Capability.VIEW_SYNC_STATUS));
 
         Set<Capability> clerk = Capability.of(employee(Roles.CLERK, true, true));
         assertTrue(clerk.contains(Capability.MANAGE_FOLDERS));

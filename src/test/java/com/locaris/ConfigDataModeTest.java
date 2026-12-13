@@ -1,9 +1,17 @@
 package com.locaris;
 
+import com.locaris.modules.Storage;
+import com.locaris.storage.ModeStores;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -12,6 +20,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * manually) vs demo (auto-generated fictional dataset on startup).
  */
 class ConfigDataModeTest {
+    @TempDir
+    Path dataDir;
+
     @Test
     void unsetOrBlankDefaultsToProduction() {
         assertEquals(Config.DATA_MODE_PRODUCTION, Config.parseDataMode(null));
@@ -73,6 +84,72 @@ class ConfigDataModeTest {
         assertFalse(Config.parseDebug("0"));
         assertFalse(Config.parseDebug("no"));
         assertFalse(Config.parseDebug("off"));
+    }
+
+    @Test
+    void syncAndCentralizedConfigParsing() {
+        assertEquals("", Config.parseGitRemote(null));
+        assertEquals("", Config.parseGitRemote("   "));
+        assertEquals("file:///srv/locaris.git", Config.parseGitRemote(" file:///srv/locaris.git "));
+
+        assertEquals(List.of(), Config.parseSyncPeers(null));
+        assertEquals(List.of(), Config.parseSyncPeers(" , ,"));
+        assertEquals(List.of("peer-a", "peer-b"), Config.parseSyncPeers(" peer-a ,, peer-b "));
+
+        assertEquals(5, Config.parseSyncIntervalMinutes(null, false));
+        assertEquals(10, Config.parseSyncIntervalMinutes(" 10 ", false));
+        assertEquals(5, Config.parseSyncIntervalMinutes("abc", true),
+                "Single Mode never syncs: invalid interval falls back instead of blocking startup");
+        assertThrows(IllegalArgumentException.class,
+                () -> Config.parseSyncIntervalMinutes("abc", false));
+        assertThrows(IllegalArgumentException.class,
+                () -> Config.parseSyncIntervalMinutes("0", false));
+
+        assertEquals("master", Config.parseCentralizedRole(null));
+        assertEquals("client", Config.parseCentralizedRole(" CLIENT "));
+        assertThrows(IllegalArgumentException.class, () -> Config.parseCentralizedRole("worker"));
+    }
+
+    @Test
+    void envInjectedConfigReadsSyncDefaultsAndMasterFallbacks() {
+        Config config = new Config(Map.of(
+                "LOCARIS_DATA_DIR", dataDir.toString(),
+                "LOCARIS_NODE_IP", "10.0.0.9")::get);
+        assertEquals("", config.gitRemote);
+        assertEquals(List.of(), config.syncPeers);
+        assertEquals(5, config.syncIntervalMinutes);
+        assertEquals("master", config.centralizedRole);
+        assertEquals("10.0.0.9", config.masterHost, "Master host defaults to this node's IP");
+        assertEquals(6403, config.masterPort);
+        assertFalse(config.isCentralizedClient());
+
+        Config decentralized = new Config(Map.of(
+                "LOCARIS_MODE", "decentralized",
+                "LOCARIS_DATA_DIR", dataDir.toString(),
+                "LOCARIS_GIT_REMOTE", " file:///srv/bare.git ",
+                "LOCARIS_SYNC_INTERVAL_MINUTES", "15")::get);
+        assertEquals("file:///srv/bare.git", decentralized.gitRemote);
+        assertEquals(15, decentralized.syncIntervalMinutes);
+        assertTrue(decentralized.isDecentralizedMode());
+    }
+
+    @Test
+    void invalidSyncIntervalInNetworkModeFailsConstruction() {
+        assertThrows(IllegalArgumentException.class, () -> new Config(Map.of(
+                "LOCARIS_MODE", "decentralized",
+                "LOCARIS_SYNC_INTERVAL_MINUTES", "abc")::get));
+    }
+
+    @Test
+    void modeStoresSingleComposesLocalStorageWithoutSync() throws Exception {
+        Config config = new Config(Map.of("LOCARIS_DATA_DIR", dataDir.toString())::get);
+        ModeStores.Composed composed = ModeStores.create(config);
+        assertTrue(composed.store() instanceof Storage);
+        assertEquals(composed.store(), composed.localStorage());
+        assertNull(composed.syncProvider());
+        assertNull(composed.syncLifecycle());
+        assertThrows(IllegalArgumentException.class,
+                () -> ModeStores.create(new Config(Map.of("LOCARIS_MODE", "bogus")::get)));
     }
 
     @Test

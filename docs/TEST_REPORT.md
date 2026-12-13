@@ -6,7 +6,7 @@
 
 ## Result
 
-`BUILD SUCCESS` — **139 tests run, 0 failures, 0 errors, 0 skipped**. The shaded
+`BUILD SUCCESS` — **144 tests run, 0 failures, 0 errors, 0 skipped**. The shaded
 package `target/locaris-1.0-SNAPSHOT.jar` is produced with
 `com.locaris.Main` as the manifest main class.
 
@@ -32,11 +32,11 @@ package `target/locaris-1.0-SNAPSHOT.jar` is produced with
 | `LegacyRecordCompatibilityTest` | 2 | Pre-existing JSON shapes load with safe defaults, missing/null timestamps load as EPOCH |
 | `SingleModePersistenceTest` | 14 | JSON persistence across reopen, checkout/return/overdue, ward transfer (route/runner recorded, borrower+loan preserved; on-shelf/blank-destination/mismatched-from-ward rejected), hashing/auth (incl. legacy 120k-iteration hashes), corrupt-file failures (failed initialize creates no new backup snapshot; torn last audit line tolerated incl. byte-torn UTF-8 tails, corrupt middle line rejected), shutdown backup set, JSON-null element filtering |
 | `DemoDataSeederAcceptanceTest` | 2 | Deterministic demo dataset (78 employees, 12 shelves, 100 folders, 6 seeded requests), idempotent rerun, user-returned/restored folders stay on shelf after reseed |
-| `LocarisTuiSmokeTest` | 29 | Login frame, sign-in/navigation, patient rollback on bad folder, delete confirmation, employee creation, policy form shortcut (`Alt+P`), missing dashboard/inbox shortcuts, request queue + label export (`b`, `q`), archive candidates approval (`Alt+A`, Space-select, approve selected/all), future-date-of-birth patient-edit rejection, scanned-number search, per-role workspaces (Doctor/Clerk/Admin menus, cards, shortcuts), rendering at 80×24 and 120×34 with no line wider than the terminal |
+| `LocarisTuiSmokeTest` | 30 | Login frame, sign-in/navigation, patient rollback on bad folder, delete confirmation, employee creation, policy form shortcut (`Alt+P`), missing dashboard/inbox shortcuts, request queue + label export (`b`, `q`), archive candidates approval (`Alt+A`, Space-select, approve selected/all), future-date-of-birth patient-edit rejection, scanned-number search, per-role workspaces (Doctor/Clerk/Admin menus, cards, shortcuts), sync status slot, rendering at 80×24 and 120×34 with no line wider than the terminal |
 | `SingleInstanceLockTest` | 2 | Single-instance lock per data directory (second acquire fails clearly; reacquire after release works) |
 | `ShutdownRaceGuardTest` | 5 | tui4j command-executor shutdown race guard: only the late-resize `RejectedExecutionException` from `CommandExecutor` on exit is suppressed |
-| `ConfigDataModeTest` | 8 | `LOCARIS_DATA_MODE` parsing: production default, demo accepted case-insensitively, unknown values rejected, plus env parsing for blank mode (`single`), trimmed/blank data dir, debug truthy spellings, and blank/trimmed port (default 6403) |
-| **Total** | **139** | |
+| `ConfigDataModeTest` | 12 | `LOCARIS_DATA_MODE` parsing: production default, demo accepted case-insensitively, unknown values rejected, plus env parsing for blank mode (`single`), trimmed/blank data dir, debug truthy spellings, blank/trimmed port (default 6403), sync interval/git-remote/peers/centralized-role parsing, ModeStores single composition |
+| **Total** | **144** | |
 
 ## Manual acceptance script mapping
 

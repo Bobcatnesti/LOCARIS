@@ -1,9 +1,15 @@
 package com.locaris.nodes;
 
-/** Future storage/communication seam. Not implemented in this release. */
+import com.locaris.Config;
+import com.locaris.core.LocarisApplication;
+
+import java.io.IOException;
+
+/** Decentralized (JGit) mode entry point; composition lives in ModeStores/JGitMode. */
 public class Decentralized {
-    public static void start() {
-        throw new UnsupportedOperationException(
-                "Decentralized mode is not implemented in this release; run with LOCARIS_MODE=single.");
+    public static void start(Config config) throws IOException {
+        try (LocarisApplication application = LocarisApplication.initialize(config)) {
+            application.run();
+        }
     }
 }

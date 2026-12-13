@@ -642,4 +642,24 @@ public class Storage implements RecordStore {
         return mapper.copy();
     }
 
+    @Override
+    public JsonNode readJson(Path path) throws IOException {
+        return read(path);
+    }
+
+    @Override
+    public void writeJson(Path path, JsonNode data) throws IOException {
+        write(path, data);
+    }
+
+    @Override
+    public Path resolvePath(String directory, String filename) {
+        return getPath(directory, filename);
+    }
+
+    @Override
+    public ObjectMapper mapper() {
+        return getMapper();
+    }
+
 }
