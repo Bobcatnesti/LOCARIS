@@ -129,7 +129,7 @@ mvn exec:java -Dexec.mainClass=com.locaris.Main
 | File | Role |
 |---|---|
 | `src/main/java/com/locaris/tui/LocarisTui.java` | TUI model/update/view (2,300+ lines) |
-| `src/main/java/com/locaris/core/LocarisApplication.java` | wiring, instance lock, scheduler, demo hook |
+| `src/main/java/com/locaris/nodes/LocarisApplication.java` + `BackendSession.java` | backend composition/lifecycle in `nodes` (front/back split), instance lock, scheduler, demo hook; frontend-only `LocarisTui` consumes `BackendSession` |
 | `src/main/java/com/locaris/core/DemoDataSeeder.java` | demo dataset generation |
 | `src/main/java/com/locaris/modules/Storage.java` | JSON persistence, caches, backups |
 | `src/main/java/com/locaris/services/*.java` | business services (see each file's javadoc) |

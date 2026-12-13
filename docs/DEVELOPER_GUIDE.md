@@ -118,12 +118,13 @@ src/main/java/com/locaris/
 ├── Main.java                     process entry, mode dispatch, top-level failure reporting
 ├── Config.java                   environment configuration and path/port parsing
 ├── core/
-│   ├── LocarisApplication.java   dependency composition, TUI launch, shutdown backup
 │   └── DemoDataSeeder.java       optional fictional data setup
-├── nodes/
-│   ├── Single.java               implemented local mode launcher
-│   ├── Centralized.java          currently empty placeholder
-│   └── Decentralized.java        currently empty placeholder
+├── nodes/                        backend package (front/back split): mode entry points + composition
+│   ├── LocarisApplication.java   backend composition/lifecycle, instance lock, scheduler, shutdown backup
+│   ├── BackendSession.java       backend session handed to the frontend-only TUI (no TUIBackend type)
+│   ├── Single.java               local mode launcher (backend session + frontend)
+│   ├── Centralized.java          master server or client launcher
+│   └── Decentralized.java        JGit mode launcher (backend session + frontend)
 ├── models/                       immutable domain records and status enum
 ├── storage/RecordStore.java      persistence interface / service-facing boundary
 ├── modules/
@@ -168,7 +169,7 @@ Configuration comes from environment variables; the Java code does not automatic
 
 ### `LocarisApplication` and `Single`
 
-`Single.start(config)` owns the app in try-with-resources. `LocarisApplication.initialize(config)` rejects unsupported modes, initializes storage, creates the default account if there are no employees, constructs services, and returns a composed application. `run()` creates `LocarisTui` and starts TUI4J with its alternate screen. `close()` asks storage for a shutdown backup. This composition root is the right place to wire a new service into the TUI.
+`Single.start(config)` owns the app in try-with-resources. `nodes.LocarisApplication.initialize(config)` composes the mode's backend via `ModeStores` (storage, services, sync provider/lifecycle), creates the default account if there are no employees, packs everything into `nodes.BackendSession`, and returns the backend runtime. `run()` hands that session to the frontend-only `LocarisTui` (its primary constructor takes a `BackendSession`; the former 14-service constructor remains as a delegating test harness) and starts TUI4J with its alternate screen. `close()` asks local storage for a shutdown backup. This composition root (in `nodes`, the backend package — there is intentionally no `TUIBackend` type) is the right place to wire a new service into the frontend.
 
 ## 5. Domain model
 

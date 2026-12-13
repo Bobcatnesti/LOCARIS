@@ -2,6 +2,7 @@ package com.locaris.core;
 
 import com.locaris.Config;
 import com.locaris.identity.Roles;
+import com.locaris.nodes.LocarisApplication;
 import com.locaris.identity.UuidGenerator;
 import com.locaris.models.Employee;
 import com.locaris.models.FolderRecord;
@@ -94,7 +95,7 @@ public final class DemoDataSeeder {
     }
 
     /** Seeds assuming the caller already holds the data directory's instance lock. */
-    static void seedLocked(Path dataDirectory) throws Exception {
+    public static void seedLocked(Path dataDirectory) throws Exception {
         Storage storage = new Storage(dataDirectory);
         // Seeding performs hundreds of whole-file writes; deferring fsync
         // for the duration keeps them fast on any disk while atomic moves

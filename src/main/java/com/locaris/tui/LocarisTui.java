@@ -21,6 +21,7 @@ import com.locaris.modules.Storage;
 import com.locaris.storage.RecordStore;
 import com.locaris.sync.SyncStatusProvider;
 import com.locaris.modules.auth.AuthenticationService;
+import com.locaris.nodes.BackendSession;
 import com.locaris.services.ArchiveService;
 import com.locaris.services.BarcodeService;
 import com.locaris.services.CirculationService;
@@ -151,28 +152,46 @@ public final class LocarisTui implements Model {
     private boolean compactLayout;
     private boolean ultraLayout;
 
+    /**
+     * Frontend boundary (front/back split): the TUI is frontend only and
+     * receives the already-composed backend session from the node entry
+     * point. It does not compose backend services itself.
+     */
+    public LocarisTui(BackendSession backend) {
+        this.config = backend.config();
+        this.storage = backend.store();
+        this.authentication = backend.authentication();
+        this.patients = backend.patients();
+        this.shelves = backend.shelves();
+        this.archive = backend.archive();
+        this.circulation = backend.circulation();
+        this.dashboard = backend.dashboard();
+        this.employees = backend.employees();
+        this.policies = backend.policies();
+        this.notifications = backend.notifications();
+        this.missing = backend.missing();
+        this.requests = backend.requests();
+        this.barcodes = backend.barcodes();
+        this.syncProvider = backend.syncProvider();
+        this.dashboardCards = new DashboardCards(backend.dashboard(), backend.notifications());
+        setupAuth(AuthView.LOGIN);
+        setupQueryInput();
+    }
+
+    /**
+     * Test/legacy harness constructor: adapts the former 14-service
+     * wiring into a {@link BackendSession}. Production code must use
+     * {@link #LocarisTui(BackendSession)} via the node entry points.
+     */
     public LocarisTui(Config config, RecordStore storage, AuthenticationService authentication, PatientService patients,
                       ShelfService shelves, ArchiveService archive, CirculationService circulation,
                       DashboardService dashboard, EmployeeService employees, PolicyService policies,
                       NotificationService notifications, MissingService missing, RequestService requests,
                       BarcodeService barcodes) {
-        this.config = config;
-        this.storage = storage;
-        this.authentication = authentication;
-        this.patients = patients;
-        this.shelves = shelves;
-        this.archive = archive;
-        this.circulation = circulation;
-        this.dashboard = dashboard;
-        this.employees = employees;
-        this.policies = policies;
-        this.notifications = notifications;
-        this.missing = missing;
-        this.requests = requests;
-        this.barcodes = barcodes;
-        this.dashboardCards = new DashboardCards(dashboard, notifications);
-        setupAuth(AuthView.LOGIN);
-        setupQueryInput();
+        this(new BackendSession(config, storage,
+                storage instanceof Storage local ? local : null, null,
+                authentication, patients, shelves, archive, circulation, dashboard, employees,
+                policies, notifications, missing, requests, barcodes));
     }
 
     /**

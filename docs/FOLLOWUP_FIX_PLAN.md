@@ -73,6 +73,16 @@ Done when: `LocarisTui` is a thin shell (≈ ≤700 lines), one file per
 screen under `screens/`, goldens + full smoke green with no behavior
 change. Push grouping: A1+A2, A3, A4, A5, A6 (5 pushes).
 
+**Status 2026-12-13 (front/back first, features later):** A2 part (1)
+done — `core.LocarisApplication` moved to `com.locaris.nodes`, backend
+composition packed into `nodes.BackendSession`, `LocarisTui`'s primary
+constructor now takes a `BackendSession` (legacy 14-arg constructor
+delegates, for the test harness), `run()`/lifecycle/backup go through
+the session. No `TUIBackend.java`. A2 part (2) `ScreenContext` is
+deferred to A3 (it exists to serve extracted screens; building it
+before any screen moves would be dead code). A1/A3–A6 not started —
+no feature/screen moves in this step, behavior unchanged.
+
 ---
 
 ## Problem 2 — Decentralized (JGit) conflicts have no in-app resolution

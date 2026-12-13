@@ -1,6 +1,7 @@
-package com.locaris.core;
+package com.locaris.nodes;
 
 import com.locaris.Config;
+import com.locaris.core.DemoDataSeeder;
 import com.locaris.modules.Logs;
 import com.locaris.modules.Storage;
 import com.locaris.modules.auth.AuthenticationService;
@@ -35,25 +36,18 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
-/** Composes mode dependencies (via {@link ModeStores}) and owns the application lifecycle. */
+/**
+ * Backend runtime for one node (front/back split): lives in the
+ * {@code nodes} backend package, composes mode dependencies via
+ * {@link ModeStores} into a {@link BackendSession}, owns the lifecycle
+ * scheduler/instance lock/shutdown backup, and launches the
+ * frontend-only TUI against the session. There is no TUI-side backend
+ * type by design.
+ */
 public final class LocarisApplication implements AutoCloseable {
     private final Config config;
-    private final RecordStore store;
-    private final Storage localStorage;
-    private final SyncStatusProvider syncProvider;
+    private final BackendSession backend;
     private final AutoCloseable syncLifecycle;
-    private final AuthenticationService authentication;
-    private final PatientService patients;
-    private final ShelfService shelves;
-    private final ArchiveService archive;
-    private final CirculationService circulation;
-    private final DashboardService dashboard;
-    private final EmployeeService employees;
-    private final PolicyService policies;
-    private final NotificationService notifications;
-    private final MissingService missing;
-    private final RequestService requests;
-    private final BarcodeService barcodes;
     private final ScheduledExecutorService lifecycle;
     private InstanceLock instanceLock;
     private volatile boolean closed;
@@ -61,29 +55,10 @@ public final class LocarisApplication implements AutoCloseable {
     private static Thread.UncaughtExceptionHandler shutdownRaceHandler;
     private static Thread.UncaughtExceptionHandler previousUncaughtExceptionHandler;
 
-    private LocarisApplication(Config config, ModeStores.Composed composed, AuthenticationService authentication,
-                               PatientService patients, ShelfService shelves, ArchiveService archive,
-                               CirculationService circulation, DashboardService dashboard,
-                               EmployeeService employees, PolicyService policies,
-                               NotificationService notifications, MissingService missing,
-                               RequestService requests, BarcodeService barcodes) {
+    private LocarisApplication(Config config, BackendSession backend, AutoCloseable syncLifecycle) {
         this.config = config;
-        this.store = composed.store();
-        this.localStorage = composed.localStorage();
-        this.syncProvider = composed.syncProvider();
-        this.syncLifecycle = composed.syncLifecycle();
-        this.authentication = authentication;
-        this.patients = patients;
-        this.shelves = shelves;
-        this.archive = archive;
-        this.circulation = circulation;
-        this.dashboard = dashboard;
-        this.employees = employees;
-        this.policies = policies;
-        this.notifications = notifications;
-        this.missing = missing;
-        this.requests = requests;
-        this.barcodes = barcodes;
+        this.backend = backend;
+        this.syncLifecycle = syncLifecycle;
         this.lifecycle = Executors.newSingleThreadScheduledExecutor(runnable -> {
             Thread thread = new Thread(runnable, "locaris-lifecycle");
             thread.setDaemon(true);
@@ -143,8 +118,10 @@ public final class LocarisApplication implements AutoCloseable {
             missing.applyLifecycle();
             requests.refresh();
             Logs.log("Mode " + config.mode + " storage initialized at " + config.dataDirectory());
-            LocarisApplication application = new LocarisApplication(config, composed, authentication, patients, shelves,
-                    archive, circulation, dashboard, employees, policies, notifications, missing, requests, barcodes);
+            BackendSession backend = new BackendSession(config, storage, composed.localStorage(),
+                    composed.syncProvider(), authentication, patients, shelves, archive, circulation,
+                    dashboard, employees, policies, notifications, missing, requests, barcodes);
+            LocarisApplication application = new LocarisApplication(config, backend, composed.syncLifecycle());
             application.instanceLock = lock;
             return application;
         } catch (IOException | RuntimeException | Error failure) {
@@ -167,7 +144,7 @@ public final class LocarisApplication implements AutoCloseable {
     }
 
     /** Holds the per-data-directory lock for the lifetime of the process. */
-    static final class InstanceLock implements AutoCloseable {
+    public static final class InstanceLock implements AutoCloseable {
         private final FileChannel channel;
         private final FileLock lock;
 
@@ -186,7 +163,7 @@ public final class LocarisApplication implements AutoCloseable {
         }
     }
 
-    static InstanceLock acquireSingleInstanceLock(Path dataDir) throws IOException {
+    public static InstanceLock acquireSingleInstanceLock(Path dataDir) throws IOException {
         Path lockFile = dataDir.resolve("locaris.lock");
         FileChannel channel = FileChannel.open(lockFile, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
         String alreadyRunning = "LOCARIS is already running for data directory " + dataDir
@@ -223,11 +200,8 @@ public final class LocarisApplication implements AutoCloseable {
                     + "macOS Terminal, or a Linux terminal) so it can read keyboard input.");
         }
         installShutdownRaceGuard();
-        LocarisTui tui = new LocarisTui(config, store, authentication, patients, shelves, archive, circulation,
-                dashboard, employees, policies, notifications, missing, requests, barcodes);
-        if (syncProvider != null) {
-            tui.setSyncStatusProvider(syncProvider);
-        }
+        // Frontend boundary: the TUI receives only the backend session.
+        LocarisTui tui = new LocarisTui(backend);
         new Program(tui).withAltScreen().run();
     }
 
@@ -280,8 +254,8 @@ public final class LocarisApplication implements AutoCloseable {
 
     private void runLifecycle() {
         try {
-            missing.applyLifecycle();
-            requests.refresh();
+            backend.missing().applyLifecycle();
+            backend.requests().refresh();
         } catch (Exception | Error failure) {
             // An Error escaping scheduleAtFixedRate would silently cancel
             // every future run; log it and let the next cycle proceed.
@@ -314,9 +288,9 @@ public final class LocarisApplication implements AutoCloseable {
                 && Thread.getDefaultUncaughtExceptionHandler() == shutdownRaceHandler) {
             Thread.setDefaultUncaughtExceptionHandler(previousUncaughtExceptionHandler);
         }
-        if (localStorage != null) {
+        if (backend.localStorage() != null) {
             try {
-                localStorage.backup();
+                backend.localStorage().backup();
             } catch (IOException e) {
                 Logs.error("Unable to create shutdown backup", e);
             }

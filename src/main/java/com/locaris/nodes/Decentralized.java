@@ -1,7 +1,6 @@
 package com.locaris.nodes;
 
 import com.locaris.Config;
-import com.locaris.core.LocarisApplication;
 
 import java.io.IOException;
 

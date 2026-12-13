@@ -1,5 +1,6 @@
 package com.locaris.core;
 
+import com.locaris.nodes.LocarisApplication;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
