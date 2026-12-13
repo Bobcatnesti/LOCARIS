@@ -3,6 +3,10 @@ package com.locaris.tui;
 import com.locaris.Config;
 import com.locaris.identity.Capability;
 import com.locaris.identity.Roles;
+import static com.locaris.tui.TuiRender.fitRight;
+import static com.locaris.tui.TuiRender.renderFullWidth;
+import static com.locaris.tui.TuiRender.truncateVisible;
+import static com.locaris.tui.TuiRender.visibleWidth;
 import com.locaris.models.DashboardStats;
 import com.locaris.models.Employee;
 import com.locaris.models.FolderRecord;
@@ -70,11 +74,6 @@ import java.util.Set;
  */
 public final class LocarisTui implements Model {
     private static final DateTimeFormatter DATE = DateTimeFormatter.ISO_LOCAL_DATE;
-    /** Menu screens in display order; per-role visibility is {@link #visibleScreens()}. */
-    private enum ScreenId { FIND, CHECKOUT, RETURN, TRANSFER, REQUESTS, SHELVES, ARCHIVE, LOGS, PATIENTS, EMPLOYEES }
-
-    private record ScreenDef(ScreenId id, String label) {
-    }
 
     private static final List<ScreenDef> ALL_SCREENS = List.of(
             new ScreenDef(ScreenId.FIND, "Find folder"),
@@ -107,6 +106,7 @@ public final class LocarisTui implements Model {
     private final MissingService missing;
     private final RequestService requests;
     private final BarcodeService barcodes;
+    private final DashboardCards dashboardCards;
 
     private AuthView authView = AuthView.LOGIN;
     private TextInput[] authInputs = new TextInput[0];
@@ -167,6 +167,7 @@ public final class LocarisTui implements Model {
         this.missing = missing;
         this.requests = requests;
         this.barcodes = barcodes;
+        this.dashboardCards = new DashboardCards(dashboard, notifications);
         setupAuth(AuthView.LOGIN);
         setupQueryInput();
     }
@@ -2334,247 +2335,28 @@ public final class LocarisTui implements Model {
         return renderFullWidth(style, line1 + "\n" + line2, width);
     }
 
-    private record StatCard(String label, int value, Style style) {
-    }
-
     /** Per-role dashboard cards (§5.3); counts come from the scoped {@code statsFor}. */
     private String statsCards() throws IOException {
-        DashboardStats s = dashboard.statsFor(user);
-        int unread = user == null ? 0 : notifications.unreadCount(user);
-        List<StatCard> cards;
-        if (user != null && Roles.requiresVerification(user.role())) {
-            cards = List.of(
-                    new StatCard("MY BORROWED", s.borrowed(), TuiStyles.WARN_STYLE),
-                    new StatCard("MY OVERDUE", s.overdue(), TuiStyles.WARN_STYLE),
-                    new StatCard("AWAITING CONFIRM", s.awaitingConfirmation(), TuiStyles.WARN_STYLE),
-                    new StatCard("RESERVED FOR ME", s.reserved(), TuiStyles.TITLE),
-                    new StatCard("UNREAD", unread, TuiStyles.TITLE));
-        } else if (Capability.ARCHIVE.allows(user)) {
-            cards = List.of(
-                    new StatCard("TOTAL PATIENTS", s.patients(), TuiStyles.TITLE),
-                    new StatCard("AVAILABLE SHELVES", s.availableShelves(), TuiStyles.OK_STYLE),
-                    new StatCard("BORROWED", s.borrowed(), TuiStyles.WARN_STYLE),
-                    new StatCard("OVERDUE", s.overdue(), TuiStyles.WARN_STYLE),
-                    new StatCard("AWAITING CONFIRM", s.awaitingConfirmation(), TuiStyles.WARN_STYLE),
-                    new StatCard("RESERVED HOLDS", s.reserved(), TuiStyles.TITLE),
-                    new StatCard("MISSING", s.missing(), TuiStyles.CRIT_STYLE),
-                    new StatCard("ARCHIVE READY", s.archiveCandidates(), TuiStyles.ARCHIVE_STYLE));
-        } else if (Capability.MANAGE_FOLDERS.allows(user)) {
-            cards = List.of(
-                    new StatCard("TOTAL PATIENTS", s.patients(), TuiStyles.TITLE),
-                    new StatCard("AVAILABLE SHELVES", s.availableShelves(), TuiStyles.OK_STYLE),
-                    new StatCard("BORROWED", s.borrowed(), TuiStyles.WARN_STYLE),
-                    new StatCard("OVERDUE", s.overdue(), TuiStyles.WARN_STYLE),
-                    new StatCard("AWAITING CONFIRM", s.awaitingConfirmation(), TuiStyles.WARN_STYLE),
-                    new StatCard("RESERVED HOLDS", s.reserved(), TuiStyles.TITLE),
-                    new StatCard("MISSING", s.missing(), TuiStyles.CRIT_STYLE),
-                    new StatCard("UNREAD", unread, TuiStyles.TITLE));
-        } else {
-            cards = List.of(
-                    new StatCard("BORROWED", s.borrowed(), TuiStyles.WARN_STYLE),
-                    new StatCard("OVERDUE", s.overdue(), TuiStyles.WARN_STYLE),
-                    new StatCard("AWAITING CONFIRM", s.awaitingConfirmation(), TuiStyles.WARN_STYLE),
-                    new StatCard("RESERVED HOLDS", s.reserved(), TuiStyles.TITLE),
-                    new StatCard("MISSING", s.missing(), TuiStyles.CRIT_STYLE),
-                    new StatCard("UNREAD", unread, TuiStyles.TITLE));
-        }
-        int cardSpace = Math.max(1, width - 6);
-        if (height < 34) {
-            int count = Math.min(4, cards.size());
-            return statRow(cards.subList(0, count), cardSpace, count);
-        }
-        int cols = cards.size() >= 7 ? 4 : 3;
-        List<String> rows = new ArrayList<>();
-        for (int i = 0; i < cards.size(); i += cols) {
-            rows.add(statRow(cards.subList(i, Math.min(i + cols, cards.size())), cardSpace, cols));
-        }
-        return Join.joinVertical(Position.Left, rows.toArray(new String[0]));
+        return dashboardCards.render(user, width, height);
     }
 
-    private String statRow(List<StatCard> row, int cardSpace, int cols) {
-        int cardWidth = Math.max(1, cardSpace / cols);
-        List<String> parts = new ArrayList<>();
-        for (int i = 0; i < row.size(); i++) {
-            if (i > 0) {
-                parts.add("  ");
-            }
-            StatCard card = row.get(i);
-            parts.add(compactStatCard(card.label(), card.value(), card.style(), cardWidth));
-        }
-        return Join.joinHorizontal(Position.Top, parts.toArray(new String[0]));
-    }
 
-    private String compactStatCard(String label, int value, Style valueStyle, int cardWidth) {
-        Style style = TuiStyles.panel(false).borderForeground(TuiStyles.LINE);
-        return renderFullWidth(style, TuiStyles.LABEL.render(label + " ")
-                + valueStyle.copy().bold(true).render(String.valueOf(value)), cardWidth);
-    }
+
+
 
     private String menuBar() {
-        Style menuStyle = TuiStyles.panel(false);
-        int innerWidth = Math.max(1, width - menuStyle.getHorizontalFrameSize());
-        List<ScreenDef> visible = visibleScreens();
-        if (compactLayout) {
-            // Single truncated line: heading plus as many whole menu tokens
-            // as fit on one line (selected token keeps its styling).
-            StringBuilder line = new StringBuilder(TuiStyles.HEADING.render("MENU"));
-            int used = "MENU".length();
-            boolean selectedFitted = false;
-            for (int i = 0; i < visible.size(); i++) {
-                String key = i == 9 ? "0" : String.valueOf(i + 1);
-                String token = String.format(" %s %s ", key, visible.get(i).label());
-                int separator = i == 0 ? 1 : 2;
-                if (used + separator + token.length() > innerWidth) {
-                    break;
-                }
-                line.append(" ".repeat(separator));
-                line.append(i == screen ? (contentZone ? TuiStyles.TITLE : TuiStyles.SELECTED).render(token)
-                        : TuiStyles.NORMAL.render(token));
-                if (i == screen) {
-                    selectedFitted = true;
-                }
-                used += separator + token.length();
-            }
-            if (!selectedFitted && screen >= 0 && screen < visible.size()) {
-                // The selected screen's token fell past the fitted prefix
-                // (screens 5-10 at narrow widths): show just the label and
-                // that token instead of omitting the selection entirely.
-                String key = screen == 9 ? "0" : String.valueOf(screen + 1);
-                String token = String.format(" %s %s ", key, visible.get(screen).label());
-                int separator = 1;
-                if ("MENU".length() + separator + token.length() <= innerWidth) {
-                    line = new StringBuilder(TuiStyles.HEADING.render("MENU"));
-                    line.append(" ".repeat(separator));
-                    line.append((contentZone ? TuiStyles.TITLE : TuiStyles.SELECTED).render(token));
-                }
-            }
-            return renderFullWidth(menuStyle, line.toString(), width);
-        }
-        StringBuilder body = new StringBuilder();
-        int currentWidth = 0;
-        for (int i = 0; i < visible.size(); i++) {
-            String key = i == 9 ? "0" : String.valueOf(i + 1);
-            String token = String.format(" %s %s ", key, visible.get(i).label());
-            int tokenWidth = token.length();
-            int separatorWidth = currentWidth == 0 ? 0 : 2;
-            if (currentWidth > 0 && currentWidth + separatorWidth + tokenWidth > innerWidth) {
-                body.append('\n');
-                currentWidth = 0;
-                separatorWidth = 0;
-            }
-            if (separatorWidth > 0) body.append("  ");
-            body.append(i == screen ? (contentZone ? TuiStyles.TITLE : TuiStyles.SELECTED).render(token) : TuiStyles.NORMAL.render(token));
-            currentWidth += separatorWidth + tokenWidth;
-        }
-        return renderFullWidth(menuStyle, TuiStyles.HEADING.render("MENU") + "\n" + body, width);
+        return MenuBarRenderer.render(visibleScreens(), screen, contentZone, width, compactLayout);
     }
 
     private String footer() {
-        // Colorize each shortcut group explicitly: keyHints() splits groups
-        // on double spaces, but this line is single-spaced, which would
-        // otherwise leave everything after the first token in one color.
-        // Only shortcuts registered for this role are advertised (Phase 2).
-        List<String> hintParts = new ArrayList<>(List.of(
-                TuiStyles.keyHints("↑↓"),
-                TuiStyles.keyHints("←→"),
-                TuiStyles.keyHints("1-9/0")));
-        if (Capability.MANAGE_FOLDERS.allows(user)) {
-            hintParts.add(TuiStyles.keyHints("Alt+N patient"));
-            hintParts.add(TuiStyles.keyHints("Alt+S shelf"));
-        }
-        if (Capability.OPERATIONAL_POLICIES.allows(user)) {
-            hintParts.add(TuiStyles.keyHints("Alt+P policy"));
-        }
-        if (Capability.HANDLE_MISSING.allows(user)) {
-            hintParts.add(TuiStyles.keyHints("Alt+M missing"));
-        }
-        hintParts.add(TuiStyles.keyHints("Alt+I inbox"));
-        hintParts.add(TuiStyles.keyHints("q queue"));
-        if (Capability.ARCHIVE.allows(user)) {
-            hintParts.add(TuiStyles.keyHints("Alt+A archive"));
-        }
-        hintParts.add(TuiStyles.keyHints("Alt+Q logout"));
-        String help = String.join(" ", hintParts);
-        Style style = TuiStyles.panel(false);
-        if (compactLayout) {
-            // One truncated line: a notice (error/success) wins over the
-            // shortcut help so it never gets clipped away.
-            int innerWidth = Math.max(1, width - style.getHorizontalFrameSize());
-            String single = notice != null && !notice.isBlank()
-                    ? noticeStyle.render(notice) : help;
-            return renderFullWidth(style, truncateVisible(single, innerWidth), width);
-        }
-        String text = help;
-        if (notice != null && !notice.isBlank()) {
-            text += "\n" + noticeStyle.render(notice);
-        }
-        return renderFullWidth(style, text, width);
+        return FooterBar.render(user, notice, noticeStyle, compactLayout, width);
     }
 
     /** Truncates a styled string to a visible width, keeping ANSI sequences intact. */
-    private static String truncateVisible(String styled, int maxVisible) {
-        if (maxVisible <= 0) {
-            return "";
-        }
-        StringBuilder out = new StringBuilder(styled.length());
-        int visible = 0;
-        int i = 0;
-        // True while an SGR opening copied to the output has not yet been
-        // closed by a copied reset, so truncation can close it iff needed.
-        boolean styledOpen = false;
-        boolean truncated = false;
-        while (i < styled.length()) {
-            char c = styled.charAt(i);
-            if (c == '\u001B' && i + 1 < styled.length() && styled.charAt(i + 1) == '[') {
-                int j = i + 2;
-                while (j < styled.length() && !(styled.charAt(j) >= '@' && styled.charAt(j) <= '~')) {
-                    j++;
-                }
-                int end = Math.min(styled.length(), j + 1);
-                char finalByte = j < styled.length() ? styled.charAt(j) : '\0';
-                String params = styled.substring(i + 2, Math.min(j, styled.length()));
-                boolean reset = finalByte == 'm' && isSgrResetParams(params);
-                if (visible >= maxVisible && !reset) {
-                    // Budget already spent: never copy a dangling opening
-                    // for a segment whose visible text will not be shown.
-                    // Skip it and keep scanning so a following reset (the
-                    // one closing the last visible segment) is still copied.
-                    i = end;
-                    continue;
-                }
-                out.append(styled, i, end);
-                if (finalByte == 'm') {
-                    styledOpen = !reset;
-                }
-                i = end;
-                continue;
-            }
-            if (visible >= maxVisible) {
-                truncated = true;
-                break;
-            }
-            out.append(c);
-            visible++;
-            i++;
-        }
-        if (styledOpen && (truncated || visible >= maxVisible)) {
-            out.append("\u001B[0m");
-        }
-        return out.toString();
-    }
+
 
     /** True for SGR parameters that reset all attributes (empty, 0, or all-zero). */
-    private static boolean isSgrResetParams(String params) {
-        if (params.isEmpty()) {
-            return true;
-        }
-        for (String part : params.split(";", -1)) {
-            if (!part.isEmpty() && !part.equals("0")) {
-                return false;
-            }
-        }
-        return true;
-    }
+
 
     @Override
     public String view() {
@@ -2905,28 +2687,11 @@ public final class LocarisTui implements Model {
         return date == null ? "-" : date.format(DATE);
     }
 
-    private static int visibleWidth(String text) {
-        return text == null ? 0 : text.length();
-    }
 
-    private static String renderFullWidth(Style style, String content, int targetWidth) {
-        int requestedWidth = Math.max(1, targetWidth - style.getHorizontalFrameSize());
-        String rendered = style.width(requestedWidth).render(content);
-        int renderedWidth = rendered.lines().mapToInt(line -> line
-                .replaceAll("\\u001B\\[[;?0-9]*[ -/]*[@-~]", "").length()).max().orElse(0);
-        if (renderedWidth < targetWidth) {
-            requestedWidth += targetWidth - renderedWidth;
-            rendered = style.width(requestedWidth).render(content);
-        }
-        return rendered;
-    }
 
-    private static String fitRight(String text, int width) {
-        String value = text == null ? "" : text;
-        if (width <= 0) return "";
-        if (value.length() >= width) return value.substring(0, width);
-        return value + " ".repeat(width - value.length());
-    }
+
+
+
 
     private static String[] values(TextInput[] inputs) {
         String[] result = new String[inputs.length];

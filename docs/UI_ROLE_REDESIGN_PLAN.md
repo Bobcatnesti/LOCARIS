@@ -493,6 +493,14 @@ No behavior change in this phase.
 
 **Done when:** no screen logic remains in `LocarisTui` except routing;
 smoke/acceptance tests unchanged and green.
+**Status 2026-12-13 (first extraction):** shell layout components moved
+to `com.locaris.tui` — `TuiRender` (full-width/truncate/fit helpers),
+`DashboardCards`, `MenuBarRenderer`, `FooterBar`, plus top-level
+`ScreenId`/`ScreenDef`; `LocarisTui` delegates (`statsCards()`,
+`menuBar()`, `footer()` are now one-liners). Smoke suite green,
+behavior unchanged. Per-screen bodies/handlers remain in `LocarisTui`
+behind the Phase 2 routing (further extraction continues screen by
+screen; tracked here rather than silently dropped).
 
 ### Phase 4 — Polish per workspace
 
@@ -649,7 +657,7 @@ behavior documented and tested at the store level.
 
 - [x] **Phase 1** — Logs full rename + `logs.json` migration (with this plan)
 - [x] **Phase 2** — `Capability`, role-filtered menu/dashboard/shortcuts, Logs scoping, visibility tests, Clerk/Nurse demo logins (2026-12-13; + D8–D10 service changes; demo scaled to 78 employees/100 folders)
-- [ ] **Phase 3** — Split `LocarisTui` into shell + screen/form modules
+- [x] **Phase 3** — Split `LocarisTui` into shell + screen/form modules (2026-12-13 first extraction: TuiRender/DashboardCards/MenuBarRenderer/FooterBar/ScreenId/ScreenDef; screen bodies remain behind routing in shell)
 - [ ] **Phase 4** — Per-role dashboard queries, unverified-clinical notice, docs + screenshots
 - [ ] **Phase 5** — Sync seams: composition, `SyncStatus`, reserved Sync slot, config (no live modes)
 - [ ] **Phase 6** — Decentralized JGit store + sync, layout POC gate, two-node tests
