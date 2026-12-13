@@ -175,7 +175,7 @@ Models are Java records, which make the persisted shapes explicit and discourage
 | `Patient` | Stable ID, human patient number, name, optional date of birth/phone/notes, creation time |
 | `FolderRecord` | Stable ID, patient ID, folder number, shelf or archive location, optional exact `slotLabel`, status, borrower/department/runner/due date, activity and creation dates, missing date, claim fields (claimant, recorder, timestamp, expiry), and reservation hold fields |
 | `Shelf` | Stable ID, shelf code, cramped/full capacity thresholds, creation time |
-| `Transaction` | Movement/audit history entry: action, folder, actor, borrower, department, runner, from/to, timestamp, note |
+| `LogEntry` | Movement/audit history entry: action, folder, actor, borrower, department, runner, from/to, timestamp, note |
 | `Employee` | Username/display name/role, password and recovery hashes, creation time, active flag |
 | `DashboardStats` | Calculated counts for patients, folders, available shelves, borrowed, overdue, awaiting confirmation, missing, reserved holds, archive candidates, archived |
 | `FolderStatus` | `ON_SHELF`, `BORROWED`, or `MISSING`; archive is represented separately by `FolderRecord.archived` |
@@ -214,7 +214,7 @@ Services accept `RecordStore` (currently the `Storage` implementation) rather th
 - Ward transfer only accepts borrowed folders and updates destination ward and optionally runner.
 - Mark missing from Circulation still rejects borrowed folders; use `MissingService.markMissing` for the dashboard workflow, which allows any non-missing folder and notifies staff.
 - Reminder is in-app: `MissingService.remind` writes a `Notification` for the chosen employee and records a local transaction. There is no email, SMS, or remote notification integration.
-- Each movement adds a `Transaction` and appends a compact event to `events/audit.jsonl`.
+- Each movement adds a `LogEntry` and appends a compact event to `events/audit.jsonl`.
 
 ### `MissingService`
 
@@ -247,7 +247,7 @@ Pure-Java Code 128 code set B encoder (start/data/checksum/stop symbol values ex
 │   ├── patients.json
 │   ├── folders.json
 │   ├── shelves.json
-│   ├── transactions.json
+│   ├── logs.json
 │   ├── notifications.json
 │   └── requests.json
 ├── events/audit.jsonl
@@ -295,7 +295,7 @@ The TUI receives service instances in its constructor. This makes the presentati
 
 ### Menu and primary keys
 
-The menu indices are Find folder (1), Check out (2), Return (3), Ward transfer (4), Request queue (5), Shelf capacity (6), Archive (7), Movement log (8), Patients (9), Employees (0). (Menu item 5 replaced the former Overdue screen, whose function is covered by the missing dashboard and Find; the queue is also reachable any time via `q`.) Menu shortcuts remain digits only; overlays use Alt keys instead of adding an eleventh menu item. From the menu, left/right changes selection, number keys jump directly, and down enters content. Up returns to the menu; up/down also navigate between form inputs and table rows depending on the current state. Forms accept Enter to advance/submit and Tab remains available. `Alt+N` opens a new patient/folder form, `Alt+S` opens a shelf form, `Alt+P` opens the operational policy form, `Alt+M` opens the missing dashboard, `Alt+I` opens the notification inbox, `q` opens the request queue, `Alt+A` opens the archive-candidates overlay (Space selects, `a` approves selected, `p` approves all), and `Alt+Q` logs out to the sign-in screen after authentication (`Esc` at sign-in, or Ctrl+C anywhere, exits). `b` exports a Code 128 label for the selected folder on the Find folder and Archive screens. The TUI contains no operating-mode branching; "Single Mode" appears only as display text.
+The menu indices are Find folder (1), Check out (2), Return (3), Ward transfer (4), Request queue (5), Shelf capacity (6), Archive (7), Logs (8), Patients (9), Employees (0). (Menu item 5 replaced the former Overdue screen, whose function is covered by the missing dashboard and Find; the queue is also reachable any time via `q`.) Menu shortcuts remain digits only; overlays use Alt keys instead of adding an eleventh menu item. From the menu, left/right changes selection, number keys jump directly, and down enters content. Up returns to the menu; up/down also navigate between form inputs and table rows depending on the current state. Forms accept Enter to advance/submit and Tab remains available. `Alt+N` opens a new patient/folder form, `Alt+S` opens a shelf form, `Alt+P` opens the operational policy form, `Alt+M` opens the missing dashboard, `Alt+I` opens the notification inbox, `q` opens the request queue, `Alt+A` opens the archive-candidates overlay (Space selects, `a` approves selected, `p` approves all), and `Alt+Q` logs out to the sign-in screen after authentication (`Esc` at sign-in, or Ctrl+C anywhere, exits). `b` exports a Code 128 label for the selected folder on the Find folder and Archive screens. The TUI contains no operating-mode branching; "Single Mode" appears only as display text.
 
 The exact behavior is implemented in `LocarisTui.updateApplication`, `updateForm`, `handleScreenKey`, and the state/render helper methods. When changing navigation, update the state transitions and corresponding help text together, then update `LocarisTuiSmokeTest` so regression coverage describes the intended interaction.
 
@@ -383,7 +383,7 @@ Keep dependency changes purposeful. Check that new libraries work on Java 21 and
 
 ## 15. Privacy and operational boundary
 
-This application indexes physical folders; it does not encrypt local files or provide a hardened multi-user security boundary. It stores names, contact data, notes, account hashes, and movement history as local files. Use fictitious data for development. Before any real deployment, the organization must decide access controls, data retention, backup encryption, recovery testing, audit policy, and applicable privacy requirements. Never commit runtime data or credentials.
+This application indexes physical folders; it does not encrypt local files or provide a hardened multi-user security boundary. It stores names, contact data, notes, account hashes, and log history as local files. Use fictitious data for development. Before any real deployment, the organization must decide access controls, data retention, backup encryption, recovery testing, audit policy, and applicable privacy requirements. Never commit runtime data or credentials.
 
 ## 16. TUI source-level method map
 
@@ -396,11 +396,11 @@ Use this map when you need to find a behavior quickly. Method names refer to `sr
 | Signed-in keyboard routing | `updateApplication`, `handleScreenKey` | Menu/content zone transitions, global shortcuts, per-screen commands |
 | Forms | `updateForm`, `startPatientForm`, `startShelfForm`, `startFolderForm`, `createFields`, `focusField` | Field order, defaults, cursor/focus, validation on submit |
 | Form submission | `submitForm`, `submitPatient`, `submitShelf`, `submitCheckout`, `submitReturn`, `submitTransfer` | Service calls, multi-step operations, success messages, error handling |
-| Table data | `currentRows`, `refreshTable`, `findFolders`, `transactions` | Which service supplies rows, filtering and sorting, cursor reset |
+| Table data | `currentRows`, `refreshTable`, `findFolders`, `logEntries` | Which service supplies rows, filtering and sorting, cursor reset |
 | Table appearance | `makeTable`, `fitColumns`, `resizeTable`, `folderRow`, `shelfRow`, `archiveRow` | Column sizing, clipping, row content and statuses |
-| Page rendering | `screenBody`, `findBody`, `patientsBody`, `shelvesBody`, `archiveBody`, `movementBody`, `formBody` | Page-specific content and empty/loading/error behavior |
+| Page rendering | `screenBody`, `findBody`, `patientsBody`, `shelvesBody`, `archiveBody`, `logsBody`, `formBody` | Page-specific content and empty/loading/error behavior |
 | Shared layout | `view`, `header`, `statsCards`, `statCard`, `menuBar`, `footer`, `panel` | Terminal-wide geometry, card layout, highlighted menu, keyboard hints |
-| Folder actions | `toggleArchiveSelected`, `archiveSelected`, `restoreSelected`, `markMissingSelected`, `remindSelected` | State transition plus matching movement event |
+| Folder actions | `toggleArchiveSelected`, `archiveSelected`, `restoreSelected`, `markMissingSelected`, `remindSelected` | State transition plus matching log entry |
 | Deletion | `requestDelete*`, `deleteSelected*`, `pendingAction` handling | Confirmation before destructive action and service safeguards |
 | Formatting | `visibleWidth`, `renderFullWidth`, `fitRight`, `statusLabel`, `date` | ANSI-aware/terminal width, clipping, status labels, date display |
 
@@ -429,7 +429,7 @@ Patient creation is a two-record operation: first the patient is persisted, then
 
 Each individual JSON file replacement is designed to avoid a partially-written target: serialize to a temporary sibling and move it into place. That guarantee applies per file, not across several files. There is no write-ahead log or transactional coordinator.
 
-For circulation, the service first updates the folder JSON, then appends a transaction to `transactions.json`, then appends an event line to `audit.jsonl`. A process or disk failure between these operations can leave the folder state changed while one or both history records are absent. Similarly, failure appending the audit line occurs after the transaction file has been replaced. The current implementation surfaces such I/O errors but does not roll back all prior writes. This is a known consistency boundary to consider before using the app where movements require stronger audit guarantees.
+For circulation, the service first updates the folder JSON, then appends a log entry to `logs.json`, then appends an event line to `audit.jsonl`. A process or disk failure between these operations can leave the folder state changed while one or both history records are absent. Similarly, failure appending the audit line occurs after the log file has been replaced. The current implementation surfaces such I/O errors but does not roll back all prior writes. This is a known consistency boundary to consider before using the app where log history requires stronger audit guarantees.
 
 The `synchronized` keyword protects storage methods only inside one JVM instance. It does not protect against two LOCARIS processes sharing the same directory. Do not launch two instances against the same data directory. File replacement fallback behavior also depends on filesystem support; network-mounted or container overlay filesystems may have different durability properties. Atomic rename is not a substitute for backups or fsync-based durability guarantees.
 

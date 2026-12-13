@@ -35,7 +35,9 @@ public class Storage implements RecordStore {
     public static final String PATIENTS = "patients.json";
     public static final String FOLDERS = "folders.json";
     public static final String SHELVES = "shelves.json";
-    public static final String TRANSACTIONS = "transactions.json";
+    public static final String LOGS = "logs.json";
+    /** Pre-rename name of {@link #LOGS}; migrated into it by {@link #initialize()}. */
+    public static final String LEGACY_TRANSACTIONS = "transactions.json";
     public static final String NOTIFICATIONS = "notifications.json";
     public static final String REQUESTS = "requests.json";
     public static final String AUDIT = "audit.jsonl";
@@ -82,7 +84,8 @@ public class Storage implements RecordStore {
         // Validation is read-only and runs BEFORE backup(): a corrupt file
         // must fail launch without creating (and pruning to) a new snapshot,
         // so repeated failed launches cannot evict good snapshots.
-        for (String file : List.of(EMPLOYEES, PATIENTS, FOLDERS, SHELVES, TRANSACTIONS, NOTIFICATIONS, REQUESTS)) {
+        for (String file : List.of(EMPLOYEES, PATIENTS, FOLDERS, SHELVES, LOGS, NOTIFICATIONS, REQUESTS,
+                LEGACY_TRANSACTIONS)) {
             Path path = recordPath(file);
             if (Files.exists(path)) {
                 validateRecordFile(path);
@@ -91,12 +94,15 @@ public class Storage implements RecordStore {
 
         // Preserve the previous on-disk shape before any new fields, indexes, or
         // migrations touch it. Fresh directories skip this step.
-        if (List.of(EMPLOYEES, PATIENTS, FOLDERS, SHELVES, TRANSACTIONS, NOTIFICATIONS, REQUESTS).stream()
+        if (List.of(EMPLOYEES, PATIENTS, FOLDERS, SHELVES, LOGS, NOTIFICATIONS, REQUESTS,
+                LEGACY_TRANSACTIONS).stream()
                 .anyMatch(file -> Files.exists(recordPath(file)))) {
             backup();
         }
 
-        for (String file : List.of(EMPLOYEES, PATIENTS, FOLDERS, SHELVES, TRANSACTIONS, NOTIFICATIONS, REQUESTS)) {
+        migrateLegacyTransactions();
+
+        for (String file : List.of(EMPLOYEES, PATIENTS, FOLDERS, SHELVES, LOGS, NOTIFICATIONS, REQUESTS)) {
             ensureJsonArray(recordPath(file));
         }
         ensureJsonObject(dataDirectory.resolve("config/system.json"));
@@ -104,6 +110,54 @@ public class Storage implements RecordStore {
         if (Files.notExists(eventPath(AUDIT))) {
             Files.createFile(eventPath(AUDIT));
         }
+    }
+
+    /**
+     * Migrates the pre-rename {@code transactions.json} into {@code logs.json}:
+     * legacy-only is moved atomically; when both exist, legacy entries whose
+     * id is absent from {@code logs.json} are merged in and the legacy file is
+     * preserved as {@code transactions.json.migrated} (never silently dropped).
+     * Runs after the startup backup, so the legacy shape is already snapshotted.
+     */
+    private void migrateLegacyTransactions() throws IOException {
+        Path legacy = recordPath(LEGACY_TRANSACTIONS);
+        if (Files.notExists(legacy)) {
+            return;
+        }
+        Path current = recordPath(LOGS);
+        if (Files.notExists(current)) {
+            moveAtomic(legacy, current);
+            syncDirectory(current.getParent());
+            return;
+        }
+        JsonNode currentNode = read(current);
+        JsonNode legacyNode = read(legacy);
+        if (!currentNode.isArray() || !legacyNode.isArray()) {
+            // Legacy keyed-object shape: leave the file in place (lossless)
+            // rather than archiving entries we cannot merge by id.
+            return;
+        }
+        ArrayNode merged = (ArrayNode) currentNode.deepCopy();
+        java.util.Set<String> ids = new java.util.HashSet<>();
+        for (JsonNode entry : merged) {
+            if (entry.isObject() && entry.hasNonNull("id")) {
+                ids.add(entry.get("id").asText());
+            }
+        }
+        boolean changed = false;
+        for (JsonNode entry : legacyNode) {
+            String id = entry.isObject() && entry.hasNonNull("id")
+                    ? entry.get("id").asText() : null;
+            if (id == null || ids.add(id)) {
+                merged.add(entry.deepCopy());
+                changed = true;
+            }
+        }
+        if (changed) {
+            write(current, merged);
+        }
+        Files.move(legacy, recordPath(LEGACY_TRANSACTIONS + ".migrated"),
+                StandardCopyOption.REPLACE_EXISTING);
     }
 
     public Path getDataDirectory() {
@@ -511,7 +565,8 @@ public class Storage implements RecordStore {
         String stamp = java.time.LocalDateTime.now().toString().replace(':', '-')
                 + "-" + UUID.randomUUID().toString().substring(0, 8);
         List<Path> sources = new ArrayList<>();
-        for (String file : List.of(EMPLOYEES, PATIENTS, FOLDERS, SHELVES, TRANSACTIONS, NOTIFICATIONS, REQUESTS)) {
+        for (String file : List.of(EMPLOYEES, PATIENTS, FOLDERS, SHELVES, LOGS, NOTIFICATIONS, REQUESTS,
+                LEGACY_TRANSACTIONS)) {
             sources.add(recordPath(file));
         }
         sources.add(eventPath(AUDIT));
@@ -572,7 +627,7 @@ public class Storage implements RecordStore {
         if (fileName.endsWith(".complete")) {
             return fileName.substring(0, fileName.length() - ".complete".length());
         }
-        for (String known : List.of(EMPLOYEES, PATIENTS, FOLDERS, SHELVES, TRANSACTIONS,
+        for (String known : List.of(EMPLOYEES, PATIENTS, FOLDERS, SHELVES, LOGS, LEGACY_TRANSACTIONS,
                 NOTIFICATIONS, REQUESTS, AUDIT, "system.json", "policies.json")) {
             String suffix = "-" + known;
             if (fileName.endsWith(suffix)) {

@@ -5,7 +5,7 @@ import com.locaris.models.FolderRequest;
 import com.locaris.models.FolderStatus;
 import com.locaris.models.Patient;
 import com.locaris.models.Shelf;
-import com.locaris.models.Transaction;
+import com.locaris.models.LogEntry;
 import com.locaris.modules.Storage;
 import com.locaris.services.ArchiveService;
 import com.locaris.services.NotificationService;
@@ -49,7 +49,7 @@ class LegacyRecordCompatibilityTest {
                   "borrower":"","department":"","runner":"","dueDate":null,
                   "lastActivity":"2025-01-01","createdAt":"2025-01-01T00:00:00Z"}]
                 """);
-        Files.writeString(original.recordPath(Storage.TRANSACTIONS), """
+        Files.writeString(original.recordPath(Storage.LEGACY_TRANSACTIONS), """
                 [{"id":"tx-1","action":"CHECKOUT","folderNumber":"F-00001","actor":"admin",
                   "borrower":"Legacy Patient","department":"Ward A","runner":"",
                   "fromLocation":"A-01","toLocation":"borrowed",
@@ -104,9 +104,15 @@ class LegacyRecordCompatibilityTest {
         assertEquals("", folder.reservedForRequestId());
         assertNull(folder.reservedUntil());
 
-        Transaction transaction = reopened.readList(Storage.TRANSACTIONS, Transaction.class).get(0);
-        assertEquals("CHECKOUT", transaction.action());
-        assertEquals("legacy entry", transaction.note());
+        // The pre-rename transactions.json must migrate into logs.json on
+        // reopen (merged in, legacy file preserved as .migrated, not dropped).
+        assertFalse(Files.exists(reopened.recordPath(Storage.LEGACY_TRANSACTIONS)),
+                "Legacy transactions.json should be consumed by the logs.json migration.");
+        assertTrue(Files.exists(reopened.recordPath(Storage.LEGACY_TRANSACTIONS + ".migrated")),
+                "Merged legacy file should be preserved as transactions.json.migrated.");
+        LogEntry logEntry = reopened.readList(Storage.LOGS, LogEntry.class).get(0);
+        assertEquals("CHECKOUT", logEntry.action());
+        assertEquals("legacy entry", logEntry.note());
 
         var notification = reopened.readList(Storage.NOTIFICATIONS,
                 com.locaris.models.Notification.class).get(0);
@@ -127,7 +133,7 @@ class LegacyRecordCompatibilityTest {
         // Records predating the timestamp fields (and a stray JSON null
         // element from a hand edit) must load without poisoning later sorts
         // or service reads with nulls.
-        Files.writeString(original.recordPath(Storage.TRANSACTIONS), """
+        Files.writeString(original.recordPath(Storage.LEGACY_TRANSACTIONS), """
                 [null,
                  {"id":"tx-legacy","action":"CHECKOUT","folderNumber":"F-00001","actor":"admin",
                   "borrower":"Legacy Patient","department":"Ward A","runner":"",
@@ -147,9 +153,11 @@ class LegacyRecordCompatibilityTest {
         Storage reopened = new Storage(dataDir);
         reopened.initialize();
 
-        List<Transaction> transactions = reopened.readList(Storage.TRANSACTIONS, Transaction.class);
-        assertEquals(1, transactions.size(), "JSON null elements must be filtered out on read.");
-        assertEquals(Instant.EPOCH, transactions.get(0).timestamp());
+        assertFalse(Files.exists(reopened.recordPath(Storage.LEGACY_TRANSACTIONS)),
+                "Legacy transactions.json should be consumed by the logs.json migration.");
+        List<LogEntry> logEntries = reopened.readList(Storage.LOGS, LogEntry.class);
+        assertEquals(1, logEntries.size(), "JSON null elements must be filtered out on read.");
+        assertEquals(Instant.EPOCH, logEntries.get(0).timestamp());
 
         ArchiveService archive = new ArchiveService(reopened, new PatientService(reopened),
                 new ShelfService(reopened));

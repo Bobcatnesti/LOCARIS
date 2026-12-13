@@ -708,8 +708,14 @@ class LocarisTuiSmokeTest {
         tui.update(new KeyPressMessage(new Key(KeyType.keyHT)));
         type(tui, "clerk1234");
         tui.update(new KeyPressMessage(new Key(KeyType.keyCR)));
+        // Phase 2: Employees is absent from a Clerk's menu entirely, so
+        // digit 0 (its old admin-only jump) is a no-op on Find folder.
         tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'0'})));
-        assertTrue(tui.view().contains("Administrator access is required"), tui.view());
+        String afterZero = tui.view();
+        assertTrue(!afterZero.contains("Administrator access is required"), afterZero);
+        assertTrue(!afterZero.contains("Employees"),
+                "Clerk workspace must not advertise an Employees screen: " + afterZero);
+        assertTrue(afterZero.contains("FIND FOLDER"), afterZero);
 
         tui.update(new KeyPressMessage(new Key(KeyType.KeyDown)));
         tui.update(new KeyPressMessage(new Key(KeyType.keyCR)));
@@ -919,7 +925,7 @@ class LocarisTuiSmokeTest {
     }
 
     @Test
-    void gatedAltShortcutClearsDiscardedForm() throws Exception {
+    void gatedAltShortcutsAreSwallowedWithoutDiscardPrompt() throws Exception {
         Storage storage = new Storage(dataDir);
         storage.initialize();
         AuthenticationService auth = new AuthenticationService(storage);
@@ -951,33 +957,132 @@ class LocarisTuiSmokeTest {
         type(tui, "doctor123");
         tui.update(new KeyPressMessage(new Key(KeyType.keyCR)));
 
-        // Dirty checkout form, then Alt+N (gated for doctors): discard prompt.
+        // Dirty checkout form, then Alt+N / Alt+P (not registered for
+        // doctors): swallowed whole — no discard prompt, form kept.
         tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'2'})));
         type(tui, "F-1");
         tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'n'}, true)));
-        assertTrue(tui.view().contains("Discard form changes?"), tui.view());
-        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'y'})));
-
-        String after = tui.view();
-        assertTrue(after.contains("Clerk access is required"), after);
-        assertTrue(!after.contains("CHECK OUT"),
-                "Discarded checkout form must not stay rendered: " + after);
-        assertTrue(after.contains("Demo Patient"),
-                "Patients list should render after the gated shortcut: " + after);
-
-        // The policy shortcut is gated the same way: confirming the discard
-        // must clear the checkout form, not keep it behind the gate error.
-        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'2'})));
-        type(tui, "F-1");
+        String afterAltN = tui.view();
+        assertTrue(afterAltN.contains("CHECK OUT"),
+                "Gated Alt+N must leave the dirty checkout form untouched: " + afterAltN);
+        assertTrue(!afterAltN.contains("Discard form changes?"), afterAltN);
         tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'p'}, true)));
+        String afterAltP = tui.view();
+        assertTrue(afterAltP.contains("CHECK OUT"),
+                "Gated Alt+P must leave the dirty checkout form untouched: " + afterAltP);
+        assertTrue(!afterAltP.contains("Discard form changes?"), afterAltP);
+
+        // Positive control: Alt+I (allowed for doctors) still prompts to
+        // discard the dirty form, and confirming lands on the inbox.
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'i'}, true)));
         assertTrue(tui.view().contains("Discard form changes?"), tui.view());
         tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'y'})));
-        String policyGate = tui.view();
-        assertTrue(policyGate.contains("Administrator or Records Officer access is required"), policyGate);
-        assertTrue(!policyGate.contains("F-1"),
-                "The discarded checkout form's typed value must be gone behind the policy gate: " + policyGate);
-        assertTrue(policyGate.contains("Folder no."),
-                "A fresh, empty checkout form should be shown after the confirmed discard: " + policyGate);
+        String inbox = tui.view();
+        assertTrue(inbox.contains("NOTIFICATION INBOX"), inbox);
+        assertTrue(!inbox.contains("CHECK OUT"),
+                "Discarded checkout form must not stay rendered: " + inbox);
+    }
+
+    @Test
+    void roleWorkspacesHideForbiddenScreensShortcutsAndCards() throws Exception {
+        Storage storage = new Storage(dataDir);
+        storage.initialize();
+        AuthenticationService auth = new AuthenticationService(storage);
+        PatientService patients = new PatientService(storage);
+        ShelfService shelves = new ShelfService(storage);
+        ArchiveService archive = new ArchiveService(storage, patients, shelves);
+        CirculationService circulation = new CirculationService(storage, archive);
+        DashboardService dashboard = new DashboardService(storage, shelves);
+        EmployeeService employees = new EmployeeService(storage);
+        Employee admin = employees.ensureBootstrapAdmin("admin", "Records Administrator", "admin123", "LOCARIS1");
+        employees.create(admin, "dr.who", "Dr. Who", Roles.DOCTOR, "H-51", "Ward A",
+                "Mon-Fri", "doctor123", "recover123");
+        employees.create(admin, "clerk.one", "Clerk One", Roles.CLERK, "H-52", "Records", "",
+                "clerk1234", "recover123");
+        PolicyService policies = new PolicyService(storage);
+        NotificationService notifications = new NotificationService(storage);
+        MissingService missing = new MissingService(storage, archive, notifications, policies,
+                java.time.Clock.systemDefaultZone());
+        RequestService requests = new RequestService(storage, archive, policies, notifications,
+                java.time.Clock.systemDefaultZone());
+        circulation.setRequestHook(requests);
+        BarcodeService barcodes = new BarcodeService(dataDir, archive);
+        LocarisTui tui = new LocarisTui(new Config(), storage, auth, patients, shelves, archive,
+                circulation, dashboard, employees, policies, notifications, missing, requests, barcodes);
+        tui.update(new WindowSizeMessage(120, 34));
+
+        // Doctor: clinical workspace only (Find..Request queue, Logs).
+        loginAs(tui, "dr.who", "doctor123");
+        String doctor = stripAnsi(tui.view());
+        assertTrue(doctor.contains("1 Find folder"), doctor);
+        assertTrue(doctor.contains("5 Request queue"), doctor);
+        assertTrue(doctor.contains("6 Logs"), doctor);
+        assertTrue(!doctor.contains("Shelf capacity"), doctor);
+        assertTrue(!doctor.contains("Patients"), doctor);
+        assertTrue(!doctor.contains("Employees"), doctor);
+        assertTrue(!doctor.contains("TOTAL PATIENTS"), doctor);
+        assertTrue(!doctor.contains("ARCHIVE READY"), doctor);
+        assertTrue(doctor.contains("MY BORROWED"), doctor);
+        assertTrue(doctor.contains("RESERVED FOR ME"), doctor);
+        assertTrue(doctor.contains("c check out"), doctor);
+        assertTrue(!doctor.contains("a archive"), doctor);
+        assertTrue(!doctor.contains("d delete"), doctor);
+        assertTrue(!doctor.contains("Alt+P"), doctor);
+        assertTrue(!doctor.contains("Alt+A"), doctor);
+        assertTrue(!doctor.contains("Alt+N"), doctor);
+        assertTrue(!doctor.contains("Alt+M"), doctor);
+        assertTrue(doctor.contains("Alt+I inbox"), doctor);
+        // Digit 6 is Logs for a doctor; digit 7 and Alt+M do not exist.
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'6'})));
+        assertTrue(stripAnsi(tui.view()).contains("No logs recorded yet."), tui.view());
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'7'})));
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'m'}, true)));
+        String doctorKeys = stripAnsi(tui.view());
+        assertTrue(doctorKeys.contains("No logs recorded yet."),
+                "Forbidden digit/Alt keys must be no-ops for a doctor: " + doctorKeys);
+        assertTrue(!doctorKeys.contains("AWAITING CONFIRMATION"), doctorKeys);
+        logout(tui);
+
+        // Clerk: records-day-to-day workspace, no Archive/Employees/Policies.
+        loginAs(tui, "clerk.one", "clerk1234");
+        String clerk = stripAnsi(tui.view());
+        assertTrue(clerk.contains("6 Shelf capacity"), clerk);
+        assertTrue(clerk.contains("7 Logs"), clerk);
+        assertTrue(clerk.contains("8 Patients"), clerk);
+        assertTrue(!clerk.contains("Employees"), clerk);
+        assertTrue(!clerk.contains("ARCHIVE READY"), clerk);
+        assertTrue(clerk.contains("TOTAL PATIENTS"), clerk);
+        assertTrue(clerk.contains("UNREAD"), clerk);
+        assertTrue(clerk.contains("Alt+N patient"), clerk);
+        assertTrue(clerk.contains("Alt+M missing"), clerk);
+        assertTrue(!clerk.contains("Alt+P"), clerk);
+        assertTrue(!clerk.contains("Alt+A"), clerk);
+        assertTrue(!clerk.contains("a archive"), clerk);
+        logout(tui);
+
+        // Administrator: the full ten-item workspace is unchanged.
+        loginAs(tui, "admin", "admin123");
+        String adminView = stripAnsi(tui.view());
+        assertTrue(adminView.contains("0 Employees"), adminView);
+        assertTrue(adminView.contains("9 Patients"), adminView);
+        assertTrue(adminView.contains("8 Logs"), adminView);
+        assertTrue(adminView.contains("ARCHIVE READY"), adminView);
+        assertTrue(adminView.contains("TOTAL PATIENTS"), adminView);
+        assertTrue(adminView.contains("Alt+P policy"), adminView);
+        assertTrue(adminView.contains("Alt+A archive"), adminView);
+        assertTrue(adminView.contains("a archive"), adminView);
+        assertTrue(adminView.contains("d delete"), adminView);
+    }
+
+    private static void loginAs(LocarisTui tui, String username, String password) {
+        type(tui, username);
+        tui.update(new KeyPressMessage(new Key(KeyType.keyHT)));
+        type(tui, password);
+        tui.update(new KeyPressMessage(new Key(KeyType.keyCR)));
+    }
+
+    private static void logout(LocarisTui tui) {
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'q'}, true)));
     }
 
     @Test
@@ -1622,11 +1727,11 @@ class LocarisTuiSmokeTest {
         tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'a'})));
         assertTrue(archive.findByNumber("F-OLD").orElseThrow().archived(),
                 "Approving from the candidates screen must archive the folder.");
-        var archiveTransaction = storage.readList(Storage.TRANSACTIONS, com.locaris.models.Transaction.class).stream()
+        var archiveLogEntry = storage.readList(Storage.LOGS, com.locaris.models.LogEntry.class).stream()
                 .filter(t -> "ARCHIVE".equals(t.action()) && "F-OLD".equals(t.folderNumber()))
                 .findFirst().orElseThrow();
-        assertTrue(archiveTransaction.fromLocation().contains("A-01"),
-                "Movement log FROM should be the shelf, was: " + archiveTransaction.fromLocation());
+        assertTrue(archiveLogEntry.fromLocation().contains("A-01"),
+                "Logs FROM should be the shelf, was: " + archiveLogEntry.fromLocation());
         assertTrue(tui.view().contains("approved and moved"), tui.view());
     }
 
@@ -1770,7 +1875,7 @@ class LocarisTuiSmokeTest {
         pressKey(tui, KeyType.keyESC);
         pressKey(tui, KeyType.KeyUp);
         pressRune(tui, '8');
-        assertScreenFits(tui, "Movement log", "MOVEMENT LOG", width, height);
+        assertScreenFits(tui, "Logs", "LOGS", width, height);
         pressKey(tui, KeyType.keyESC);
         pressKey(tui, KeyType.KeyUp);
         pressRune(tui, '9');

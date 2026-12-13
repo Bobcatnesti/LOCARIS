@@ -1,7 +1,10 @@
 package com.locaris.services;
 
+import com.locaris.identity.Roles;
 import com.locaris.models.DashboardStats;
+import com.locaris.models.Employee;
 import com.locaris.models.FolderRecord;
+import com.locaris.models.FolderRequest;
 import com.locaris.models.FolderStatus;
 import com.locaris.modules.Storage;
 import com.locaris.storage.RecordStore;
@@ -35,6 +38,54 @@ public final class DashboardService {
     public DashboardStats stats() throws java.io.IOException {
         synchronized (storage) {
             return statsLocked();
+        }
+    }
+
+    /**
+     * Role-scoped counts for the dashboard (D10): Doctor/Nurse see only
+     * counts for folders borrowed by themselves (and reservation holds
+     * placed for them); every other role — and a null actor (internal
+     * callers) — gets the full {@link #stats()}.
+     */
+    public DashboardStats statsFor(Employee actor) throws java.io.IOException {
+        synchronized (storage) {
+            if (actor == null || !Roles.requiresVerification(actor.role())) {
+                return statsLocked();
+            }
+            List<FolderRecord> folders = storage.readList(Storage.FOLDERS, FolderRecord.class);
+            PolicyService.Policies policy = policies == null
+                    ? PolicyService.defaultValues() : policies.loadOrDefaults();
+            LocalDate today = LocalDate.now(clock);
+            Instant now = clock.instant();
+            java.util.Map<String, String> requesterByRequestId = new java.util.HashMap<>();
+            for (FolderRequest request : storage.readList(Storage.REQUESTS, FolderRequest.class)) {
+                requesterByRequestId.put(request.id(), request.requesterEmployeeId());
+            }
+            int borrowed = 0;
+            int overdue = 0;
+            int awaiting = 0;
+            int missing = 0;
+            int reserved = 0;
+            for (FolderRecord folder : folders) {
+                boolean own = AuthorizationService.matchesEmployee(folder.borrower(), actor);
+                if (folder.hasActiveReservation(now)
+                        && actor.id().equals(requesterByRequestId.get(folder.reservedForRequestId()))) {
+                    reserved++;
+                }
+                if (folder.status() == FolderStatus.BORROWED && own) {
+                    borrowed++;
+                    if (isOverdue(folder, today)) {
+                        overdue++;
+                    }
+                    if (awaitingConfirmation(folder, policy, today, now)) {
+                        awaiting++;
+                    }
+                } else if (folder.status() == FolderStatus.MISSING && own) {
+                    missing++;
+                }
+            }
+            return new DashboardStats(0, folders.size(), 0, borrowed, overdue, awaiting,
+                    missing, reserved, 0, 0);
         }
     }
 

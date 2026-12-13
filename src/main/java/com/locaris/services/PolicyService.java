@@ -24,6 +24,24 @@ import java.util.Map;
 public final class PolicyService {
     public static final String FILE = "policies.json";
 
+    /**
+     * Field groups for authorization (D8): operational fields may be
+     * changed by an administrator or Records Officer; security fields
+     * are administrator-only. All nine current policy fields are
+     * operational; any future key defaults to security.
+     */
+    public enum PolicyGroup { OPERATIONAL, SECURITY }
+
+    private static final java.util.Set<String> OPERATIONAL_KEYS = java.util.Set.of(
+            "awaitingConfirmationDays", "missingAfterDays", "claimValidityDays",
+            "archiveInactiveMonths", "reservationHoldHours", "reminderCooldownHours",
+            "defaultCrampedAt", "defaultFullAt", "loanDays");
+
+    /** Group of a policy key as used by {@link #values(Policies)}; unknown keys are security. */
+    public static PolicyGroup groupOf(String key) {
+        return OPERATIONAL_KEYS.contains(key) ? PolicyGroup.OPERATIONAL : PolicyGroup.SECURITY;
+    }
+
     /** Policy values shared by the missing lifecycle, reservations, archive, and shelves. */
     public record Policies(
             int awaitingConfirmationDays,
@@ -175,9 +193,21 @@ public final class PolicyService {
         if (current.equals(requested)) {
             return current;
         }
-        write(requested);
         Map<String, Integer> before = values(current);
         Map<String, Integer> after = values(requested);
+        // D8: a non-administrator may change operational fields only.
+        // No security fields exist yet (groupOf defaults unknown keys to
+        // security), so this rejects nothing today but keeps the split
+        // enforced in the service if a security field is ever added.
+        if (!Roles.canManageSecurityPolicies(fresh)) {
+            boolean touchesSecurity = after.entrySet().stream()
+                    .anyMatch(entry -> groupOf(entry.getKey()) == PolicyGroup.SECURITY
+                            && !java.util.Objects.equals(entry.getValue(), before.get(entry.getKey())));
+            if (touchesSecurity) {
+                throw new SecurityException("Only an administrator may change security policies.");
+            }
+        }
+        write(requested);
         for (Map.Entry<String, Integer> entry : after.entrySet()) {
             Integer oldValue = before.get(entry.getKey());
             if (oldValue == null || oldValue.equals(entry.getValue())) {

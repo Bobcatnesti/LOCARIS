@@ -67,6 +67,24 @@ public final class AuthorizationService {
         return employee;
     }
 
+    /**
+     * True when free-text identity (borrower/runner fields store display
+     * names, usernames, or ids depending on the path that wrote them)
+     * resolves to this employee. Shared by clinical own-scope checks
+     * (CirculationService) and scoped reads (DashboardService,
+     * MissingService views).
+     */
+    public static boolean matchesEmployee(String text, Employee employee) {
+        if (text == null || employee == null) {
+            return false;
+        }
+        String value = text.trim();
+        return !value.isEmpty()
+                && (value.equalsIgnoreCase(employee.id())
+                || value.equalsIgnoreCase(employee.username())
+                || value.equalsIgnoreCase(employee.displayName()));
+    }
+
     private static void deny(Employee employee, String action) {
         throw new SecurityException("Role " + Roles.normalize(employee.role())
                 + " is not allowed to " + action + ".");

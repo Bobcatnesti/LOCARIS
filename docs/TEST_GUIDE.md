@@ -48,7 +48,7 @@ Shared infrastructure:
   no real terminal needed. Style assertions compare ANSI opening codes
   (`TuiStyles.openingCode(...)`) when colours are emitted.
 
-134 tests total across 15 suites:
+139 tests total across 16 suites:
 
 | Suite | Tests | Area |
 |---|---:|---|
@@ -60,10 +60,11 @@ Shared infrastructure:
 | `ArchivePolicyAcceptanceTest` | 6 | 6-month archive schedule + batch approval, rename guard |
 | `ShelfCapacityAcceptanceTest` | 7 | Shelf classification, slots, dashboard |
 | `ServiceAuthorizationAcceptanceTest` | 3 | Role matrix enforced in services |
+| `RoleScopedAccessAcceptanceTest` | 4 | Capability table, policy field groups, clinical own-scope, scoped reads |
 | `LegacyRecordCompatibilityTest` | 2 | Old JSON shapes still load, missing timestamps |
 | `DemoDataSeederAcceptanceTest` | 2 | Demo dataset + every demo login, reseed-after-return |
 | `SingleModePersistenceTest` | 14 | Storage, hashing/legacy hashes, corruption/backup incl. torn UTF-8 audit tails, ward transfer, null-element tolerance |
-| `LocarisTuiSmokeTest` | 28 | TUI model: rendering, keys, forms, overlays, scanned-number search |
+| `LocarisTuiSmokeTest` | 29 | TUI model: rendering, keys, forms, overlays, scanned-number search, per-role workspaces |
 | `ShutdownRaceGuardTest` | 5 | tui4j shutdown-race suppression |
 | `SingleInstanceLockTest` | 2 | One running instance per data directory |
 | `ConfigDataModeTest` | 8 | `LOCARIS_DATA_MODE` (production vs demo) + mode/data-dir/debug/port env parsing |
@@ -110,7 +111,7 @@ Shared infrastructure:
 7. `manualMissingAndFoundWorkflowRecordsAuditAndDashboardReminder` — manual missing + found recovery are transactional/audited and surface on the missing dashboard data.
 8. `deactivatedRecipientSnapshotCannotMarkNotificationsRead` — a login-time recipient snapshot deactivated mid-session can no longer mark notifications read/all-read (`SecurityException`, actor re-read from storage); the notification stays unread.
 9. `refreshAppliesLifecycleAndReturnsViews` — `refresh()` both persists the lifecycle transition (7-day overdue borrowed folder becomes `MISSING`) and returns the corresponding missing views.
-10. `archiveAndRestoreEventsRecordTransactions` — `archiveEvent`/`restoreEvent` record `ARCHIVE`/`RESTORE` transactions for the folder; a non-archive-manager is denied.
+10. `archiveAndRestoreEventsRecordLogEntries` — `archiveEvent`/`restoreEvent` record `ARCHIVE`/`RESTORE` log entries for the folder; a non-archive-manager is denied.
 11. `claimViewRereadFailureIsLoggedAndClaimStillPersists` — if `claim()`'s view re-read fails, the failure is logged, a locally built valid-claim view is returned, and the claim itself stays persisted.
 
 ### Request queue and reservations — `QueueReservationAcceptanceTest` (16)
@@ -167,20 +168,27 @@ Shared infrastructure:
 2. `verifiedDoctorCanCheckoutButUnverifiedClinicalAccountCannot` — checkout eligibility follows verification state.
 3. `receptionistCanHandleMissingButNotArchive` — receptionist may work missing/reminders but may not archive.
 
+### Role capabilities and scoped access — `RoleScopedAccessAcceptanceTest` (4)
+
+1. `capabilityTableMatchesRolesPredicates` — `Capability.of` per role matches the §5.0 matrix (incl. Clerk-but-not-mark-found, unverified Doctor may queue but not borrow, inactive holds no checkout).
+2. `policyFieldGroupsDefaultToSecurityOnlyForUnknownKeys` — all nine current policy fields are operational; unknown keys default to security (Admin-only mechanism, D8).
+3. `clinicalOwnScopeIsEnforcedInCirculation` — Doctor/Nurse actors may check out only to themselves and return/transfer only their own borrows; admin on-behalf checkout still works (D9).
+4. `scopedReadsLimitClinicalRolesToOwnRows` — `statsFor`/`queueFor`/`viewsFor`/`logEntriesFor` return only the clinical user's own borrowed/overdue/awaiting counts, requests, missing views, and log entries, while queue workers/admins see full sets (D10).
+
 ### Legacy compatibility — `LegacyRecordCompatibilityTest` (2)
 
 1. `previousRecordShapeLoadsAndGetsBackedUpBeforeUse` — pre-existing JSON (old folder/shelf/patient/transaction/notification/request shapes) loads with safe defaults, and storage snapshots a backup (with verified contents) before first use. The old employee shape is covered in the Identity suite.
-2. `nullTimestampsLoadAsEpochAndQueueOrderingDoesNotThrow` — transactions/requests predating the timestamp fields load with `Instant.EPOCH` (stray JSON `null` elements filtered) so queue ordering sorts them oldest-first instead of throwing; genuinely optional timestamps (`reservedUntil`, `fulfilledAt`) stay null.
+2. `nullTimestampsLoadAsEpochAndQueueOrderingDoesNotThrow` — log entries/requests predating the timestamp fields (legacy `transactions.json` migrates into `logs.json` on startup) load with `Instant.EPOCH` (stray JSON `null` elements filtered) so queue ordering sorts them oldest-first instead of throwing; genuinely optional timestamps (`reservedUntil`, `fulfilledAt`) stay null.
 
 ### Demo dataset — `DemoDataSeederAcceptanceTest` (2)
 
-1. `everyDemoAccountCanSignInAndDatasetStaysIdempotent` — seeding produces 600 employees / 12 shelves / 16,000 folders / 16,000 patients / 1,000 seeded requests, **every** demo account signs in with its documented password (`admin123`, `doctor123`, `reception123`, `records123`, and `demo1234` for the rest), and reseeding adds nothing.
+1. `everyDemoAccountCanSignInAndDatasetStaysIdempotent` — seeding produces 78 employees / 12 shelves / 100 folders / 100 patients / 6 seeded requests, **every** demo account signs in with its documented password (`admin123`, `doctor123`, `reception123`, `records123`, `clerk123`, `nurse123`, and `demo1234` for the rest), and reseeding adds nothing.
 2. `userReturnedOrRestoredDemoFoldersStayOnShelfWhenSeederReruns` — after a user returns a seeded borrowed demo folder and restores a seeded archived one, reseeding leaves both on the shelf (non-archived) and appends no new `CHECKOUT`/`ARCHIVE` transaction for either.
 
 ### Persistence — `SingleModePersistenceTest` (14)
 
 1. `createsAndReadsLocalRecordsAfterReopeningStorage` — records written by one storage instance read back identically after reopen.
-2. `checkoutReturnAndOverdueStateAreRecorded` — checkout/return transactions and overdue derivation persist.
+2. `checkoutReturnAndOverdueStateAreRecorded` — checkout/return log entries and overdue derivation persist.
 3. `authenticationHashesPasswordsAndSupportsRecovery` — passwords are PBKDF2-hashed (never stored in plain text), wrong passwords fail, recovery-code reset works.
 4. `emptyRecordFileFailsClearlyInsteadOfLookingLikeAnEmptyStore` — a zero-byte JSON record fails loudly instead of masquerading as an empty database.
 5. `shutdownBackupIncludesRecordsAuditAndConfiguration` — shutdown backup copies the 7 record JSONs + audit log + both config files (10 data files) plus a `.complete` snapshot marker.
@@ -194,7 +202,7 @@ Shared infrastructure:
 13. `legacy120kIterationHashStillVerifies` — a pre-upgrade PBKDF2 hash stored at 120,000 iterations still verifies (iteration count is read from the stored hash), and a wrong password is rejected.
 14. `byteTornUtf8TailIsToleratedLikeTornLastLine` — a crash-torn final audit append that splits a multi-byte UTF-8 character (lone `0xC3` lead byte) is tolerated like other torn last lines under lenient decoding: the valid preceding events survive instead of the read failing on malformed input.
 
-### TUI smoke tests — `LocarisTuiSmokeTest` (28)
+### TUI smoke tests — `LocarisTuiSmokeTest` (29)
 
 These drive the real `LocarisTui` model with window-size and key events:
 
@@ -221,11 +229,12 @@ These drive the real `LocarisTui` model with window-size and key events:
 21. `requestQueueScreenRefreshesHoldsOnEntry` — with a 24h hold expired in storage (mutable clock advanced, no refresh yet), hovering menu item 5 (Right arrows) does not refresh, but entering the screen (Down, or digit 5 directly) refreshes first: the expired hold disappears instead of showing stale RESERVED.
 22. `altQLogoutClearsFindSearch` — typing a Find query, logging out with `Alt+Q`, and signing back in shows the empty search placeholder again, not the previous user's query.
 23. `altShortcutGuardsFormsAndPrompts` — an Alt shortcut with a dirty form prompts `Discard form changes?` (`n` keeps edits, `y` discards and continues — for `Alt+Q`, logs out); during a delete confirmation an Alt shortcut cancels the prompt and continues to its target instead of being swallowed.
-24. `nonAdminCannotOpenEmployeeForm` — as a Clerk, the Employees screen warns and Enter does not open the edit/verify form (role gate at form-open time).
+24. `nonAdminCannotOpenEmployeeForm` — as a Clerk, Employees is absent from the workspace entirely (digit `0` is a no-op on Find) and Enter does not open the edit/verify form.
 25. `patientEditFailureLeavesPatientRecordUnchanged` — editing a patient name together with a duplicate folder number fails on the folder change first, leaving the stored patient record untouched.
-26. `gatedAltShortcutClearsDiscardedForm` — a Doctor discarding a dirty checkout form via Alt+N lands on a clean Patients list with the gate error, not the stale checkout form; the same holds for the gated Alt+P policy shortcut.
+26. `gatedAltShortcutsAreSwallowedWithoutDiscardPrompt` — a Doctor's dirty checkout form ignores Alt+N/Alt+P entirely (no discard prompt, form kept, shortcuts are not registered for the role); allowed Alt+I still prompts and lands on the inbox after confirming.
 27. `patientEditWithFutureDobLeavesPatientAndFolderUnchanged` — editing a patient with a future date of birth (and a new folder number) is rejected up front: the stored patient name/DOB and folder number are all unchanged, so no partial folder-only update is applied or audited.
 28. `findViewFindsScannedFolderNumber` — the Find view renders at 120×34 and 80×24 with no line wider than the terminal at either size; a scanned-style query (`f- 1`, lowercase with an internal space) is scan-normalized to find `F-1` and filter out `F-2`.
+29. `roleWorkspacesHideForbiddenScreensShortcutsAndCards` — signing in as Doctor, Clerk, then Administrator shows each role's own menu (Doctor: 1–6 incl. Logs at 6, no Shelves/Patients/Employees; Clerk: no Archive/Employees/Policies), dashboard cards (Doctor: MY BORROWED/RESERVED FOR ME, no totals/archive-ready), footer shortcuts, and Find hints; forbidden digits/Alt keys are no-ops.
 
 ### Shutdown race guard — `ShutdownRaceGuardTest` (5)
 
@@ -263,9 +272,10 @@ same dataset during startup; production mode (the default) leaves the
 database empty apart from the bootstrap admin (`ConfigDataModeTest` covers
 the parsing, and live startup checks confirm both modes).
 
-Expected: seeder reports 600 employees / 12 shelves / 16,000 folders (16,000 added
+Expected: seeder reports 78 employees / 12 shelves / 100 folders (100 added
 first time, 0 added on rerun). Sign in as `admin`/`admin123`,
-`doctor`/`doctor123`, `reception`/`reception123`, `records`/`records123`;
+`doctor`/`doctor123`, `reception`/`reception123`, `records`/`records123`,
+`clerk`/`clerk123`, `nurse`/`nurse123`;
 all other demo accounts use `demo1234`. Recovery code is `recover123`
 (`LOCARIS1` for the bootstrap admin).
 

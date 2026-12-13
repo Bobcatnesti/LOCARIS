@@ -5,7 +5,7 @@ import com.locaris.models.Employee;
 import com.locaris.models.FolderRecord;
 import com.locaris.models.FolderStatus;
 import com.locaris.models.Shelf;
-import com.locaris.models.Transaction;
+import com.locaris.models.LogEntry;
 import com.locaris.modules.Storage;
 import com.locaris.modules.auth.AuthenticationService;
 import com.locaris.services.ArchiveService;
@@ -41,9 +41,11 @@ class DemoDataSeederAcceptanceTest {
         assertLogin(auth, "records", "records123", "Records Officer", true);
         assertLogin(auth, "nurse1", "demo1234", "Nurse", true);
         assertLogin(auth, "clerk1", "demo1234", "Clerk", true);
+        assertLogin(auth, "clerk", "clerk123", "Clerk", true);
+        assertLogin(auth, "nurse", "nurse123", "Nurse", true);
 
         // Every seeded account (not just the first six) must sign in with
-        // its documented password. Verified in parallel: 600 PBKDF2 checks
+        // its documented password. Verified in parallel: 78 PBKDF2 checks
         // sequentially would dominate the suite for no extra signal.
         storage.readList(Storage.EMPLOYEES, Employee.class).parallelStream().forEach(employee -> {
             String password = switch (employee.username()) {
@@ -51,6 +53,8 @@ class DemoDataSeederAcceptanceTest {
                 case "doctor" -> "doctor123";
                 case "reception" -> "reception123";
                 case "records" -> "records123";
+                case "clerk" -> "clerk123";
+                case "nurse" -> "nurse123";
                 default -> "demo1234";
             };
             try {
@@ -61,20 +65,20 @@ class DemoDataSeederAcceptanceTest {
             }
         });
 
-        assertEquals(600, storage.readList(Storage.EMPLOYEES, Employee.class).size());
+        assertEquals(78, storage.readList(Storage.EMPLOYEES, Employee.class).size());
         assertEquals(12, storage.readList(Storage.SHELVES, Shelf.class).size());
-        assertEquals(16000, storage.readList(Storage.FOLDERS, FolderRecord.class).size());
-        assertEquals(16000, storage.readList(Storage.PATIENTS, com.locaris.models.Patient.class).size());
-        assertEquals(1000, storage.readList(Storage.REQUESTS, com.locaris.models.FolderRequest.class).size(),
-                "Every 16th demo folder gets one seeded request.");
+        assertEquals(100, storage.readList(Storage.FOLDERS, FolderRecord.class).size());
+        assertEquals(100, storage.readList(Storage.PATIENTS, com.locaris.models.Patient.class).size());
+        assertEquals(6, storage.readList(Storage.REQUESTS, com.locaris.models.FolderRequest.class).size(),
+                "Every 16th demo folder gets one seeded request (100 folders -> 6).");
     }
 
     /**
      * Regression test: a demo folder a user deliberately returned (or a
      * seeded archived folder they restored) must stay on the shelf when the
      * seeder reruns on the next demo launch — the removed "repair" branch
-     * used to re-borrow/re-archive it and append a fresh movement
-     * transaction every time.
+     * used to re-borrow/re-archive it and append a fresh log
+     * entry every time.
      */
     @Test
     void userReturnedOrRestoredDemoFoldersStayOnShelfWhenSeederReruns() throws Exception {
@@ -93,8 +97,8 @@ class DemoDataSeederAcceptanceTest {
                 .findFirst().orElseThrow();
         long checkoutsBefore = transactionCount(storage, borrowed.folderNumber(), "CHECKOUT");
         long archivesBefore = transactionCount(storage, archived.folderNumber(), "ARCHIVE");
-        assertTrue(checkoutsBefore >= 1, "Seeded borrowed folder must start with a CHECKOUT transaction.");
-        assertTrue(archivesBefore >= 1, "Seeded archived folder must start with an ARCHIVE transaction.");
+        assertTrue(checkoutsBefore >= 1, "Seeded borrowed folder must start with a CHECKOUT logEntry.");
+        assertTrue(archivesBefore >= 1, "Seeded archived folder must start with an ARCHIVE logEntry.");
 
         circulation.returnFolder(borrowed.folderNumber(), borrowed.borrower(), "admin");
         archive.restore(archived, "admin");
@@ -106,12 +110,12 @@ class DemoDataSeederAcceptanceTest {
         assertEquals(FolderStatus.ON_SHELF, returned.status(),
                 "A user-returned folder must not be re-borrowed by a reseed.");
         assertEquals(checkoutsBefore, transactionCount(after, borrowed.folderNumber(), "CHECKOUT"),
-                "A reseed must not append a new CHECKOUT transaction for a returned folder.");
+                "A reseed must not append a new CHECKOUT logEntry for a returned folder.");
         FolderRecord restored = folderByNumber(after, archived.folderNumber());
         assertFalse(restored.archived(), "A user-restored folder must not be re-archived by a reseed.");
         assertEquals(FolderStatus.ON_SHELF, restored.status());
         assertEquals(archivesBefore, transactionCount(after, archived.folderNumber(), "ARCHIVE"),
-                "A reseed must not append a new ARCHIVE transaction for a restored folder.");
+                "A reseed must not append a new ARCHIVE logEntry for a restored folder.");
     }
 
     private static FolderRecord folderByNumber(Storage storage, String folderNumber) throws Exception {
@@ -121,9 +125,9 @@ class DemoDataSeederAcceptanceTest {
     }
 
     private static long transactionCount(Storage storage, String folderNumber, String action) throws Exception {
-        return storage.readList(Storage.TRANSACTIONS, Transaction.class).stream()
-                .filter(transaction -> transaction.folderNumber().equalsIgnoreCase(folderNumber)
-                        && action.equals(transaction.action()))
+        return storage.readList(Storage.LOGS, LogEntry.class).stream()
+                .filter(logEntry -> logEntry.folderNumber().equalsIgnoreCase(folderNumber)
+                        && action.equals(logEntry.action()))
                 .count();
     }
 

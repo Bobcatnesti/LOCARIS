@@ -5,7 +5,7 @@ import com.locaris.models.Employee;
 import com.locaris.models.FolderRecord;
 import com.locaris.models.FolderStatus;
 import com.locaris.models.Notification;
-import com.locaris.models.Transaction;
+import com.locaris.models.LogEntry;
 import com.locaris.modules.Logs;
 import com.locaris.modules.Storage;
 import com.locaris.services.ArchiveService;
@@ -278,23 +278,23 @@ class MissingLifecycleAcceptanceTest {
     }
 
     @Test
-    void archiveAndRestoreEventsRecordTransactions() throws Exception {
+    void archiveAndRestoreEventsRecordLogEntries() throws Exception {
         World world = world();
         var patient = new PatientService(world.base().storage).findByNumber("P-1").orElseThrow();
         FolderRecord folder = world.archive().create(patient.id(), "F-9", "A-01", world.admin().username());
 
         FolderRecord archived = world.archive().archive(folder, world.admin().username());
-        Transaction archiveTx = world.circulation().archiveEvent(folder, archived, world.admin().username());
+        LogEntry archiveTx = world.circulation().archiveEvent(folder, archived, world.admin().username());
         assertEquals("ARCHIVE", archiveTx.action());
 
         FolderRecord restored = world.archive().restore(archived, world.admin().username());
-        Transaction restoreTx = world.circulation().restoreEvent(archived, restored, world.admin().username());
+        LogEntry restoreTx = world.circulation().restoreEvent(archived, restored, world.admin().username());
         assertEquals("RESTORE", restoreTx.action());
 
-        List<Transaction> transactions = world.base().storage.readList(Storage.TRANSACTIONS, Transaction.class);
-        assertTrue(transactions.stream().anyMatch(tx -> "ARCHIVE".equals(tx.action())
+        List<LogEntry> logEntries = world.base().storage.readList(Storage.LOGS, LogEntry.class);
+        assertTrue(logEntries.stream().anyMatch(tx -> "ARCHIVE".equals(tx.action())
                 && "F-9".equals(tx.folderNumber())));
-        assertTrue(transactions.stream().anyMatch(tx -> "RESTORE".equals(tx.action())
+        assertTrue(logEntries.stream().anyMatch(tx -> "RESTORE".equals(tx.action())
                 && "F-9".equals(tx.folderNumber())));
 
         assertThrows(SecurityException.class,

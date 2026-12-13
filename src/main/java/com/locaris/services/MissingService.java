@@ -6,7 +6,7 @@ import com.locaris.models.Employee;
 import com.locaris.models.FolderRecord;
 import com.locaris.models.FolderStatus;
 import com.locaris.models.Notification;
-import com.locaris.models.Transaction;
+import com.locaris.models.LogEntry;
 import com.locaris.modules.Storage;
 import com.locaris.storage.RecordStore;
 import com.locaris.utils.Validation;
@@ -101,6 +101,21 @@ public final class MissingService {
         return views;
     }
 
+    /**
+     * Role-scoped views for display (D10): missing handlers see all
+     * views; everyone else sees only folders they hold or run.
+     */
+    public List<MissingView> viewsFor(Employee actor) throws IOException {
+        List<MissingView> views = views();
+        if (actor == null || Roles.canHandleMissing(actor)) {
+            return views;
+        }
+        return views.stream()
+                .filter(view -> AuthorizationService.matchesEmployee(view.folder().borrower(), actor)
+                        || AuthorizationService.matchesEmployee(view.folder().runner(), actor))
+                .toList();
+    }
+
     public List<MissingView> awaitingConfirmation() throws IOException {
         return views().stream()
                 .filter(view -> view.folder().status() == FolderStatus.BORROWED)
@@ -189,16 +204,16 @@ public final class MissingService {
         LocalDate today = LocalDate.now(clock);
         Instant now = clock.instant();
         List<FolderRecord> folders = folders();
-        List<Transaction> existingTransactions = storage.readList(Storage.TRANSACTIONS, Transaction.class);
+        List<LogEntry> existingLogEntries = storage.readList(Storage.LOGS, LogEntry.class);
         List<Notification> existingNotifications = notifications.list();
-        // Latest MISSING transaction/notification date per folder, built once
+        // Latest MISSING logEntry/notification date per folder, built once
         // per pass so backfill checks stay O(1) at large data volumes.
         Map<String, LocalDate> missingTxMaxDate = new HashMap<>();
-        for (Transaction transaction : existingTransactions) {
-            if (transaction != null && "MISSING".equals(transaction.action())
-                    && transaction.timestamp() != null) {
-                missingTxMaxDate.merge(transaction.folderNumber().toUpperCase(Locale.ROOT),
-                        LocalDate.ofInstant(transaction.timestamp(), clock.getZone()),
+        for (LogEntry logEntry : existingLogEntries) {
+            if (logEntry != null && "MISSING".equals(logEntry.action())
+                    && logEntry.timestamp() != null) {
+                missingTxMaxDate.merge(logEntry.folderNumber().toUpperCase(Locale.ROOT),
+                        LocalDate.ofInstant(logEntry.timestamp(), clock.getZone()),
                         (a, b) -> a.isAfter(b) ? a : b);
             }
         }
@@ -212,10 +227,10 @@ public final class MissingService {
             }
         }
         int changed = 0;
-        // Transactions and notifications are collected during the pass and
+        // LogEntries and notifications are collected during the pass and
         // only persisted/sent after the folder transitions themselves are
         // written, so an IO failure cannot announce unpersisted changes.
-        List<Transaction> pendingTransactions = new ArrayList<>();
+        List<LogEntry> pendingLogEntries = new ArrayList<>();
         List<Notification> pendingNotifications = new ArrayList<>();
 
         for (int i = 0; i < folders.size(); i++) {
@@ -229,7 +244,7 @@ public final class MissingService {
                             .clearClaim();
                     folders.set(i, missing);
                     changed++;
-                    pendingTransactions.add(makeTransaction("MISSING", missing, "system", missing.borrower(),
+                    pendingLogEntries.add(makeLogEntry("MISSING", missing, "system", missing.borrower(),
                             missing.department(), missing.runner(), CirculationService.location(folder), "missing",
                             "Automatically marked missing after " + overdue + " overdue days"));
                     notifyStage(missing, NotificationService.MISSING,
@@ -253,10 +268,10 @@ public final class MissingService {
                     folders.set(i, folder.withMissingSince(today));
                     changed++;
                 }
-                // Backfill a lost MISSING transaction/notification: if a
+                // Backfill a lost MISSING logEntry/notification: if a
                 // previous pass persisted the folder transition but failed
-                // before the transaction or notification write, retry the
-                // missing pieces here. Transactions and notifications are
+                // before the logEntry or notification write, retry the
+                // missing pieces here. LogEntries and notifications are
                 // retried independently, and when the transition date was
                 // itself just fabricated (sinceKnown == false) any existing
                 // MISSING record counts, whatever its date.
@@ -266,11 +281,11 @@ public final class MissingService {
                     String folderKey = current.folderNumber().toUpperCase(Locale.ROOT);
                     LocalDate txMax = missingTxMaxDate.get(folderKey);
                     LocalDate notifMax = missingNotifMaxDate.get(folderKey);
-                    boolean hasTransaction = txMax != null && (!sinceKnown || !txMax.isBefore(since));
+                    boolean hasLogEntry = txMax != null && (!sinceKnown || !txMax.isBefore(since));
                     boolean hasNotification = notifMax != null && (!sinceKnown || !notifMax.isBefore(since));
                     long overdue = overdueDays(current, today);
-                    if (!hasTransaction) {
-                        pendingTransactions.add(makeTransaction("MISSING", current, "system",
+                    if (!hasLogEntry) {
+                        pendingLogEntries.add(makeLogEntry("MISSING", current, "system",
                                 current.borrower(), current.department(), current.runner(),
                                 CirculationService.location(current), "missing",
                                 "Automatically marked missing after " + overdue + " overdue days"));
@@ -289,19 +304,19 @@ public final class MissingService {
             }
         }
         if (changed > 0) storage.writeList(Storage.FOLDERS, folders);
-        if (!pendingTransactions.isEmpty()) {
-            List<Transaction> transactions = new ArrayList<>(existingTransactions);
-            transactions.addAll(pendingTransactions);
-            storage.writeList(Storage.TRANSACTIONS, transactions);
+        if (!pendingLogEntries.isEmpty()) {
+            List<LogEntry> logEntries = new ArrayList<>(existingLogEntries);
+            logEntries.addAll(pendingLogEntries);
+            storage.writeList(Storage.LOGS, logEntries);
             List<Map<String, String>> transactionEvents = new ArrayList<>();
-            for (Transaction transaction : pendingTransactions) {
+            for (LogEntry logEntry : pendingLogEntries) {
                 transactionEvents.add(Map.of(
-                        "id", transaction.id(),
-                        "action", transaction.action(),
-                        "folderNumber", transaction.folderNumber(),
-                        "actor", transaction.actor(),
-                        "timestamp", transaction.timestamp().toString(),
-                        "note", transaction.note()));
+                        "id", logEntry.id(),
+                        "action", logEntry.action(),
+                        "folderNumber", logEntry.folderNumber(),
+                        "actor", logEntry.actor(),
+                        "timestamp", logEntry.timestamp().toString(),
+                        "note", logEntry.note()));
             }
             storage.appendEvents(transactionEvents);
         }
@@ -446,14 +461,14 @@ public final class MissingService {
     }
 
     /** Sends one in-app reminder per folder per policy cooldown to the chosen employee. */
-    public Transaction remind(Employee actor, String folderNumber, String recipientEmployeeId)
+    public LogEntry remind(Employee actor, String folderNumber, String recipientEmployeeId)
             throws IOException {
         synchronized (storage) {
             return remindLocked(actor, folderNumber, recipientEmployeeId);
         }
     }
 
-    private Transaction remindLocked(Employee actor, String folderNumber, String recipientEmployeeId)
+    private LogEntry remindLocked(Employee actor, String folderNumber, String recipientEmployeeId)
             throws IOException {
         Employee staff = authorization.requireActive(actor == null ? null : actor.username());
         if (!Roles.canHandleMissing(staff)) {
@@ -596,14 +611,14 @@ public final class MissingService {
                 || value.equalsIgnoreCase(employee.displayName()));
     }
 
-    private Transaction makeTransaction(String action, FolderRecord folder, String actor, String borrower,
+    private LogEntry makeLogEntry(String action, FolderRecord folder, String actor, String borrower,
                                         String department, String runner, String from, String to, String note) {
-        return new Transaction(UuidGenerator.generateV7().toString(), action,
+        return new LogEntry(UuidGenerator.generateV7().toString(), action,
                 folder.folderNumber(), Validation.optional(actor), Validation.optional(borrower),
                 Validation.optional(department), Validation.optional(runner), from, to, clock.instant(), note);
     }
 
-    private Transaction record(String action, FolderRecord folder, String actor, String borrower,
+    private LogEntry record(String action, FolderRecord folder, String actor, String borrower,
                                String department, String runner, String from, String to, String note)
             throws IOException {
         synchronized (storage) {
@@ -611,20 +626,20 @@ public final class MissingService {
         }
     }
 
-    private Transaction recordLocked(String action, FolderRecord folder, String actor, String borrower,
+    private LogEntry recordLocked(String action, FolderRecord folder, String actor, String borrower,
                                String department, String runner, String from, String to, String note)
             throws IOException {
-        Transaction transaction = makeTransaction(action, folder, actor, borrower, department, runner, from, to, note);
-        List<Transaction> transactions = new ArrayList<>(storage.readList(Storage.TRANSACTIONS, Transaction.class));
-        transactions.add(transaction);
-        storage.writeList(Storage.TRANSACTIONS, transactions);
+        LogEntry logEntry = makeLogEntry(action, folder, actor, borrower, department, runner, from, to, note);
+        List<LogEntry> logEntries = new ArrayList<>(storage.readList(Storage.LOGS, LogEntry.class));
+        logEntries.add(logEntry);
+        storage.writeList(Storage.LOGS, logEntries);
         storage.appendEvent(Map.of(
-                "id", transaction.id(),
-                "action", transaction.action(),
-                "folderNumber", transaction.folderNumber(),
-                "actor", transaction.actor(),
-                "timestamp", transaction.timestamp().toString(),
-                "note", transaction.note()));
-        return transaction;
+                "id", logEntry.id(),
+                "action", logEntry.action(),
+                "folderNumber", logEntry.folderNumber(),
+                "actor", logEntry.actor(),
+                "timestamp", logEntry.timestamp().toString(),
+                "note", logEntry.note()));
+        return logEntry;
     }
 }

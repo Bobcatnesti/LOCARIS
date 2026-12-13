@@ -240,7 +240,7 @@ Alternatively, generate the same demo dataset on demand without leaving producti
 mvn compile exec:java -Dexec.mainClass=com.locaris.core.DemoDataSeeder
 ```
 
-This creates a deterministic demo dataset: **600 employee accounts**, **12 shelves**, and **16,000 folders** (each with its own fictional patient; on-shelf, overdue, missing, claims, and archived), plus a seeded request queue. It preserves existing records and can be rerun safely; rerunning only fills missing records.
+This creates a deterministic demo dataset: **78 employee accounts**, **12 shelves**, and **100 folders** (each with its own fictional patient; on-shelf, overdue, missing, claims, and archived), plus a seeded request queue. It preserves existing records and can be rerun safely; rerunning only fills missing records.
 
 Demo logins (all account recovery code `recover123`, except the bootstrap admin):
 
@@ -250,6 +250,8 @@ Demo logins (all account recovery code `recover123`, except the bootstrap admin)
 | `doctor` | `doctor123` | Doctor |
 | `reception` | `reception123` | Receptionist |
 | `records` | `records123` | Records Officer |
+| `clerk` | `clerk123` | Clerk |
+| `nurse` | `nurse123` | Nurse |
 
 The remaining demo accounts use `demo1234`.
 
@@ -258,6 +260,8 @@ The remaining demo accounts use `demo1234`.
 For a step-by-step setup, data-entry, and recovery walkthrough, see [the Single Mode User Guide](docs/USER_GUIDE.md).
 
 The TUI follows the dark terminal reference in `latestUIReference.html`: teal focus borders, muted labels, metric cards, a navigation panel, bordered content screens, selected table rows, forms, and bottom keyboard hints.
+
+Each role sees only its own workspace: the menu, digit jumps, Alt shortcuts, footer hints, and dashboard cards are filtered to what that role may use (Administrators see all ten menu items `1`–`0`; Doctor/Nurse see Find, Check out, Return, Ward transfer, Request queue, and their own Logs/dashboard counts; Clerk/Receptionist/Records Officer see their operational subsets — see `docs/UI_ROLE_REDESIGN_PLAN.md` §5). Menu numbers below describe the administrator layout; other roles are renumbered over their visible items only.
 
 | Context | Controls |
 |---|---|
@@ -275,7 +279,7 @@ The TUI follows the dark terminal reference in `latestUIReference.html`: teal fo
 | Shelves | `n` add, `Enter` edit thresholds, `d` delete |
 | Find folder | type/scan in Search, `c` check out, `r` return, `t` transfer, `a` archive/restore, `m` mark missing, `b` export barcode label, `q` queue (type the folder number in the request form) |
 | Archive | `a` archive, `r` restore, `b` export barcode label, `Alt+A` candidates |
-| Movement log | MENU item 8; `↑`/`↓` scroll, `l` log out |
+| Logs | MENU item 8; `↑`/`↓` scroll, `l` log out |
 | Authentication | `Ctrl+R` register (account stays inactive until an administrator activates it in **0 Employees**), `Ctrl+F` recover, `Ctrl+L` login, `Esc` back/quit |
 
 ### Data layout
@@ -289,7 +293,7 @@ data/
 │   ├── patients.json
 │   ├── folders.json
 │   ├── shelves.json
-│   ├── transactions.json
+│   ├── logs.json
 │   ├── notifications.json
 │   └── requests.json
 ├── events/audit.jsonl
@@ -311,7 +315,7 @@ Centralized and decentralized modes remain intentionally unimplemented. Their ex
 
 ### Verification
 
-The test suite (134 tests) covers JSON persistence after reopening storage, identity/roles and doctor verification, policy configuration, the missing-folder lifecycle and reminders, the request queue and reservations, Code 128 barcode labels, the six-month archive schedule, shelf capacity boundaries and dashboard counts, authorization, legacy migration, and TUI model interaction. `mvn clean verify` passes on Java 21 (see [docs/TEST_REPORT.md](docs/TEST_REPORT.md)).
+The test suite (139 tests) covers JSON persistence after reopening storage, identity/roles and doctor verification, role capabilities and scoped reads, clinical own-scope circulation, policy configuration, the missing-folder lifecycle and reminders, the request queue and reservations, Code 128 barcode labels, the six-month archive schedule, shelf capacity boundaries and dashboard counts, authorization, legacy migration, and TUI model interaction. `mvn clean verify` passes on Java 21 (see [docs/TEST_REPORT.md](docs/TEST_REPORT.md)).
 
 ## Documentation
 

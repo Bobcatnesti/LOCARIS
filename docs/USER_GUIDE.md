@@ -66,7 +66,7 @@ By default the program starts empty (production mode — only the bootstrap `adm
 mvn compile exec:java "-Dexec.mainClass=com.locaris.core.DemoDataSeeder"
 ```
 
-The seeder creates 600 demo accounts, 12 shelves, and 16,000 folders (each with its own fictional patient), plus seeded folder requests so the request queue has content on first launch. Sign in with `admin` / `admin123`, `doctor` / `doctor123`, `reception` / `reception123`, or `records` / `records123`; all other demo accounts use `demo1234`, and every demo account except the bootstrap `admin` uses recovery code `recover123` (the bootstrap admin uses `LOCARIS1`). It is safe to run more than once.
+The seeder creates 78 demo accounts, 12 shelves, and 100 folders (each with its own fictional patient), plus seeded folder requests so the request queue has content on first launch. Sign in with `admin` / `admin123`, `doctor` / `doctor123`, `reception` / `reception123`, `records` / `records123`, `clerk` / `clerk123`, or `nurse` / `nurse123`; all other demo accounts use `demo1234`, and every demo account except the bootstrap `admin` uses recovery code `recover123` (the bootstrap admin uses `LOCARIS1`). It is safe to run more than once.
 
 ## 4. Patient and folder fields
 
@@ -121,7 +121,7 @@ Only one reminder per folder is allowed each day. If the app is closed, the life
 
 Press **5** in the menu (or **q**) to open the request queue. Press `n` to request a folder, choose a priority (Emergency, Urgent, or Routine), and optionally tick **Reserve when returned**. Requests are ordered by priority and then oldest first.
 
-- **Fulfill**: press `f` to check the folder out to the requester; the borrower and runner are recorded in the movement log.
+- **Fulfill**: press `f` to check the folder out to the requester; the borrower and runner are recorded in the logs.
 - **Reserve when returned**: if the folder is borrowed, the first matching request gets a hold when it is returned. The hold lasts 24 hours by default (editable with **Alt+P**). Only the holder can check the folder out during the hold.
 - **Cancel**: press `c` to cancel your own request; Records Officers and administrators can cancel any request.
 - **Release a hold**: a Records Officer or administrator presses `x` and must enter a reason. The release is audited and the folder moves to the next request.
@@ -142,15 +142,15 @@ Shelf occupancy counts folders that are on the shelf plus folders with a live re
 
 Shelf status is a warning only: **Available** below the cramped threshold, **Cramped** from the cramped threshold up to full, **Full** exactly at the full threshold, and **Over capacity** above it. A cramped or full shelf never blocks a checkout.
 
-## 7. Movement history and local files
+## 7. Logs and local files
 
-**8 Movement log** lists recorded checkouts, returns, transfers, reminders, missing-folder actions, and archive actions. It is stored locally and does not synchronize to other machines.
+**8 Logs** lists recorded checkouts, returns, transfers, reminders, missing-folder actions, and archive actions. It is stored locally and does not synchronize to other machines.
 
 The default data directory contains:
 
 ```text
 data/
-├── records/    employees, patients, folders, shelves, transactions, notifications
+├── records/    employees, patients, folders, shelves, logs, notifications, requests
 ├── events/     append-only audit history
 ├── backups/    timestamped snapshots created on startup and normal shutdown
 ├── config/     local system and policy settings
@@ -168,9 +168,9 @@ To restore a snapshot:
 1. Stop LOCARIS.
 2. Make a separate copy of the current data directory before changing anything.
 3. In `backups`, choose files with the same timestamp prefix. Do not mix files from different snapshots.
-4. Copy the snapshot’s `*-employees.json`, `*-patients.json`, `*-folders.json`, `*-shelves.json`, `*-transactions.json`, and `*-notifications.json` files into `records`, removing the timestamp prefix and replacing the matching filenames.
+4. Copy the snapshot’s `*-employees.json`, `*-patients.json`, `*-folders.json`, `*-shelves.json`, `*-logs.json`, and `*-notifications.json` files into `records`, removing the timestamp prefix and replacing the matching filenames. (Snapshots taken before the Logs rename contain `*-transactions.json` instead of `*-logs.json`; restore that file as `records/transactions.json` and LOCARIS migrates it into `logs.json` on startup.)
 5. Restore `*-audit.jsonl` to `events\audit.jsonl`, and restore `*-system.json` and `*-policies.json` to `config` in the same way.
-6. Start LOCARIS and check the Patients, Find Folder, and Movement Log screens.
+6. Start LOCARIS and check the Patients, Find Folder, and Logs screens.
 
 Restoring a snapshot replaces newer data. Keep the separate copy until you have confirmed that the restored data is correct.
 

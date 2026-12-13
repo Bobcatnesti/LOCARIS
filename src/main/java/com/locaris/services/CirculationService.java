@@ -5,7 +5,7 @@ import com.locaris.identity.UuidGenerator;
 import com.locaris.models.Employee;
 import com.locaris.models.FolderRecord;
 import com.locaris.models.FolderStatus;
-import com.locaris.models.Transaction;
+import com.locaris.models.LogEntry;
 import com.locaris.modules.Storage;
 import com.locaris.storage.RecordStore;
 import com.locaris.utils.Validation;
@@ -63,7 +63,7 @@ public final class CirculationService {
 
     private FolderRecord checkoutLocked(String folderNumber, String borrower, String department, String runner,
                                  LocalDate dueDate, String actor) throws java.io.IOException {
-        authorization.requireCheckout(actor);
+        Employee staff = authorization.requireCheckout(actor);
         FolderRecord folder = folder(folderNumber);
         if (folder.status() != FolderStatus.ON_SHELF) {
             throw new IllegalArgumentException(folder.folderNumber() + " is " + folder.status().name().toLowerCase()
@@ -76,6 +76,13 @@ public final class CirculationService {
         String who = Validation.required(borrower, "Borrower");
         String dept = Validation.required(department, "Ward / department");
         requireBorrowerEligible(who);
+        // D9: clinical actors (Doctor/Nurse) take custody only for
+        // themselves; records/reception staff may check out on behalf.
+        if (Roles.requiresVerification(staff.role())
+                && !AuthorizationService.matchesEmployee(who, staff)) {
+            throw new SecurityException(
+                    "Clinical staff may only check out a folder to themselves.");
+        }
         if (requestHook != null) requestHook.beforeCheckout(folder, who, actor);
         LocalDate due = dueDate == null
                 ? LocalDate.now(clock).plusDays(policies == null ? 3 : policies.loadOrDefaults().loanDays())
@@ -96,11 +103,12 @@ public final class CirculationService {
     }
 
     private FolderRecord returnLocked(String folderNumber, String returnedBy, String actor) throws java.io.IOException {
-        authorization.requireCheckout(actor);
+        Employee staff = authorization.requireCheckout(actor);
         FolderRecord folder = folder(folderNumber);
         if (folder.status() != FolderStatus.BORROWED) {
             throw new IllegalArgumentException(folder.folderNumber() + " is not checked out.");
         }
+        requireClinicalOwnBorrow(staff, folder, "return");
         String by = Validation.optional(returnedBy);
         FolderRecord updated = folder.clearMissingLifecycle().clearReservation().withState(folder.archived(), folder.archiveBox(),
                 FolderStatus.ON_SHELF, "", "", "", null, LocalDate.now(clock));
@@ -120,11 +128,12 @@ public final class CirculationService {
 
     private FolderRecord transferLocked(String folderNumber, String fromDepartment, String toDepartment,
                                  String runner, String actor) throws java.io.IOException {
-        authorization.requireCheckout(actor);
+        Employee staff = authorization.requireCheckout(actor);
         FolderRecord folder = folder(folderNumber);
         if (folder.status() != FolderStatus.BORROWED) {
             throw new IllegalArgumentException(folder.folderNumber() + " is not checked out.");
         }
+        requireClinicalOwnBorrow(staff, folder, "transfer");
         String destination = Validation.required(toDepartment, "Destination ward");
         String from = Validation.optional(fromDepartment);
         if (!from.isBlank() && !from.equalsIgnoreCase(Validation.optional(folder.department()))) {
@@ -172,7 +181,7 @@ public final class CirculationService {
         return updated;
     }
 
-    public Transaction archiveEvent(FolderRecord before, FolderRecord after, String actor) throws java.io.IOException {
+    public LogEntry archiveEvent(FolderRecord before, FolderRecord after, String actor) throws java.io.IOException {
         // Authorization check + audit append are one compound under the
         // storage monitor (record() re-enters it) so no interleaving
         // mutation can slip between the check and the recorded event.
@@ -183,11 +192,44 @@ public final class CirculationService {
         }
     }
 
-    public Transaction restoreEvent(FolderRecord before, FolderRecord after, String actor) throws java.io.IOException {
+    public LogEntry restoreEvent(FolderRecord before, FolderRecord after, String actor) throws java.io.IOException {
         synchronized (storage) {
             authorization.requireArchiveManager(actor);
             return record("RESTORE", after, actor, "", "", "", location(before), location(after),
                     "Restored to shelf");
+        }
+    }
+
+    /** D9: Doctor/Nurse actors may return/transfer only their own borrows. */
+    private static void requireClinicalOwnBorrow(Employee staff, FolderRecord folder, String action) {
+        if (Roles.requiresVerification(staff.role())
+                && !AuthorizationService.matchesEmployee(folder.borrower(), staff)) {
+            throw new SecurityException(
+                    "Clinical staff may only " + action + " folders checked out to themselves.");
+        }
+    }
+
+    /**
+     * Logs scoped for display (D10), newest first: clinical actors see
+     * only entries where they are actor, borrower, or runner; other
+     * roles see the full folder-activity history.
+     */
+    public List<LogEntry> logEntriesFor(Employee actor) throws java.io.IOException {
+        synchronized (storage) {
+            List<LogEntry> entries = new ArrayList<>(
+                    storage.readList(Storage.LOGS, LogEntry.class));
+            entries.sort(java.util.Comparator.comparing(LogEntry::timestamp,
+                    java.util.Comparator.nullsLast(
+                            java.util.Comparator.<java.time.Instant>reverseOrder())));
+            if (actor == null || !Roles.requiresVerification(actor.role())) {
+                return entries;
+            }
+            String username = actor.username();
+            return entries.stream()
+                    .filter(entry -> username.equalsIgnoreCase(entry.actor())
+                            || AuthorizationService.matchesEmployee(entry.borrower(), actor)
+                            || AuthorizationService.matchesEmployee(entry.runner(), actor))
+                    .toList();
         }
     }
 
@@ -215,7 +257,7 @@ public final class CirculationService {
                 .orElseThrow(() -> new IllegalArgumentException("No folder with number " + folderNumber + "."));
     }
 
-    private Transaction record(String action, FolderRecord folder, String actor, String borrower,
+    private LogEntry record(String action, FolderRecord folder, String actor, String borrower,
                                String department, String runner, String from, String to, String note)
             throws java.io.IOException {
         synchronized (storage) {
@@ -223,23 +265,23 @@ public final class CirculationService {
         }
     }
 
-    private Transaction recordLocked(String action, FolderRecord folder, String actor, String borrower,
+    private LogEntry recordLocked(String action, FolderRecord folder, String actor, String borrower,
                                String department, String runner, String from, String to, String note)
             throws java.io.IOException {
-        Transaction transaction = new Transaction(UuidGenerator.generateV7().toString(), action,
+        LogEntry logEntry = new LogEntry(UuidGenerator.generateV7().toString(), action,
                 folder.folderNumber(), Validation.optional(actor), Validation.optional(borrower),
                 Validation.optional(department), Validation.optional(runner), from, to, Instant.now(clock), note);
-        List<Transaction> transactions = new ArrayList<>(storage.readList(Storage.TRANSACTIONS, Transaction.class));
-        transactions.add(transaction);
-        storage.writeList(Storage.TRANSACTIONS, transactions);
+        List<LogEntry> logEntries = new ArrayList<>(storage.readList(Storage.LOGS, LogEntry.class));
+        logEntries.add(logEntry);
+        storage.writeList(Storage.LOGS, logEntries);
         storage.appendEvent(java.util.Map.of(
-                "id", transaction.id(),
-                "action", transaction.action(),
-                "folderNumber", transaction.folderNumber(),
-                "actor", transaction.actor(),
-                "timestamp", transaction.timestamp().toString(),
-                "note", transaction.note()));
-        return transaction;
+                "id", logEntry.id(),
+                "action", logEntry.action(),
+                "folderNumber", logEntry.folderNumber(),
+                "actor", logEntry.actor(),
+                "timestamp", logEntry.timestamp().toString(),
+                "note", logEntry.note()));
+        return logEntry;
     }
 
     public static String location(FolderRecord folder) {

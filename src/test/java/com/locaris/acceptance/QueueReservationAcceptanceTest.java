@@ -220,14 +220,14 @@ class QueueReservationAcceptanceTest {
         assertEquals("Runner One", folder.runner());
         assertEquals(RequestStatus.FULFILLED, world.requests().findById(request.id()).orElseThrow().status());
 
-        boolean checkedOutTransaction = world.base().storage
-                .readList(com.locaris.modules.Storage.TRANSACTIONS, com.locaris.models.Transaction.class)
+        boolean checkedOutLogEntry = world.base().storage
+                .readList(com.locaris.modules.Storage.LOGS, com.locaris.models.LogEntry.class)
                 .stream()
-                .anyMatch(transaction -> "CHECKOUT".equals(transaction.action())
-                        && "F-1".equals(transaction.folderNumber())
-                        && "Dr. Who".equals(transaction.borrower())
-                        && "Runner One".equals(transaction.runner()));
-        assertTrue(checkedOutTransaction, "Fulfilling a request must record a checkout transaction.");
+                .anyMatch(logEntry -> "CHECKOUT".equals(logEntry.action())
+                        && "F-1".equals(logEntry.folderNumber())
+                        && "Dr. Who".equals(logEntry.borrower())
+                        && "Runner One".equals(logEntry.runner()));
+        assertTrue(checkedOutLogEntry, "Fulfilling a request must record a checkout logEntry.");
     }
 
     @Test

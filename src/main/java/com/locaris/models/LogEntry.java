@@ -2,7 +2,7 @@ package com.locaris.models;
 
 import java.time.Instant;
 
-public record Transaction(
+public record LogEntry(
         String id,
         String action,
         String folderNumber,
@@ -15,7 +15,7 @@ public record Transaction(
         Instant timestamp,
         String note
 ) {
-    public Transaction {
+    public LogEntry {
         id = id == null ? "" : id;
         action = action == null ? "" : action;
         folderNumber = folderNumber == null ? "" : folderNumber;

@@ -26,7 +26,7 @@ Repeat until clean, then push to GitHub:
 Status at handoff: the loop completed a full cycle
 (optimization → dynamic rounds → static rounds → fixes → re-verification),
 and the follow-up static-audit fix round has since landed and been
-re-verified. `mvn -o clean verify`: **134 tests, BUILD SUCCESS**.
+re-verified. `mvn -o clean verify`: **139 tests, BUILD SUCCESS** (Phase 2 role UI + demo scale-down landed 2026-12-13; see `docs/UI_ROLE_REDESIGN_PLAN.md`).
 On the new PC, re-run the loop from step 1 if more work is
 requested; the natural next items are listed under "Optional next steps".
 
@@ -64,21 +64,20 @@ mvn exec:java -Dexec.mainClass=com.locaris.Main
 `DemoDataSeeder` (demo mode auto-seeds; standalone:
 `mvn compile exec:java -Dexec.mainClass=com.locaris.core.DemoDataSeeder`):
 
-- **600 employees** (1 admin, 3 primary logins, 596 filler staff with
-  shared published credentials `demo1234` / recovery `recover123`).
-- **12 shelves** (`DEMO-A`…`DEMO-L`) with varied capacity thresholds.
-- **16,000 folders + 16,000 fictional patients** — every 13th archived,
+- **78 employees** (1 admin, 5 primary logins — doctor/reception/records/
+  clerk/nurse — and 72 filler staff with shared published credentials
+  `demo1234` / recovery `recover123`; primaries use their own passwords).
+- **12 shelves** (`DEMO-A`…`DEMO-L`) with varied small capacity thresholds.
+- **100 folders + 100 fictional patients** — every 13th archived,
   others loaned at −9/−4/−2 days so overdue/awaiting/missing states are
   populated after the startup lifecycle pass.
-- **1,000 seeded requests** (every 16th folder) with refresh-consistent
+- **6 seeded requests** (every 16th folder) with refresh-consistent
   statuses (RESERVED holds are written onto the folders).
 - Seeding is idempotent and batch-based (one write per file). Restart
   seeds claim/record nothing new when the demo claims already exist.
-- Measured on the dev host (16 cores): fresh seed ≈ 4.8s, restart seed
-  ≈ 2.6s; warm Find render ≈ 13ms at 120×34 after caches warm.
-  On a 2-core GitHub Codespace expect roughly 2–3× those seed times.
-  Parallelism is bounded by `availableProcessors()` clamped to 1–8 —
-  never hard-code thread counts.
+  At this scale seeding is fast; account hashing parallelism stays
+  bounded by `availableProcessors()` clamped to 1–8 — never hard-code
+  thread counts.
 
 ## Architecture notes that matter for safe changes
 
@@ -105,9 +104,17 @@ mvn exec:java -Dexec.mainClass=com.locaris.Main
   written last. A startup backup is taken whenever record files exist;
   another on shutdown.
 - **Lifecycle persistence:** `MissingService.applyLifecycle` writes
-  folders → transactions (+audit events) → notifications (batched), and
-  backfills lost MISSING transactions/notifications on later passes.
+  folders → log entries (+audit events) → notifications (batched), and
+  backfills lost MISSING log entries/notifications on later passes.
   Keep that ordering.
+- **Logs rename (2026-12-13):** the former "Movement log" is now **Logs**
+  everywhere: `LogEntry` model, `records/logs.json`
+  (`Storage.LOGS`). `Storage.initialize()` migrates a legacy
+  `transactions.json` into `logs.json` (move, or merge-by-id when both
+  exist, preserving the legacy file as `transactions.json.migrated`)
+  after the startup backup. Role-based UI redesign + modular split +
+  future Centralized/Decentralized (JGit) are planned in
+  `docs/UI_ROLE_REDESIGN_PLAN.md` — not yet implemented beyond Phase 1.
 - **Request queue:** priority (Emergency→Routine) then FIFO;
   reserve-on-return holds (default 24h policy); `fulfill` enforces
   head-of-queue; direct checkout of an archived folder is blocked
@@ -146,13 +153,14 @@ mvn exec:java -Dexec.mainClass=com.locaris.Main
 
 ## Optional next steps (if continuing the loop)
 
-1. `git pull`, then `mvn clean verify` (expect 134 passing).
-2. Run demo mode and click through Find/Patients/Missing/Queue at the
-   16,000-folder scale; watch for lag on a 2-core Codespace. If Find
-   renders feel slow there, the next optimization is table-row
-   virtualization in `refreshTable` (only build the visible window) —
-   careful: selection helpers use service lists, not table rows.
+1. `git pull`, then `mvn clean verify` (expect 139 passing).
+2. Run demo mode and click through Find/Patients/Missing/Queue; the
+   demo dataset is now 100 folders, so lag is not expected. If Find
+   renders ever feel slow at larger real-world scale, the next
+   optimization is table-row virtualization in `refreshTable` (only
+   build the visible window) — careful: selection helpers use service
+   lists, not table rows.
 3. Re-run a dynamic probe round on any new change (temp data dirs only —
    never seed into the repo `./data` while testing).
-4. Keep docs counts (134 tests; 600/12/16,000 demo dataset) in sync with
+4. Keep docs counts (139 tests; 78/12/100 demo dataset) in sync with
    surefire/seeder output whenever either changes.

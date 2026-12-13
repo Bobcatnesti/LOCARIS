@@ -217,7 +217,7 @@ table.tbl { border-collapse: collapse; width: 100%; font-variant-numeric: tabula
     stats: { patients: 0, shelves: 0, borrowed: 0, missing: 0 }
   };
 
-  var items = ['Find folder', 'Check out', 'Return', 'Ward transfer', 'Overdue', 'Shelf capacity', 'Archive', 'Movement log'];
+  var items = ['Find folder', 'Check out', 'Return', 'Ward transfer', 'Overdue', 'Shelf capacity', 'Archive', 'Logs'];
   var tuiTag = ['TextInput + Table + List (actions)', 'TextInput x5 + Help', 'TextInput + Help', 'TextInput x4 + Help', 'Table', 'TextInput x2 + Table + Progress', 'Table', 'Table in Viewport'];
   var hints = [
     '<b>type</b> search  <b>↑↓</b> or hover select  <b>Enter</b> actions  <b>Esc</b> menu',
@@ -319,7 +319,7 @@ table.tbl { border-collapse: collapse; width: 100%; font-variant-numeric: tabula
     },
     function log() {
       var rows = logRows.map(function (r) { var c = r.a === 'MISSING' ? 'crit' : r.a === 'RETURN' ? 'ok' : r.a === 'CHECKOUT' ? 'warn' : ''; return [r.t, '<span class="' + c + '">' + r.a + '</span>', r.f, esc(r.x)]; });
-      return '<h3>Movement log<span>newest first · ' + logRows.length + ' entries</span></h3>' + tbl(['When', 'Action', 'Folder', 'Detail'], rows, S.cur[7]);
+      return '<h3>Logs<span>newest first · ' + logRows.length + ' entries</span></h3>' + tbl(['When', 'Action', 'Folder', 'Detail'], rows, S.cur[7]);
     }
   ];
 
@@ -445,7 +445,7 @@ table.tbl { border-collapse: collapse; width: 100%; font-variant-numeric: tabula
     var f = rows[S.cur[0]];
     if (!f) { $('detail').innerHTML = ''; return; }
     var last = logRows.filter(function (r) { return r.f === f.id; })[0];
-    $('detail').innerHTML = '<dt>Folder</dt><dd>' + fid(f) + ' · ' + esc(f.name) + '</dd><dt>Location</dt><dd>' + (f.arch ? '<span class="arc">Archive ' + f.arcBox + ' *</span> <span class="dim">(original shelf ' + f.shelf + ')</span>' : 'Shelf ' + f.shelf) + '</dd><dt>Status</dt><dd>' + stLabel(f) + (f.st === 'Borrowed' ? ' by ' + esc(f.who) + (f.runner ? ' (runner ' + esc(f.runner) + ')' : '') + ', due ' + f.due : f.arch ? ' <span class="dim">· can still be checked out</span>' : '') + '</dd><dt>Last movement</dt><dd>' + (last ? last.t + ' ' + last.a + ' · ' + esc(last.x) : '<span class="dim">none recorded</span>') + '</dd>';
+    $('detail').innerHTML = '<dt>Folder</dt><dd>' + fid(f) + ' · ' + esc(f.name) + '</dd><dt>Location</dt><dd>' + (f.arch ? '<span class="arc">Archive ' + f.arcBox + ' *</span> <span class="dim">(original shelf ' + f.shelf + ')</span>' : 'Shelf ' + f.shelf) + '</dd><dt>Status</dt><dd>' + stLabel(f) + (f.st === 'Borrowed' ? ' by ' + esc(f.who) + (f.runner ? ' (runner ' + esc(f.runner) + ')' : '') + ', due ' + f.due : f.arch ? ' <span class="dim">· can still be checked out</span>' : '') + '</dd><dt>Last log entry</dt><dd>' + (last ? last.t + ' ' + last.a + ' · ' + esc(last.x) : '<span class="dim">none recorded</span>') + '</dd>';
   }
   function val(i) { var e = $('f' + i); return e ? e.value.trim() : ''; }
   function paintLookup() {

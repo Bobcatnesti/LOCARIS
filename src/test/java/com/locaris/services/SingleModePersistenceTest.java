@@ -104,7 +104,7 @@ class SingleModePersistenceTest {
         assertEquals("Ward B", persisted.department());
         assertEquals("Runner 2", persisted.runner());
 
-        var transfer = storage.readList(Storage.TRANSACTIONS, com.locaris.models.Transaction.class).stream()
+        var transfer = storage.readList(Storage.LOGS, com.locaris.models.LogEntry.class).stream()
                 .filter(t -> "TRANSFER".equals(t.action())).findFirst().orElseThrow();
         assertEquals("F-00003", transfer.folderNumber());
         assertEquals("Ward A", transfer.fromLocation());
@@ -115,7 +115,7 @@ class SingleModePersistenceTest {
         assertEquals("admin", transfer.actor());
         assertEquals("Ward transfer: Ward A -> Ward B", transfer.note());
         assertTrue(transfer.note().contains("Ward A") && transfer.note().contains("Ward B"),
-                "TRANSFER note (Movement log DETAIL) must show the route: " + transfer.note());
+                "TRANSFER note (Logs DETAIL) must show the route: " + transfer.note());
         assertTrue(storage.readEvents().stream().anyMatch(node -> "TRANSFER".equals(node.get("action").asText())),
                 "Transfer must append a TRANSFER audit event.");
 
@@ -128,7 +128,7 @@ class SingleModePersistenceTest {
         assertEquals(FolderStatus.BORROWED, transferredAgain.status());
         assertEquals(dueDate, transferredAgain.dueDate());
 
-        var secondTransfer = storage.readList(Storage.TRANSACTIONS, com.locaris.models.Transaction.class).stream()
+        var secondTransfer = storage.readList(Storage.LOGS, com.locaris.models.LogEntry.class).stream()
                 .filter(t -> "TRANSFER".equals(t.action()) && "Ward C".equals(t.toLocation()))
                 .findFirst().orElseThrow();
         assertEquals("Ward B", secondTransfer.fromLocation());
@@ -178,9 +178,9 @@ class SingleModePersistenceTest {
         assertEquals("Runner 1", persisted.runner());
         assertEquals("Dr. Reed", persisted.borrower());
         assertEquals(dueDate, persisted.dueDate());
-        assertTrue(storage.readList(Storage.TRANSACTIONS, com.locaris.models.Transaction.class).stream()
+        assertTrue(storage.readList(Storage.LOGS, com.locaris.models.LogEntry.class).stream()
                 .noneMatch(t -> "TRANSFER".equals(t.action())),
-                "Rejected transfers must not record a TRANSFER transaction.");
+                "Rejected transfers must not record a TRANSFER logEntry.");
         assertFalse(storage.readEvents().stream().anyMatch(node -> "TRANSFER".equals(node.get("action").asText())),
                 "Rejected transfers must not append a TRANSFER audit event.");
     }
@@ -275,9 +275,9 @@ class SingleModePersistenceTest {
         assertEquals(java.time.LocalDate.of(2026, 1, 5), checkedOut.lastActivity());
         assertEquals(java.time.LocalDate.of(2026, 1, 15), checkedOut.dueDate(),
                 "Default due date is clock-date + policy loanDays (10).");
-        var transaction = storage.readList(Storage.TRANSACTIONS, com.locaris.models.Transaction.class).stream()
+        var logEntry = storage.readList(Storage.LOGS, com.locaris.models.LogEntry.class).stream()
                 .filter(t -> "CHECKOUT".equals(t.action())).findFirst().orElseThrow();
-        assertEquals(java.time.Instant.parse("2026-01-05T09:00:00Z"), transaction.timestamp());
+        assertEquals(java.time.Instant.parse("2026-01-05T09:00:00Z"), logEntry.timestamp());
     }
 
     @Test

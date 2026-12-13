@@ -8,7 +8,7 @@ import com.locaris.models.FolderRequest;
 import com.locaris.models.FolderStatus;
 import com.locaris.models.RequestPriority;
 import com.locaris.models.RequestStatus;
-import com.locaris.models.Transaction;
+import com.locaris.models.LogEntry;
 import com.locaris.modules.Logs;
 import com.locaris.modules.Storage;
 import com.locaris.storage.RecordStore;
@@ -68,6 +68,23 @@ public final class RequestService implements CirculationService.RequestHook {
     /** Active requests in fulfillment order. */
     public List<FolderRequest> queue() throws IOException {
         return list().stream().filter(FolderRequest::active).sorted(QUEUE_ORDER).toList();
+    }
+
+    /**
+     * Role-scoped queue for display (D10): queue workers see the full
+     * queue; everyone else (Doctor/Nurse) sees only their own requests.
+     */
+    public List<FolderRequest> queueFor(Employee actor) throws IOException {
+        List<FolderRequest> queue = queue();
+        if (actor != null && Roles.canWorkQueue(actor)) {
+            return queue;
+        }
+        if (actor == null) {
+            return queue;
+        }
+        return queue.stream()
+                .filter(request -> actor.id().equals(request.requesterEmployeeId()))
+                .toList();
     }
 
     /** Active first, then history, all in queue order. */
@@ -700,7 +717,7 @@ public final class RequestService implements CirculationService.RequestHook {
         }
     }
 
-    private Transaction record(String action, FolderRecord folder, String actor, String borrower,
+    private LogEntry record(String action, FolderRecord folder, String actor, String borrower,
                                String department, String runner, String from, String to, String note)
             throws IOException {
         synchronized (storage) {
@@ -708,22 +725,22 @@ public final class RequestService implements CirculationService.RequestHook {
         }
     }
 
-    private Transaction recordLocked(String action, FolderRecord folder, String actor, String borrower,
+    private LogEntry recordLocked(String action, FolderRecord folder, String actor, String borrower,
                                String department, String runner, String from, String to, String note)
             throws IOException {
-        Transaction transaction = new Transaction(UuidGenerator.generateV7().toString(), action,
+        LogEntry logEntry = new LogEntry(UuidGenerator.generateV7().toString(), action,
                 folder.folderNumber(), Validation.optional(actor), Validation.optional(borrower),
                 Validation.optional(department), Validation.optional(runner), from, to, clock.instant(), note);
-        List<Transaction> transactions = new ArrayList<>(storage.readList(Storage.TRANSACTIONS, Transaction.class));
-        transactions.add(transaction);
-        storage.writeList(Storage.TRANSACTIONS, transactions);
+        List<LogEntry> logEntries = new ArrayList<>(storage.readList(Storage.LOGS, LogEntry.class));
+        logEntries.add(logEntry);
+        storage.writeList(Storage.LOGS, logEntries);
         storage.appendEvent(Map.of(
-                "id", transaction.id(),
-                "action", transaction.action(),
-                "folderNumber", transaction.folderNumber(),
-                "actor", transaction.actor(),
-                "timestamp", transaction.timestamp().toString(),
-                "note", transaction.note()));
-        return transaction;
+                "id", logEntry.id(),
+                "action", logEntry.action(),
+                "folderNumber", logEntry.folderNumber(),
+                "actor", logEntry.actor(),
+                "timestamp", logEntry.timestamp().toString(),
+                "note", logEntry.note()));
+        return logEntry;
     }
 }

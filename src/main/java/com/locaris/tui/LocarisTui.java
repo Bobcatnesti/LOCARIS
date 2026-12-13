@@ -1,6 +1,7 @@
 package com.locaris.tui;
 
 import com.locaris.Config;
+import com.locaris.identity.Capability;
 import com.locaris.identity.Roles;
 import com.locaris.models.DashboardStats;
 import com.locaris.models.Employee;
@@ -10,7 +11,7 @@ import com.locaris.models.FolderStatus;
 import com.locaris.models.Notification;
 import com.locaris.models.Patient;
 import com.locaris.models.Shelf;
-import com.locaris.models.Transaction;
+import com.locaris.models.LogEntry;
 import com.locaris.modules.Logs;
 import com.locaris.modules.Storage;
 import com.locaris.storage.RecordStore;
@@ -69,9 +70,23 @@ import java.util.Set;
  */
 public final class LocarisTui implements Model {
     private static final DateTimeFormatter DATE = DateTimeFormatter.ISO_LOCAL_DATE;
-    private static final List<String> MENU = List.of(
-            "Find folder", "Check out", "Return", "Ward transfer", "Request queue",
-            "Shelf capacity", "Archive", "Movement log", "Patients", "Employees");
+    /** Menu screens in display order; per-role visibility is {@link #visibleScreens()}. */
+    private enum ScreenId { FIND, CHECKOUT, RETURN, TRANSFER, REQUESTS, SHELVES, ARCHIVE, LOGS, PATIENTS, EMPLOYEES }
+
+    private record ScreenDef(ScreenId id, String label) {
+    }
+
+    private static final List<ScreenDef> ALL_SCREENS = List.of(
+            new ScreenDef(ScreenId.FIND, "Find folder"),
+            new ScreenDef(ScreenId.CHECKOUT, "Check out"),
+            new ScreenDef(ScreenId.RETURN, "Return"),
+            new ScreenDef(ScreenId.TRANSFER, "Ward transfer"),
+            new ScreenDef(ScreenId.REQUESTS, "Request queue"),
+            new ScreenDef(ScreenId.SHELVES, "Shelf capacity"),
+            new ScreenDef(ScreenId.ARCHIVE, "Archive"),
+            new ScreenDef(ScreenId.LOGS, "Logs"),
+            new ScreenDef(ScreenId.PATIENTS, "Patients"),
+            new ScreenDef(ScreenId.EMPLOYEES, "Employees"));
 
     private enum AuthView { LOGIN, REGISTER, RECOVER }
     private enum FormKind { NONE, PATIENT, SHELF, CHECKOUT, RETURN, TRANSFER, EMPLOYEE, POLICY, REQUEST, RELEASE }
@@ -154,6 +169,48 @@ public final class LocarisTui implements Model {
         this.barcodes = barcodes;
         setupAuth(AuthView.LOGIN);
         setupQueryInput();
+    }
+
+    /**
+     * The signed-in role's menu (Phase 2): Shelf/Patient management needs
+     * {@code MANAGE_FOLDERS}, Archive needs {@code ARCHIVE}, Employees is
+     * administrator-only. Hidden screens have no digit jump, no Alt
+     * shortcut, and no footer hint for that role.
+     */
+    private List<ScreenDef> visibleScreens() {
+        if (user == null) {
+            return ALL_SCREENS;
+        }
+        var capabilities = Capability.of(user);
+        return ALL_SCREENS.stream()
+                .filter(def -> switch (def.id()) {
+                    case SHELVES, PATIENTS -> capabilities.contains(Capability.MANAGE_FOLDERS);
+                    case ARCHIVE -> capabilities.contains(Capability.ARCHIVE);
+                    case EMPLOYEES -> capabilities.contains(Capability.MANAGE_EMPLOYEES);
+                    default -> true;
+                })
+                .toList();
+    }
+
+    /** The screen at the current visible-menu index ({@link #screen} is that index). */
+    private ScreenId currentScreenId() {
+        List<ScreenDef> visible = visibleScreens();
+        int index = Math.max(0, Math.min(visible.size() - 1, screen));
+        return visible.get(index).id();
+    }
+
+    private int screenIndex(ScreenId id) {
+        List<ScreenDef> visible = visibleScreens();
+        for (int i = 0; i < visible.size(); i++) {
+            if (visible.get(i).id() == id) {
+                return i;
+            }
+        }
+        return 0;
+    }
+
+    private void jumpToScreen(ScreenId id) {
+        setScreen(screenIndex(id), true);
     }
 
     @Override
@@ -361,6 +418,11 @@ public final class LocarisTui implements Model {
             showSuccess(discard ? "Form kept." : "Deletion canceled.");
         }
         if (isAltShortcut(key)) {
+            if (!altAllowed(key)) {
+                // Not registered for this role: swallow the key entirely
+                // (no discard prompt, no error) — as if it did not exist.
+                return UpdateResult.from(this);
+            }
             if (formKind != FormKind.NONE && isFormDirty()) {
                 pendingAction = PendingAction.DISCARD_FORM;
                 pendingShortcut = key;
@@ -397,7 +459,7 @@ public final class LocarisTui implements Model {
             return UpdateResult.from(this);
         }
         if ("down".equals(key) && contentZone && formKind == FormKind.NONE) {
-            if (screen == 0 && queryFocused) {
+            if (currentScreenId() == ScreenId.FIND && queryFocused) {
                 queryFocused = false;
                 queryInput.blur();
                 tableFocused = true;
@@ -410,7 +472,7 @@ public final class LocarisTui implements Model {
             return UpdateResult.from(this);
         }
         if ("down".equals(key) && !contentZone) {
-            if (screen == 4) {
+            if (currentScreenId() == ScreenId.REQUESTS) {
                 refreshQueueQuietly();
             }
             contentZone = true;
@@ -422,13 +484,13 @@ public final class LocarisTui implements Model {
             return UpdateResult.from(this);
         }
         if (!contentZone && ("right".equals(key) || "l".equals(key))) {
-            setScreen(Math.min(MENU.size() - 1, screen + 1), false);
+            setScreen(Math.min(visibleScreens().size() - 1, screen + 1), false);
             return UpdateResult.from(this);
         }
         if (contentZone && formKind != FormKind.NONE) {
             return updateForm(message, key);
         }
-        if (contentZone && screen == 0 && queryFocused) {
+        if (contentZone && currentScreenId() == ScreenId.FIND && queryFocused) {
             if ("esc".equals(key)) { contentZone = false; blurContentInputs(); return UpdateResult.from(this); }
             if ("enter".equals(key)) { queryFocused = false; tableFocused = true; queryInput.blur(); return UpdateResult.from(this); }
             Command command;
@@ -492,16 +554,25 @@ public final class LocarisTui implements Model {
         }
     }
 
+    /** Alt shortcuts registered for the signed-in role (Phase 2); others do not exist. */
+    private boolean altAllowed(String key) {
+        return switch (key) {
+            case "alt+n", "alt+s" -> Capability.MANAGE_FOLDERS.allows(user);
+            case "alt+p" -> Capability.OPERATIONAL_POLICIES.allows(user);
+            case "alt+m" -> Capability.HANDLE_MISSING.allows(user);
+            case "alt+a" -> Capability.ARCHIVE.allows(user);
+            default -> true; // alt+i inbox, alt+q logout: every signed-in role
+        };
+    }
+
     private void handleAltShortcut(String key) {
         if ("alt+n".equals(key)) {
             overlay = Overlay.NONE;
-            screen = 8;
-            contentZone = true;
+            jumpToScreen(ScreenId.PATIENTS);
             try { startPatientForm(null); } catch (IOException e) { showError(e.getMessage()); }
         } else if ("alt+s".equals(key)) {
             overlay = Overlay.NONE;
-            screen = 5;
-            contentZone = true;
+            jumpToScreen(ScreenId.SHELVES);
             startShelfForm(null);
         } else if ("alt+p".equals(key)) {
             overlay = Overlay.NONE;
@@ -557,48 +628,48 @@ public final class LocarisTui implements Model {
 
     private void handleScreenKey(String key) {
         try {
-            switch (screen) {
-                case 0 -> {
+            switch (currentScreenId()) {
+                case FIND -> {
                     if ("enter".equals(key)) {
                         contentZone = true;
                         queryFocused = true;
                         tableFocused = false;
                         queryInput.focus();
-                    } else if ("c".equals(key)) {
+                    } else if ("c".equals(key) && Capability.CHECKOUT.allows(user)) {
                         startFromSelected(FormKind.CHECKOUT);
                     } else if ("r".equals(key)) {
                         startFromSelected(FormKind.RETURN);
                     } else if ("t".equals(key)) {
                         startFromSelected(FormKind.TRANSFER);
-                    } else if ("a".equals(key)) {
+                    } else if ("a".equals(key) && Capability.ARCHIVE.allows(user)) {
                         toggleArchiveSelected();
-                    } else if ("m".equals(key)) {
+                    } else if ("m".equals(key) && Capability.HANDLE_MISSING.allows(user)) {
                         markMissingSelected();
                     } else if ("b".equals(key)) {
                         printSelectedLabel();
-                    } else if ("d".equals(key)) {
+                    } else if ("d".equals(key) && Capability.MANAGE_FOLDERS.allows(user)) {
                         requestDeleteFolder();
                     }
                 }
-                case 5 -> {
+                case SHELVES -> {
                     if ("a".equals(key) || "n".equals(key)) startShelfForm(null);
                     else if ("e".equals(key) || "enter".equals(key)) startShelfForm(selectedShelf());
                     else if ("d".equals(key)) requestDeleteShelf();
                 }
-                case 6 -> {
+                case ARCHIVE -> {
                     if ("r".equals(key)) restoreSelected();
                     else if ("b".equals(key)) printSelectedLabel();
                 }
-                case 4 -> handleRequestKey(key);
-                case 7 -> {
+                case REQUESTS -> handleRequestKey(key);
+                case LOGS -> {
                     if ("l".equals(key)) logout();
                 }
-                case 8 -> {
+                case PATIENTS -> {
                     if ("n".equals(key)) startPatientForm(null);
                     else if ("enter".equals(key) || "e".equals(key)) startPatientForm(selectedPatient());
                     else if ("d".equals(key)) requestDeletePatient();
                 }
-                case 9 -> {
+                case EMPLOYEES -> {
                     if ("n".equals(key)) startEmployeeForm(null);
                     else if ("enter".equals(key) || "e".equals(key)) startEmployeeForm(selectedEmployee());
                     else if ("a".equals(key)) toggleSelectedEmployee();
@@ -646,6 +717,7 @@ public final class LocarisTui implements Model {
     }
 
     private void openMissingDashboard() {
+        if (!Capability.HANDLE_MISSING.allows(user)) return;
         try {
             missing.applyLifecycle();
         } catch (Exception error) {
@@ -693,6 +765,7 @@ public final class LocarisTui implements Model {
     }
 
     private void openCandidates() {
+        if (!Capability.ARCHIVE.allows(user)) return;
         try {
             requests.refresh();
         } catch (Exception error) {
@@ -785,7 +858,7 @@ public final class LocarisTui implements Model {
     }
 
     private List<FolderRequest> requestRows() throws IOException {
-        return requests.queue();
+        return requests.queueFor(user);
     }
 
     private void startRequestForm() throws IOException {
@@ -982,22 +1055,15 @@ public final class LocarisTui implements Model {
         return rows.isEmpty() ? null : rows.get(Math.min(tableCursor, rows.size() - 1));
     }
 
-    /** Clinical staff only see folders they hold or run; staff roles see all. */
+    /** Scoped in service (D10): handlers see all, others only held/run folders. */
     private List<MissingService.MissingView> missingRows() throws IOException {
-        List<MissingService.MissingView> rows = missingTab == 0
-                ? missing.awaitingConfirmation() : missing.missing();
-        if (!Roles.isDoctor(user) && !Roles.isNurse(user)) return rows;
-        return rows.stream().filter(view -> isMine(view.folder())).toList();
-    }
-
-    private boolean isMine(FolderRecord folder) {
-        return matchesUser(folder.borrower()) || matchesUser(folder.runner());
-    }
-
-    private boolean matchesUser(String name) {
-        String value = name == null ? "" : name.trim();
-        return !value.isEmpty()
-                && (value.equalsIgnoreCase(user.username()) || value.equalsIgnoreCase(user.displayName()));
+        return missing.viewsFor(user).stream()
+                .filter(view -> missingTab == 0
+                        ? view.folder().status() == FolderStatus.BORROWED
+                                && (view.stage() == MissingService.Stage.AWAITING_CONFIRMATION
+                                || view.stage() == MissingService.Stage.CLAIMED)
+                        : view.folder().status() == FolderStatus.MISSING)
+                .toList();
     }
 
     private Notification selectedNotification() throws IOException {
@@ -1157,7 +1223,8 @@ public final class LocarisTui implements Model {
     }
 
     private void printSelectedLabel() throws IOException {
-        FolderRecord folder = screen == 6 ? selectedArchive() : selectedFolderForFind();
+        FolderRecord folder = currentScreenId() == ScreenId.ARCHIVE
+                ? selectedArchive() : selectedFolderForFind();
         if (folder == null) {
             showError("Select a folder first.");
             return;
@@ -1171,10 +1238,11 @@ public final class LocarisTui implements Model {
         if (folder == null) {
             showError("Select a folder first.");
             return;
-        }        screen = switch (kind) {
-            case CHECKOUT -> 1;
-            case RETURN -> 2;
-            case TRANSFER -> 3;
+        }
+        screen = switch (kind) {
+            case CHECKOUT -> screenIndex(ScreenId.CHECKOUT);
+            case RETURN -> screenIndex(ScreenId.RETURN);
+            case TRANSFER -> screenIndex(ScreenId.TRANSFER);
             default -> screen;
         };
         startFolderForm(kind, folder);
@@ -1246,25 +1314,8 @@ public final class LocarisTui implements Model {
     }
 
     private void openPolicyForm() {
-        if (!Roles.canManageOperationalPolicies(user)) {
-            if (formKind != FormKind.NONE && isFormDirty()) {
-                // The user confirmed discarding this form (or it was dirty
-                // when the shortcut arrived): honour the discard instead of
-                // leaving it rendered behind the gate error. A clean form
-                // is kept open and usable. On the folder screens, restart
-                // that screen's (now clean) form so the landing is coherent.
-                if (screen >= 1 && screen <= 3) {
-                    FormKind kind = screen == 1 ? FormKind.CHECKOUT
-                            : screen == 2 ? FormKind.RETURN : FormKind.TRANSFER;
-                    clearForm();
-                    startFolderForm(kind, null);
-                } else {
-                    clearForm();
-                }
-            }
-            showError("Administrator or Records Officer access is required to edit policies.");
-            return;
-        }
+        // Reachable only via alt+p, which altAllowed gates to
+        // Administrator/Records Officer before any discard prompt.
         contentZone = true;
         startPolicyForm();
     }
@@ -1383,8 +1434,8 @@ public final class LocarisTui implements Model {
         fieldInitialValues.clear();
         pendingShortcut = null;
         tableCursor = 0;
-        queryFocused = screen == 0;
-        tableFocused = contentZone && screen != 0;
+        queryFocused = currentScreenId() == ScreenId.FIND;
+        tableFocused = contentZone && currentScreenId() != ScreenId.FIND;
         if (queryFocused) queryInput.focus(); else queryInput.blur();
     }
 
@@ -1455,7 +1506,7 @@ public final class LocarisTui implements Model {
     private void focusContentInput() {
         if (formKind != FormKind.NONE && !fields.isEmpty()) {
             focusField(fieldFocus);
-        } else if (screen == 0) {
+        } else if (currentScreenId() == ScreenId.FIND) {
             queryFocused = true;
             tableFocused = false;
             queryInput.focus();
@@ -1500,8 +1551,8 @@ public final class LocarisTui implements Model {
 
     private void setScreen(int next, boolean enterContent) {
         overlay = Overlay.NONE;
-        screen = Math.max(0, Math.min(MENU.size() - 1, next));
-        if (screen == 4 && enterContent) {
+        screen = Math.max(0, Math.min(visibleScreens().size() - 1, next));
+        if (currentScreenId() == ScreenId.REQUESTS && enterContent) {
             // Entering the menu-item queue refreshes like the q overlay
             // does, so expired holds/promotions are never shown stale.
             // Merely hovering the menu item (enterContent=false) must not
@@ -1512,11 +1563,11 @@ public final class LocarisTui implements Model {
         contentZone = enterContent;
         tableCursor = 0;
         clearForm();
-        if (screen == 1) startFolderForm(FormKind.CHECKOUT, null);
-        if (screen == 2) startFolderForm(FormKind.RETURN, null);
-        if (screen == 3) startFolderForm(FormKind.TRANSFER, null);
-        queryFocused = screen == 0 && contentZone;
-        tableFocused = contentZone && screen != 0 && formKind == FormKind.NONE;
+        if (currentScreenId() == ScreenId.CHECKOUT) startFolderForm(FormKind.CHECKOUT, null);
+        if (currentScreenId() == ScreenId.RETURN) startFolderForm(FormKind.RETURN, null);
+        if (currentScreenId() == ScreenId.TRANSFER) startFolderForm(FormKind.TRANSFER, null);
+        queryFocused = currentScreenId() == ScreenId.FIND && contentZone;
+        tableFocused = contentZone && currentScreenId() != ScreenId.FIND && formKind == FormKind.NONE;
         if (queryFocused) queryInput.focus(); else queryInput.blur();
         if (!contentZone) blurContentInputs();
     }
@@ -1536,8 +1587,9 @@ public final class LocarisTui implements Model {
     private Integer menuIndex(String key) {
         if (key.length() == 1 && Character.isDigit(key.charAt(0))) {
             int digit = Integer.parseInt(key);
-            if (digit == 0) return MENU.size() > 9 ? 9 : null;
-            if (digit >= 1 && digit <= MENU.size()) return digit - 1;
+            int visibleCount = visibleScreens().size();
+            if (digit == 0) return visibleCount > 9 ? 9 : null;
+            if (digit >= 1 && digit <= visibleCount) return digit - 1;
         }
         return null;
     }
@@ -1555,14 +1607,14 @@ public final class LocarisTui implements Model {
         if (overlay == Overlay.CANDIDATES) {
             return candidateRows();
         }
-        return switch (screen) {
-            case 0 -> findFolders();
-            case 5 -> shelves.views();
-            case 6 -> archive.list().stream().filter(FolderRecord::archived).toList();
-            case 4 -> requestRows();
-            case 7 -> transactions();
-            case 8 -> patients.list();
-            case 9 -> employees.list();
+        return switch (currentScreenId()) {
+            case FIND -> findFolders();
+            case SHELVES -> shelves.views();
+            case ARCHIVE -> archive.list().stream().filter(FolderRecord::archived).toList();
+            case REQUESTS -> requestRows();
+            case LOGS -> logEntries();
+            case PATIENTS -> patients.list();
+            case EMPLOYEES -> employees.list();
             default -> List.of();
         };
     }
@@ -1597,7 +1649,8 @@ public final class LocarisTui implements Model {
             columns = fitColumns(List.of("WHEN", " TYPE", " FOLDER", " MESSAGE", " STATE"),
                     tableRows, new int[]{16, 16, 9, 28, 7});
             rows = tableRows;
-        } else if (overlay == Overlay.REQUESTS || (screen == 4 && overlay == Overlay.NONE)) {
+        } else if (overlay == Overlay.REQUESTS
+                || (currentScreenId() == ScreenId.REQUESTS && overlay == Overlay.NONE)) {
             List<FolderRequest> requestList = requestRows();
             List<Row> tableRows = requestList.stream().map(this::requestRow).toList();
             columns = fitColumns(List.of("PRIORITY", " FOLDER", " REQUESTER", " WARD", " STATUS", " HOLD", " CREATED"),
@@ -1609,26 +1662,26 @@ public final class LocarisTui implements Model {
             columns = fitColumns(List.of("SELECT", " FOLDER", " PATIENT", " SHELF", " SLOT", " LAST ACTIVITY", " HOLDER", " REASON"),
                     tableRows, new int[]{6, 10, 12, 7, 6, 12, 10, 18});
             rows = tableRows;
-        } else if (screen == 0) {
+        } else if (currentScreenId() == ScreenId.FIND) {
             List<FolderRecord> folderList = findFolders();
             List<Row> tableRows = folderList.stream().map(this::folderRow).toList();
             columns = fitColumns(List.of("FOLDER", " PATIENT", " LOCATION", " STATUS", " HOLDER", " RUNNER"),
                     tableRows, new int[]{10, 13, 11, 9, 9, 9});
             rows = tableRows;
-        } else if (screen == 5) {
+        } else if (currentScreenId() == ScreenId.SHELVES) {
             List<ShelfService.ShelfView> views = shelves.views();
             // Track each row's actual status so coloring follows the row,
             // not a status word appearing in the shelf code.
             shelfStatuses = views.stream().map(ShelfService.ShelfView::status).toList();
             columns = List.of(new Column("SHELF", 10), new Column("FOLDERS", 13), new Column("FILL", 26), new Column("STATUS", 16));
             rows = views.stream().map(this::shelfRow).toList();
-        } else if (screen == 6) {
+        } else if (currentScreenId() == ScreenId.ARCHIVE) {
             List<FolderRecord> folderList = archive.list().stream().filter(FolderRecord::archived).toList();
             List<Row> tableRows = folderList.stream().map(this::archiveRow).toList();
             columns = fitColumns(List.of("FOLDER", " PATIENT", " BOX", " STATUS"),
                     tableRows, new int[]{10, 13, 9, 9});
             rows = tableRows;
-        } else if (screen == 8) {
+        } else if (currentScreenId() == ScreenId.PATIENTS) {
             List<Patient> patientList = patients.list();
             List<FolderRecord> folders = archive.list();
             Map<String, Long> folderCounts = new HashMap<>();
@@ -1640,9 +1693,9 @@ public final class LocarisTui implements Model {
             columns = fitColumns(List.of("PATIENT NO", " FULL NAME", " DOB", " PHONE", " FOLDERS"),
                     tableRows, new int[]{12, 14, 8, 10, 9});
             rows = tableRows;
-        } else if (screen == 7) {
-            List<Transaction> movements = transactions();
-            List<Row> tableRows = movements.stream().map(t -> new Row(
+        } else if (currentScreenId() == ScreenId.LOGS) {
+            List<LogEntry> logEntries = logEntries();
+            List<Row> tableRows = logEntries.stream().map(t -> new Row(
                     t.timestamp() == null ? "-" : t.timestamp().toString().replace('T', ' '),
                     " " + t.action(), " " + t.folderNumber(), " " + t.note())).toList();
             // Minimums sum to 48 (<= the 76 available at 80 columns) so
@@ -1650,7 +1703,7 @@ public final class LocarisTui implements Model {
             columns = fitColumns(List.of("WHEN", " ACTION", " FOLDER", " DETAIL"),
                     tableRows, new int[]{12, 7, 8, 21});
             rows = tableRows;
-        } else if (screen == 9) {
+        } else if (currentScreenId() == ScreenId.EMPLOYEES) {
             List<Employee> employeeList = employees.list();
             List<Row> tableRows = employeeList.stream().map(this::employeeRow).toList();
             columns = fitColumns(List.of("USERNAME", " FULL NAME", " ROLE", " HOSPITAL ID", " SCHEDULE", " STATUS"),
@@ -1665,13 +1718,13 @@ public final class LocarisTui implements Model {
             tableCacheKey = cacheKey;
             tableCacheColumns = columns;
             tableCacheRows = rows;
-            tableCacheShelfStatuses = screen == 5 && overlay == Overlay.NONE ? shelfStatuses : null;
-            if (screen == 5 && overlay == Overlay.NONE) {
+            tableCacheShelfStatuses = currentScreenId() == ScreenId.SHELVES && overlay == Overlay.NONE ? shelfStatuses : null;
+            if (currentScreenId() == ScreenId.SHELVES && overlay == Overlay.NONE) {
                 // shelfStatuses already set by the shelf branch above.
             } else {
                 shelfStatuses = null;
             }
-        } else if (!(screen == 5 && overlay == Overlay.NONE)) {
+        } else if (!(currentScreenId() == ScreenId.SHELVES && overlay == Overlay.NONE)) {
             shelfStatuses = null;
         }
         table = makeTable(columns, rows);
@@ -1681,7 +1734,7 @@ public final class LocarisTui implements Model {
     private String tableCacheKey() {
         StringBuilder stamps = new StringBuilder();
         for (String file : List.of(Storage.EMPLOYEES, Storage.PATIENTS, Storage.FOLDERS, Storage.SHELVES,
-                Storage.TRANSACTIONS, Storage.NOTIFICATIONS, Storage.REQUESTS)) {
+                Storage.LOGS, Storage.NOTIFICATIONS, Storage.REQUESTS)) {
             String stamp = storage.recordStamp(file);
             if (stamp == null) {
                 return null;
@@ -1834,10 +1887,8 @@ public final class LocarisTui implements Model {
         return patientNamesCache;
     }
 
-    private List<Transaction> transactions() throws IOException {
-        return new ArrayList<>(storage.readList(Storage.TRANSACTIONS, Transaction.class)).stream()
-                .sorted(Comparator.comparing(Transaction::timestamp,
-                        Comparator.nullsLast(Comparator.<Instant>reverseOrder()))).toList();
+    private List<LogEntry> logEntries() throws IOException {
+        return circulation.logEntriesFor(user);
     }
 
     private Row folderRow(FolderRecord folder) {
@@ -1933,18 +1984,15 @@ public final class LocarisTui implements Model {
         } else if (overlay == Overlay.CANDIDATES) {
             body = candidatesBody();
         } else {
-            body = switch (screen) {
-            case 0 -> findBody();
-            case 1 -> formBody();
-            case 2 -> formBody();
-            case 3 -> formBody();
-            case 5 -> shelvesBody();
-            case 6 -> archiveBody();
-            case 4 -> requestsBody();
-            case 7 -> movementBody();
-            case 8 -> patientsBody();
-            case 9 -> employeesBody();
-            default -> "";
+            body = switch (currentScreenId()) {
+            case FIND -> findBody();
+            case CHECKOUT, RETURN, TRANSFER -> formBody();
+            case SHELVES -> shelvesBody();
+            case ARCHIVE -> archiveBody();
+            case REQUESTS -> requestsBody();
+            case LOGS -> logsBody();
+            case PATIENTS -> patientsBody();
+            case EMPLOYEES -> employeesBody();
             };
         }
         if (pendingAction != PendingAction.NONE) {
@@ -1981,7 +2029,7 @@ public final class LocarisTui implements Model {
         int shelfHeaderLines = lines.length;
         int shelfVisibleRows = 0;
         int shelfRowIndex = 0;
-        if (screen == 5) {
+        if (currentScreenId() == ScreenId.SHELVES) {
             for (int i = 0; i < lines.length; i++) {
                 if (lines[i].contains("█") || lines[i].contains("░")) {
                     shelfHeaderLines = i;
@@ -2005,7 +2053,7 @@ public final class LocarisTui implements Model {
             // each row is colored by its own tracked status, not by a status
             // word appearing in the shelf code of an earlier/later row.
             ShelfService.CapacityStatus shelfStatus = null;
-            if (screen == 5 && i >= shelfHeaderLines && shelfRowsSeen < shelfVisibleRows
+            if (currentScreenId() == ScreenId.SHELVES && i >= shelfHeaderLines && shelfRowsSeen < shelfVisibleRows
                     && !lines[i].replaceAll("\\u001B\\[[;?0-9]*[ -/]*[@-~]", "").isBlank()) {
                 shelfStatus = shelfStatuses != null && shelfRowIndex < shelfStatuses.size()
                         ? shelfStatuses.get(shelfRowIndex) : null;
@@ -2022,9 +2070,9 @@ public final class LocarisTui implements Model {
                 lines[i] = lines[i].replace(selected, "");
             }
             final ShelfService.CapacityStatus rowShelfStatus = shelfStatus;
-            lines[i] = switch (screen) {
-                case 0, 6 -> colorFolderStatus(lines[i]);
-                case 5 -> colorShelfStatus(lines[i], rowShelfStatus);
+            lines[i] = switch (currentScreenId()) {
+                case FIND, ARCHIVE -> colorFolderStatus(lines[i]);
+                case SHELVES -> colorShelfStatus(lines[i], rowShelfStatus);
                 default -> lines[i];
             };
         }
@@ -2094,7 +2142,31 @@ public final class LocarisTui implements Model {
         if (selected != null) {
             body.append(TuiStyles.LABEL.render("Selected")).append("  ").append(folderDetails(selected));
         }
-        body.append("\n\n").append(TuiStyles.keyHints("type/scan search  ↑↓ select  Enter  c check out  r return  t transfer  a archive  b label  d delete  q queue  Esc menu"));
+        if (user != null && Roles.requiresVerification(user.role()) && !user.verified()) {
+            body.append("\n").append(TuiStyles.WARN_STYLE.render(
+                    "Account pending verification — ask an administrator to verify your "
+                            + "hospital ID before checking out folders. You can still queue a request."));
+        }
+        // Only actions this role holds (§5.2); services re-check regardless.
+        List<String> hints = new ArrayList<>(List.of("type/scan search", "↑↓ select", "Enter"));
+        if (Capability.CHECKOUT.allows(user)) {
+            hints.add("c check out");
+        }
+        hints.add("r return");
+        hints.add("t transfer");
+        if (Capability.ARCHIVE.allows(user)) {
+            hints.add("a archive");
+        }
+        if (Capability.HANDLE_MISSING.allows(user)) {
+            hints.add("m missing");
+        }
+        hints.add("b label");
+        if (Capability.MANAGE_FOLDERS.allows(user)) {
+            hints.add("d delete");
+        }
+        hints.add("q queue");
+        hints.add("Esc menu");
+        body.append("\n\n").append(TuiStyles.keyHints(String.join("  ", hints)));
         return body.toString();
     }
 
@@ -2106,9 +2178,7 @@ public final class LocarisTui implements Model {
     }
 
     private String employeesBody() throws IOException {
-        if (!Roles.canManageEmployees(user)) {
-            return TuiStyles.WARN_STYLE.render("Administrator access is required to manage employee accounts.");
-        }
+        // Administrator-only screen: the workspace filter guarantees it.
         refreshTable();
         List<Employee> rows = employees.list();
         return (rows.isEmpty() ? TuiStyles.HELP.render("No employees yet. Press n to create the first account.") : tableView())
@@ -2151,15 +2221,14 @@ public final class LocarisTui implements Model {
         String tableText = rows.isEmpty()
                 ? TuiStyles.HELP.render("No active requests. Press n to request a folder.")
                 : tableView();
-        return heading + "\n\n" + tableText + "\n\n"
-                + TuiStyles.keyHints("↑↓ select  n new  f fulfill  c cancel  x release hold  Esc back");
+        String hints = Capability.RELEASE_HOLD.allows(user)
+                ? "↑↓ select  n new  f fulfill  c cancel  x release hold  Esc back"
+                : "↑↓ select  n new  f fulfill  c cancel  Esc back";
+        return heading + "\n\n" + tableText + "\n\n" + TuiStyles.keyHints(hints);
     }
 
     private String candidatesBody() throws IOException {
-        if (!Roles.canArchive(user)) {
-            return TuiStyles.WARN_STYLE.render(
-                    "Records Officer or Administrator access is required to review archive candidates.");
-        }
+        // Admin/Records Officer only: alt+a is gated and the menu is filtered.
         refreshTable();
         List<FolderRecord> rows = candidateRows();
         String heading = TuiStyles.HEADING.render("Candidates: " + rows.size()
@@ -2187,10 +2256,12 @@ public final class LocarisTui implements Model {
                 + "\n" + TuiStyles.ARCHIVE_STYLE.render("* archived: searchable; restore before checkout");
     }
 
-    private String movementBody() throws IOException {
+    private String logsBody() throws IOException {
         refreshTable();
-        List<Transaction> rows = transactions();
-        return (rows.isEmpty() ? TuiStyles.HELP.render("No movements recorded yet.") : tableView())
+        List<LogEntry> rows = logEntries();
+        String scope = user != null && Roles.requiresVerification(user.role())
+                ? TuiStyles.HELP.render("Your activity only") + "\n\n" : "";
+        return scope + (rows.isEmpty() ? TuiStyles.HELP.render("No logs recorded yet.") : tableView())
                 + "\n\n" + TuiStyles.keyHints("↑↓ scroll  l logout  Esc menu");
     }
 
@@ -2263,38 +2334,74 @@ public final class LocarisTui implements Model {
         return renderFullWidth(style, line1 + "\n" + line2, width);
     }
 
+    private record StatCard(String label, int value, Style style) {
+    }
+
+    /** Per-role dashboard cards (§5.3); counts come from the scoped {@code statsFor}. */
     private String statsCards() throws IOException {
-        DashboardStats s = dashboard.stats();
-        int cardSpace = Math.max(1, width - 6);
-        int cardWidth = cardSpace / 4;
-        int remainder = cardSpace % 4;
-        if (height >= 34) {
-            String row1 = Join.joinHorizontal(Position.Top,
-                    compactStatCard("TOTAL PATIENTS", s.patients(), TuiStyles.TITLE, cardWidth + (remainder > 0 ? 1 : 0)),
-                    "  ",
-                    compactStatCard("AVAILABLE SHELVES", s.availableShelves(), TuiStyles.OK_STYLE, cardWidth + (remainder > 1 ? 1 : 0)),
-                    "  ",
-                    compactStatCard("BORROWED", s.borrowed(), TuiStyles.WARN_STYLE, cardWidth + (remainder > 2 ? 1 : 0)),
-                    "  ",
-                    compactStatCard("OVERDUE", s.overdue(), TuiStyles.WARN_STYLE, cardWidth));
-            String row2 = Join.joinHorizontal(Position.Top,
-                    compactStatCard("AWAITING CONFIRM", s.awaitingConfirmation(), TuiStyles.WARN_STYLE, cardWidth + (remainder > 0 ? 1 : 0)),
-                    "  ",
-                    compactStatCard("RESERVED HOLDS", s.reserved(), TuiStyles.TITLE, cardWidth + (remainder > 1 ? 1 : 0)),
-                    "  ",
-                    compactStatCard("MISSING", s.missing(), TuiStyles.CRIT_STYLE, cardWidth + (remainder > 2 ? 1 : 0)),
-                    "  ",
-                    compactStatCard("ARCHIVE READY", s.archiveCandidates(), TuiStyles.ARCHIVE_STYLE, cardWidth));
-            return Join.joinVertical(Position.Left, row1, row2);
+        DashboardStats s = dashboard.statsFor(user);
+        int unread = user == null ? 0 : notifications.unreadCount(user);
+        List<StatCard> cards;
+        if (user != null && Roles.requiresVerification(user.role())) {
+            cards = List.of(
+                    new StatCard("MY BORROWED", s.borrowed(), TuiStyles.WARN_STYLE),
+                    new StatCard("MY OVERDUE", s.overdue(), TuiStyles.WARN_STYLE),
+                    new StatCard("AWAITING CONFIRM", s.awaitingConfirmation(), TuiStyles.WARN_STYLE),
+                    new StatCard("RESERVED FOR ME", s.reserved(), TuiStyles.TITLE),
+                    new StatCard("UNREAD", unread, TuiStyles.TITLE));
+        } else if (Capability.ARCHIVE.allows(user)) {
+            cards = List.of(
+                    new StatCard("TOTAL PATIENTS", s.patients(), TuiStyles.TITLE),
+                    new StatCard("AVAILABLE SHELVES", s.availableShelves(), TuiStyles.OK_STYLE),
+                    new StatCard("BORROWED", s.borrowed(), TuiStyles.WARN_STYLE),
+                    new StatCard("OVERDUE", s.overdue(), TuiStyles.WARN_STYLE),
+                    new StatCard("AWAITING CONFIRM", s.awaitingConfirmation(), TuiStyles.WARN_STYLE),
+                    new StatCard("RESERVED HOLDS", s.reserved(), TuiStyles.TITLE),
+                    new StatCard("MISSING", s.missing(), TuiStyles.CRIT_STYLE),
+                    new StatCard("ARCHIVE READY", s.archiveCandidates(), TuiStyles.ARCHIVE_STYLE));
+        } else if (Capability.MANAGE_FOLDERS.allows(user)) {
+            cards = List.of(
+                    new StatCard("TOTAL PATIENTS", s.patients(), TuiStyles.TITLE),
+                    new StatCard("AVAILABLE SHELVES", s.availableShelves(), TuiStyles.OK_STYLE),
+                    new StatCard("BORROWED", s.borrowed(), TuiStyles.WARN_STYLE),
+                    new StatCard("OVERDUE", s.overdue(), TuiStyles.WARN_STYLE),
+                    new StatCard("AWAITING CONFIRM", s.awaitingConfirmation(), TuiStyles.WARN_STYLE),
+                    new StatCard("RESERVED HOLDS", s.reserved(), TuiStyles.TITLE),
+                    new StatCard("MISSING", s.missing(), TuiStyles.CRIT_STYLE),
+                    new StatCard("UNREAD", unread, TuiStyles.TITLE));
+        } else {
+            cards = List.of(
+                    new StatCard("BORROWED", s.borrowed(), TuiStyles.WARN_STYLE),
+                    new StatCard("OVERDUE", s.overdue(), TuiStyles.WARN_STYLE),
+                    new StatCard("AWAITING CONFIRM", s.awaitingConfirmation(), TuiStyles.WARN_STYLE),
+                    new StatCard("RESERVED HOLDS", s.reserved(), TuiStyles.TITLE),
+                    new StatCard("MISSING", s.missing(), TuiStyles.CRIT_STYLE),
+                    new StatCard("UNREAD", unread, TuiStyles.TITLE));
         }
-        return Join.joinHorizontal(Position.Top,
-                compactStatCard("TOTAL PATIENTS", s.patients(), TuiStyles.TITLE, cardWidth + (remainder > 0 ? 1 : 0)),
-                "  ",
-                compactStatCard("BORROWED", s.borrowed(), TuiStyles.WARN_STYLE, cardWidth + (remainder > 1 ? 1 : 0)),
-                "  ",
-                compactStatCard("MISSING", s.missing(), TuiStyles.CRIT_STYLE, cardWidth + (remainder > 2 ? 1 : 0)),
-                "  ",
-                compactStatCard("ARCHIVE READY", s.archiveCandidates(), TuiStyles.ARCHIVE_STYLE, cardWidth));
+        int cardSpace = Math.max(1, width - 6);
+        if (height < 34) {
+            int count = Math.min(4, cards.size());
+            return statRow(cards.subList(0, count), cardSpace, count);
+        }
+        int cols = cards.size() >= 7 ? 4 : 3;
+        List<String> rows = new ArrayList<>();
+        for (int i = 0; i < cards.size(); i += cols) {
+            rows.add(statRow(cards.subList(i, Math.min(i + cols, cards.size())), cardSpace, cols));
+        }
+        return Join.joinVertical(Position.Left, rows.toArray(new String[0]));
+    }
+
+    private String statRow(List<StatCard> row, int cardSpace, int cols) {
+        int cardWidth = Math.max(1, cardSpace / cols);
+        List<String> parts = new ArrayList<>();
+        for (int i = 0; i < row.size(); i++) {
+            if (i > 0) {
+                parts.add("  ");
+            }
+            StatCard card = row.get(i);
+            parts.add(compactStatCard(card.label(), card.value(), card.style(), cardWidth));
+        }
+        return Join.joinHorizontal(Position.Top, parts.toArray(new String[0]));
     }
 
     private String compactStatCard(String label, int value, Style valueStyle, int cardWidth) {
@@ -2306,15 +2413,16 @@ public final class LocarisTui implements Model {
     private String menuBar() {
         Style menuStyle = TuiStyles.panel(false);
         int innerWidth = Math.max(1, width - menuStyle.getHorizontalFrameSize());
+        List<ScreenDef> visible = visibleScreens();
         if (compactLayout) {
             // Single truncated line: heading plus as many whole menu tokens
             // as fit on one line (selected token keeps its styling).
             StringBuilder line = new StringBuilder(TuiStyles.HEADING.render("MENU"));
             int used = "MENU".length();
             boolean selectedFitted = false;
-            for (int i = 0; i < MENU.size(); i++) {
+            for (int i = 0; i < visible.size(); i++) {
                 String key = i == 9 ? "0" : String.valueOf(i + 1);
-                String token = String.format(" %s %s ", key, MENU.get(i));
+                String token = String.format(" %s %s ", key, visible.get(i).label());
                 int separator = i == 0 ? 1 : 2;
                 if (used + separator + token.length() > innerWidth) {
                     break;
@@ -2327,12 +2435,12 @@ public final class LocarisTui implements Model {
                 }
                 used += separator + token.length();
             }
-            if (!selectedFitted && screen >= 0 && screen < MENU.size()) {
+            if (!selectedFitted && screen >= 0 && screen < visible.size()) {
                 // The selected screen's token fell past the fitted prefix
                 // (screens 5-10 at narrow widths): show just the label and
                 // that token instead of omitting the selection entirely.
                 String key = screen == 9 ? "0" : String.valueOf(screen + 1);
-                String token = String.format(" %s %s ", key, MENU.get(screen));
+                String token = String.format(" %s %s ", key, visible.get(screen).label());
                 int separator = 1;
                 if ("MENU".length() + separator + token.length() <= innerWidth) {
                     line = new StringBuilder(TuiStyles.HEADING.render("MENU"));
@@ -2344,9 +2452,9 @@ public final class LocarisTui implements Model {
         }
         StringBuilder body = new StringBuilder();
         int currentWidth = 0;
-        for (int i = 0; i < MENU.size(); i++) {
+        for (int i = 0; i < visible.size(); i++) {
             String key = i == 9 ? "0" : String.valueOf(i + 1);
-            String token = String.format(" %s %s ", key, MENU.get(i));
+            String token = String.format(" %s %s ", key, visible.get(i).label());
             int tokenWidth = token.length();
             int separatorWidth = currentWidth == 0 ? 0 : 2;
             if (currentWidth > 0 && currentWidth + separatorWidth + tokenWidth > innerWidth) {
@@ -2365,18 +2473,28 @@ public final class LocarisTui implements Model {
         // Colorize each shortcut group explicitly: keyHints() splits groups
         // on double spaces, but this line is single-spaced, which would
         // otherwise leave everything after the first token in one color.
-        String help = String.join(" ", List.of(
+        // Only shortcuts registered for this role are advertised (Phase 2).
+        List<String> hintParts = new ArrayList<>(List.of(
                 TuiStyles.keyHints("↑↓"),
                 TuiStyles.keyHints("←→"),
-                TuiStyles.keyHints("1-9/0"),
-                TuiStyles.keyHints("Alt+N patient"),
-                TuiStyles.keyHints("Alt+S shelf"),
-                TuiStyles.keyHints("Alt+P policy"),
-                TuiStyles.keyHints("Alt+M missing"),
-                TuiStyles.keyHints("Alt+I inbox"),
-                TuiStyles.keyHints("q queue"),
-                TuiStyles.keyHints("Alt+A archive"),
-                TuiStyles.keyHints("Alt+Q logout")));
+                TuiStyles.keyHints("1-9/0")));
+        if (Capability.MANAGE_FOLDERS.allows(user)) {
+            hintParts.add(TuiStyles.keyHints("Alt+N patient"));
+            hintParts.add(TuiStyles.keyHints("Alt+S shelf"));
+        }
+        if (Capability.OPERATIONAL_POLICIES.allows(user)) {
+            hintParts.add(TuiStyles.keyHints("Alt+P policy"));
+        }
+        if (Capability.HANDLE_MISSING.allows(user)) {
+            hintParts.add(TuiStyles.keyHints("Alt+M missing"));
+        }
+        hintParts.add(TuiStyles.keyHints("Alt+I inbox"));
+        hintParts.add(TuiStyles.keyHints("q queue"));
+        if (Capability.ARCHIVE.allows(user)) {
+            hintParts.add(TuiStyles.keyHints("Alt+A archive"));
+        }
+        hintParts.add(TuiStyles.keyHints("Alt+Q logout"));
+        String help = String.join(" ", hintParts);
         Style style = TuiStyles.panel(false);
         if (compactLayout) {
             // One truncated line: a notice (error/success) wins over the
@@ -2480,7 +2598,9 @@ public final class LocarisTui implements Model {
             } else if (overlay == Overlay.CANDIDATES) {
                 title = "Archive candidates";
             } else {
-                title = formKind == FormKind.NONE ? MENU.get(screen) : formTitle();
+                title = formKind == FormKind.NONE
+                        ? visibleScreens().get(Math.max(0, Math.min(visibleScreens().size() - 1, screen))).label()
+                        : formTitle();
             }
             String body = renderBodyOnce();
             String chrome = header() + "\n\n" + statsCards() + "\n\n" + menuBar() + "\n\n";
