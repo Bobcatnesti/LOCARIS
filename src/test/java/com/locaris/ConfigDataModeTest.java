@@ -103,6 +103,9 @@ class ConfigDataModeTest {
         assertEquals(10, Config.parseSyncIntervalMinutes(" 10 ", false));
         assertEquals(5, Config.parseSyncIntervalMinutes("abc", true),
                 "Single Mode never syncs: invalid interval falls back instead of blocking startup");
+        assertEquals(5, Config.parseSyncIntervalMinutes("0", true),
+                "Out-of-range also falls back in Single Mode (audit regression)");
+        assertEquals(5, Config.parseSyncIntervalMinutes("1441", true));
         assertThrows(IllegalArgumentException.class,
                 () -> Config.parseSyncIntervalMinutes("abc", false));
         assertThrows(IllegalArgumentException.class,
@@ -185,6 +188,15 @@ class ConfigDataModeTest {
         assertTrue(application.backend().syncProvider() != null,
                 "Decentralized backend carries the JGit sync provider");
         assertTrue(application.backend().localStorage() != null);
+    }
+
+    @Test
+    void shadedJarStripsDependencySignatureFiles() throws Exception {
+        // Regression: signed dependency jars (JGit's ECLIPSE_*.SF/RSA) made
+        // `java -jar` fail JarVerifier ("Invalid signature file digest").
+        String pom = java.nio.file.Files.readString(Path.of("pom.xml"));
+        assertTrue(pom.contains("META-INF/*.SF"), "shade filters must exclude signature files");
+        assertTrue(pom.contains("META-INF/*.RSA"), "shade filters must exclude signature files");
     }
 
     @Test

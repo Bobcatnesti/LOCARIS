@@ -1,7 +1,9 @@
 package com.locaris.acceptance;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.locaris.storage.RecordStore;
 import com.locaris.identity.Roles;
 import com.locaris.models.Employee;
 import com.locaris.modules.Logs;
@@ -24,6 +26,72 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class PolicyServiceAcceptanceTest {
     @TempDir
     Path dataDir;
+
+    /** Delegates everything to a local Storage but inherits the null pathStamp (remote-like). */
+    private static final class UnstampedStore implements RecordStore {
+        private final Storage delegate;
+
+        UnstampedStore(Storage delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public <T> List<T> readList(String filename, Class<T> type) throws IOException {
+            return delegate.readList(filename, type);
+        }
+
+        @Override
+        public <T> void writeList(String filename, List<T> records) throws IOException {
+            delegate.writeList(filename, records);
+        }
+
+        @Override
+        public void appendEvent(java.util.Map<String, String> event) throws IOException {
+            delegate.appendEvent(event);
+        }
+
+        @Override
+        public String recordStamp(String filename) {
+            return delegate.recordStamp(filename);
+        }
+
+        @Override
+        public JsonNode readJson(Path path) throws IOException {
+            return delegate.readJson(path);
+        }
+
+        @Override
+        public void writeJson(Path path, JsonNode data) throws IOException {
+            delegate.writeJson(path, data);
+        }
+
+        @Override
+        public Path resolvePath(String directory, String filename) {
+            return delegate.resolvePath(directory, filename);
+        }
+
+        @Override
+        public ObjectMapper mapper() {
+            return delegate.mapper();
+        }
+        // pathStamp intentionally not overridden: default null = do not cache.
+    }
+
+    @Test
+    void unstampedStoreNeverServesStalePolicyCache() throws Exception {
+        try (TestWorld world = new TestWorld(dataDir)) {
+            Employee admin = world.bootstrapAdmin();
+            PolicyService direct = new PolicyService(world.storage, world.clock);
+            assertEquals(3, direct.load().loanDays());
+
+            PolicyService remoteView = new PolicyService(new UnstampedStore(world.storage), world.clock);
+            assertEquals(3, remoteView.load().loanDays());
+
+            direct.update(admin, new Policies(3, 7, 7, 6, 24, 24, 50, 60, 9));
+            assertEquals(9, remoteView.load().loanDays(),
+                    "An unstamped (remote) store must re-read policies, never serve a stale cache");
+        }
+    }
 
     @Test
     void emptyPolicyFileIsRecreatedWithDocumentedDefaults() throws Exception {

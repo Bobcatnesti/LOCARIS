@@ -107,7 +107,11 @@ public final class MissingService {
      */
     public List<MissingView> viewsFor(Employee actor) throws IOException {
         List<MissingView> views = views();
-        if (actor == null || Roles.canHandleMissing(actor)) {
+        if (actor == null) {
+            // Fail closed: no actor, no views (internal callers use views()).
+            return List.of();
+        }
+        if (Roles.canHandleMissing(actor)) {
             return views;
         }
         return views.stream()
@@ -349,7 +353,8 @@ public final class MissingService {
             throw new SecurityException("Only reception, Records, or the claimant may record this claim.");
         }
         if (self && !Roles.canHandleMissing(staff)
-                && !matchesName(folder.borrower(), staff) && !matchesName(folder.runner(), staff)) {
+                && !AuthorizationService.matchesEmployee(folder.borrower(), staff)
+                && !AuthorizationService.matchesEmployee(folder.runner(), staff)) {
             throw new SecurityException("This folder is not held by your account.");
         }
 
@@ -517,20 +522,11 @@ public final class MissingService {
     public Optional<Employee> findEmployeeByName(String name) throws IOException {
         String normalized = name == null ? "" : name.trim();
         if (normalized.isEmpty()) return Optional.empty();
-        List<Employee> employees = employees();
-        // Usernames are unique, display names are not: an exact username
-        // match wins before falling back to display-name matching.
-        var byUsername = employees.stream()
-                .filter(Employee::active)
-                .filter(employee -> employee.username().equalsIgnoreCase(normalized))
-                .findFirst();
-        if (byUsername.isPresent()) {
-            return byUsername;
-        }
-        return employees.stream()
-                .filter(Employee::active)
-                .filter(employee -> employee.displayName().equalsIgnoreCase(normalized))
-                .findFirst();
+        // Shared resolver (ID -> username -> unambiguous display name):
+        // borrower/runner text may be an employee ID, which the former
+        // username/display-name-only lookup could not resolve.
+        List<Employee> active = employees().stream().filter(Employee::active).toList();
+        return AuthorizationService.resolveEmployee(active, normalized);
     }
 
     private void notifyStage(FolderRecord folder, String type, String message,
@@ -605,10 +601,17 @@ public final class MissingService {
         return Math.max(0, ChronoUnit.DAYS.between(folder.dueDate(), today));
     }
 
-    private static boolean matchesName(String name, Employee employee) {
-        String value = name == null ? "" : name.trim();
-        return !value.isEmpty() && (value.equalsIgnoreCase(employee.username())
-                || value.equalsIgnoreCase(employee.displayName()));
+    /**
+     * Audit appends must never fail a completed mutation (the record is
+     * already persisted): log the loss and continue, mirroring
+     * PolicyService's auditQuietly pattern.
+     */
+    private void appendAuditQuietly(java.util.Map<String, String> event) {
+        try {
+            storage.appendEvent(event);
+        } catch (IOException | RuntimeException failure) {
+            com.locaris.modules.Logs.error("Failed to append audit event " + event.get("action"), failure);
+        }
     }
 
     private LogEntry makeLogEntry(String action, FolderRecord folder, String actor, String borrower,
@@ -633,7 +636,7 @@ public final class MissingService {
         List<LogEntry> logEntries = new ArrayList<>(storage.readList(Storage.LOGS, LogEntry.class));
         logEntries.add(logEntry);
         storage.writeList(Storage.LOGS, logEntries);
-        storage.appendEvent(Map.of(
+        appendAuditQuietly(Map.of(
                 "id", logEntry.id(),
                 "action", logEntry.action(),
                 "folderNumber", logEntry.folderNumber(),

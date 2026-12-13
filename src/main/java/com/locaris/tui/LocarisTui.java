@@ -246,9 +246,18 @@ public final class LocarisTui implements Model {
         setScreen(screenIndex(id), true);
     }
 
+    /** Display label for the running backend's mode (title/subtitle only; no mode branching). */
+    private String modeLabel() {
+        return switch (config.mode) {
+            case "decentralized" -> "Decentralized Mode";
+            case "centralized" -> "Centralized Mode";
+            default -> "Single Mode";
+        };
+    }
+
     @Override
     public Command init() {
-        return Command.batch(Command.setWindowTitle("LOCARIS — Single Mode"), Cursor::blink);
+        return Command.batch(Command.setWindowTitle("LOCARIS — " + modeLabel()), Cursor::blink);
     }
 
     @Override
@@ -2439,12 +2448,6 @@ public final class LocarisTui implements Model {
         return FooterBar.render(user, notice, noticeStyle, compactLayout, width, showSync);
     }
 
-    /** Truncates a styled string to a visible width, keeping ANSI sequences intact. */
-
-
-    /** True for SGR parameters that reset all attributes (empty, 0, or all-zero). */
-
-
     @Override
     public String view() {
         if (user == null) {
@@ -2615,7 +2618,7 @@ public final class LocarisTui implements Model {
         };
         StringBuilder body = new StringBuilder();
         body.append(TuiStyles.TITLE.render("LOCARIS")).append("\n")
-                .append(TuiStyles.SUBTITLE.render("Single Mode · local records room workstation")).append("\n\n")
+                .append(TuiStyles.SUBTITLE.render(modeLabel() + " · records room workstation")).append("\n\n")
                 .append(TuiStyles.HEADING.render(title.toUpperCase(Locale.ROOT))).append("\n\n");
         for (TextInput input : authInputs) body.append(TuiStyles.tintPlaceholder(input.view())).append("\n");
         body.append("\n").append(TuiStyles.keyHints("↑↓/Tab cycle  Enter confirm  Ctrl+R register  Ctrl+F recover  Esc back/quit"));
@@ -2811,15 +2814,15 @@ public final class LocarisTui implements Model {
     }
 
     private static boolean activeValue(String value) {
+        // Strict sets only (mirrors reserveWhenReturned): blank or
+        // prefix garbage must never silently mean "active" — editing an
+        // employee also marks the profile verified in the service.
         String normalized = value == null ? "" : value.trim().toLowerCase(Locale.ROOT);
-        if (normalized.isEmpty() || normalized.startsWith("y") || "true".equals(normalized)
-                || "active".equals(normalized)) {
-            return true;
-        }
-        if (normalized.startsWith("n") || "false".equals(normalized) || "inactive".equals(normalized)) {
-            return false;
-        }
-        throw new IllegalArgumentException("Active must be yes or no.");
+        return switch (normalized) {
+            case "y", "yes", "true", "active", "1" -> true;
+            case "n", "no", "false", "inactive", "0" -> false;
+            default -> throw new IllegalArgumentException("Active must be yes or no.");
+        };
     }
 
     private void showSuccess(String message) {

@@ -48,28 +48,28 @@ Shared infrastructure:
   no real terminal needed. Style assertions compare ANSI opening codes
   (`TuiStyles.openingCode(...)`) when colours are emitted.
 
-150 tests total across 18 suites:
+160 tests total across 18 suites:
 
 | Suite | Tests | Area |
 |---|---:|---|
 | `IdentityRoleAcceptanceTest` | 16 | Accounts, hospital IDs, doctor verification, pending registration, recovery |
-| `PolicyServiceAcceptanceTest` | 7 | `config/policies.json` |
-| `MissingLifecycleAcceptanceTest` | 11 | Overdue → awaiting → missing, claims, reminders |
+| `PolicyServiceAcceptanceTest` | 8 | `config/policies.json` |
+| `MissingLifecycleAcceptanceTest` | 12 | Overdue → awaiting → missing, claims, reminders |
 | `QueueReservationAcceptanceTest` | 16 | Request queue + reservation holds, expired/unavailable/legacy-terminal refresh |
 | `BarcodeAcceptanceTest` | 7 | Code 128 labels + scanner input |
 | `ArchivePolicyAcceptanceTest` | 6 | 6-month archive schedule + batch approval, rename guard |
-| `ShelfCapacityAcceptanceTest` | 7 | Shelf classification, slots, dashboard |
+| `ShelfCapacityAcceptanceTest` | 8 | Shelf classification, slots, dashboard |
 | `ServiceAuthorizationAcceptanceTest` | 3 | Role matrix enforced in services |
 | `RoleScopedAccessAcceptanceTest` | 4 | Capability table, policy field groups, clinical own-scope, scoped reads |
 | `LegacyRecordCompatibilityTest` | 2 | Old JSON shapes still load, missing timestamps |
 | `DemoDataSeederAcceptanceTest` | 2 | Demo dataset + every demo login, reseed-after-return |
-| `SingleModePersistenceTest` | 14 | Storage, hashing/legacy hashes, corruption/backup incl. torn UTF-8 audit tails, ward transfer, null-element tolerance |
+| `SingleModePersistenceTest` | 15 | Storage, hashing/legacy hashes, corruption/backup incl. torn UTF-8 audit tails, ward transfer, null-element tolerance |
 | `LocarisTuiSmokeTest` | 30 | TUI model: rendering, keys, forms, overlays, scanned-number search, per-role workspaces |
 | `ShutdownRaceGuardTest` | 5 | tui4j shutdown-race suppression |
 | `SingleInstanceLockTest` | 2 | One running instance per data directory |
-| `CentralizedStoreTest` | 2 | Centralized client/server socket store loopback |
-| `JGitDecentralizedTest` | 2 | Decentralized JGit sync: two-node bare-remote exchange + conflict surfacing, local-only commit |
-| `ConfigDataModeTest` | 14 | `LOCARIS_DATA_MODE` (production vs demo) + mode/data-dir/debug/port env parsing, sync/centralized env parsing, ModeStores single composition |
+| `CentralizedStoreTest` | 6 | Centralized client/server socket store loopback |
+| `JGitDecentralizedTest` | 3 | Decentralized JGit sync: two-node bare-remote exchange + conflict surfacing, local-only commit |
+| `ConfigDataModeTest` | 15 | `LOCARIS_DATA_MODE` (production vs demo) + mode/data-dir/debug/port env parsing, sync/centralized env parsing, ModeStores single composition |
 
 ## Suite-by-suite: what each test proves
 
@@ -92,7 +92,7 @@ Shared infrastructure:
 15. `recoveryRunsDummyVerifyForUnknownAndInactiveAccounts` — recovery for an unknown username and for an inactive account each run exactly one PBKDF2 verify against a dummy hash (no timing oracle), return the same generic error, and never recover the inactive account even with the correct code; an active account with a wrong code verifies against its real hash, and failed attempts do not change the password.
 16. `auditAppendFailureIsLoggedAndDoesNotFailRegistration` — when the audit append fails, registration still persists the (inactive) account and the loss is logged (`Failed to append audit event for ACCOUNT_REGISTERED ...`) instead of failing the registration or being swallowed.
 
-### Policies — `PolicyServiceAcceptanceTest` (7)
+### Policies — `PolicyServiceAcceptanceTest` (8)
 
 1. `emptyPolicyFileIsRecreatedWithDocumentedDefaults` — empty `policies.json` is repaired to 3/7/7/6/24/24/50/60.
 2. `invalidOrPartialPolicyFileIsRepairedInsteadOfBlockingStartup` — corrupt/partial values fall back per-field instead of crashing.
@@ -102,7 +102,9 @@ Shared infrastructure:
 6. `rangeInvalidValueFallsBackPerFieldInsteadOfResettingAll` — a range-invalid value (`loanDays=0`) falls back to its own default while other customs survive; a cross-field conflict (`missingAfterDays <= awaiting`) falls back only that pair.
 7. `loadOrDefaultsLogsFailureAndReturnsDefaults` — with the policies file unreadable/unwritable, `loadOrDefaults()` logs the failure (including the write error) and returns the documented defaults so render paths still work.
 
-### Missing lifecycle — `MissingLifecycleAcceptanceTest` (11)
+8. `unstampedStoreNeverServesStalePolicyCache` — a delegating store whose `pathStamp` is null (remote-like) always re-reads policies instead of serving the cache forever after another client's edit.
+
+### Missing lifecycle — `MissingLifecycleAcceptanceTest` (12)
 
 1. `threeDaysOverdueAwaitsConfirmationAndSevenDaysBecomesMissing` — at 3 days overdue the derived stage is awaiting-confirmation; at 7 days with no valid claim the folder becomes `MISSING` with `missingSince` set.
 2. `validClaimKeepsFolderFromGoingMissingAndReconfirmExtendsIt` — a "still have it" claim blocks the missing transition and re-confirmation extends validity.
@@ -115,6 +117,8 @@ Shared infrastructure:
 9. `refreshAppliesLifecycleAndReturnsViews` — `refresh()` both persists the lifecycle transition (7-day overdue borrowed folder becomes `MISSING`) and returns the corresponding missing views.
 10. `archiveAndRestoreEventsRecordLogEntries` — `archiveEvent`/`restoreEvent` record `ARCHIVE`/`RESTORE` log entries for the folder; a non-archive-manager is denied.
 11. `claimViewRereadFailureIsLoggedAndClaimStillPersists` — if `claim()`'s view re-read fails, the failure is logged, a locally built valid-claim view is returned, and the claim itself stays persisted.
+
+12. `doctorCanClaimOwnFolderBorrowedByEmployeeIdForm` — a folder borrowed under the doctor's employee ID (not display name) can be self-claimed, and ID-form borrowers resolve for reminders.
 
 ### Request queue and reservations — `QueueReservationAcceptanceTest` (16)
 
@@ -154,7 +158,7 @@ Shared infrastructure:
 5. `approvalSkipsFoldersThatBecameIneligible` — a folder borrowed after the candidate list was drawn is skipped, not force-archived.
 6. `renamingFolderWithActiveRequestsIsRejected` — renaming a folder that has active requests is rejected (error names the old number and the active requests) and leaves the stored folder number unchanged; renaming a folder with no active requests still works.
 
-### Shelves and dashboard — `ShelfCapacityAcceptanceTest` (7)
+### Shelves and dashboard — `ShelfCapacityAcceptanceTest` (8)
 
 1. `classificationBoundariesAre49Available50To59Crowded60Full61Over` — 0–49 Available, 50–59 **Cramped**, 60 Full, 61+ Over capacity.
 2. `crowdedOrFullShelvesNeverBlockCheckout` — checkout from cramped, full, and over-capacity shelves succeeds, and folder creation on an over-capacity shelf also succeeds (classification is a warning only).
@@ -163,6 +167,8 @@ Shared infrastructure:
 5. `dashboardCountsAwaitingReservedMissingAndArchiveCandidates` — extended `DashboardStats` counts each state correctly.
 6. `thresholdsRemainEditablePerShelf` — per-shelf cramped/full thresholds can be changed and reclassify immediately.
 7. `dashboardStatisticsCompileWithTheExtendedRecord` — stats record exposes the new counters with sane zero-state values.
+
+8. `shelfCodeCannotBeRenamedButThresholdsCanChange` — renaming a shelf code via the service is rejected (folders reference codes); threshold-only updates still work.
 
 ### Authorization matrix — `ServiceAuthorizationAcceptanceTest` (3)
 
@@ -187,7 +193,7 @@ Shared infrastructure:
 1. `everyDemoAccountCanSignInAndDatasetStaysIdempotent` — seeding produces 78 employees / 12 shelves / 100 folders / 100 patients / 6 seeded requests, **every** demo account signs in with its documented password (`admin123`, `doctor123`, `reception123`, `records123`, `clerk123`, `nurse123`, and `demo1234` for the rest), and reseeding adds nothing.
 2. `userReturnedOrRestoredDemoFoldersStayOnShelfWhenSeederReruns` — after a user returns a seeded borrowed demo folder and restores a seeded archived one, reseeding leaves both on the shelf (non-archived) and appends no new `CHECKOUT`/`ARCHIVE` transaction for either.
 
-### Persistence — `SingleModePersistenceTest` (14)
+### Persistence — `SingleModePersistenceTest` (15)
 
 1. `createsAndReadsLocalRecordsAfterReopeningStorage` — records written by one storage instance read back identically after reopen.
 2. `checkoutReturnAndOverdueStateAreRecorded` — checkout/return log entries and overdue derivation persist.
@@ -203,6 +209,8 @@ Shared infrastructure:
 12. `readEventsToleratesTornLastLineButRejectsCorruptMiddleLine` — a torn final audit line (truncated last append) is tolerated and prior events survive, while a malformed middle line is rejected with an error naming its line number.
 13. `legacy120kIterationHashStillVerifies` — a pre-upgrade PBKDF2 hash stored at 120,000 iterations still verifies (iteration count is read from the stored hash), and a wrong password is rejected.
 14. `byteTornUtf8TailIsToleratedLikeTornLastLine` — a crash-torn final audit append that splits a multi-byte UTF-8 character (lone `0xC3` lead byte) is tolerated like other torn last lines under lenient decoding: the valid preceding events survive instead of the read failing on malformed input.
+
+15. `appendAfterTornTailPreservesLaterEvents` — appends after a torn (unterminated) audit tail are preserved: the incomplete fragment is truncated and later events remain readable instead of merging into/losing behind the fragment.
 
 ### TUI smoke tests — `LocarisTuiSmokeTest` (30)
 
@@ -250,17 +258,24 @@ The guard in `LocarisApplication` suppresses only tui4j's late-resize
 4. `otherFailuresFromCommandExecutorAreNotSuppressed` — non-rejection errors from the same class still surface.
 5. `nullIsNotSuppressed` — null input is handled safely.
 
-### Decentralized JGit sync — `JGitDecentralizedTest` (2)
+### Decentralized JGit sync — `JGitDecentralizedTest` (3)
 
 1. `twoNodesSyncThroughBareRemoteAndConflictIsSurfaced` — node A pushes employees to a bare `file://` remote, node B clones and sees them, B pushes a patient A then pulls, and concurrent same-line `employees.json` edits surface as a conflict (status flag + file in detail), never a silent overwrite.
 2. `localOnlyModeCommitsWithoutRemote` — blank remote commits locally with a "(local only)" status and no transport.
 
-### Centralized socket store — `CentralizedStoreTest` (2)
+3. `changedGitRemoteRepointsOriginOnSync` — a changed `LOCARIS_GIT_REMOTE` repoints origin (and creates the missing bare remote) instead of silently syncing to the stale URL.
+
+### Centralized socket store — `CentralizedStoreTest` (6)
 
 1. `clientAndMasterShareOneAuthoritativeStoreOverSocket` — `RemoteRecordStore` write/read round-trips employees through a real loopback socket to the master's Storage (direct master-side read agrees), config JSON (`writeJson`/`readJson`) lands in the master's `config/policies.json`, audit events land in the master's audit stream, record stamps change after writes, and `syncNow()` ping refreshes the status snapshot.
 2. `centralizedClientBackendIsTheCentralizedNodeItself` — a centralized-client `LocarisApplication` exposes a `Centralized` instance as its `NodeBackend` (mode `centralized`, store-only, sync provider pings the master).
 
-### Config / environment parsing — `ConfigDataModeTest` (14)
+3. `malformedWriteListDoesNotTruncateRecords` — a raw-socket non-array `writeList` body is rejected with `ok:false` and the existing records stay intact (audit regression).
+4. `silentMasterTimesOutAndCloseDoesNotHang` — against an accept-and-never-reply stub, reads fail within the socket timeout and `close()` returns promptly instead of wedging behind the stuck read.
+5. `requestLineCapRejectsOversizedLines` — the capped line reader returns normal lines and rejects oversized ones after draining.
+6. `secondMasterOnSameDataDirIsRejectedAndCloseDropsClients` — a second master on the same data directory fails on the instance lock, and server close drops connected clients (their next op fails fast).
+
+### Config / environment parsing — `ConfigDataModeTest` (15)
 
 1. `unsetOrBlankDefaultsToProduction` — null/empty/blank `LOCARIS_DATA_MODE` defaults to production.
 2. `productionIsAcceptedCaseInsensitively` — "production" is accepted in any case, trimmed.
@@ -276,6 +291,10 @@ The guard in `LocarisApplication` suppresses only tui4j's late-resize
 12. `modeStoresSingleComposesLocalStorageWithoutSync` — Single composition returns the local Storage as both store and local storage with no sync provider/lifecycle; unknown modes are rejected.
 13. `singleModeBackendIsTheSingleNodeItself` — `LocarisApplication.initialize` in Single mode exposes a `Single` instance as the `NodeBackend` (mode `single`, no sync provider).
 14. `decentralizedModeBackendIsTheDecentralizedNodeItself` — Decentralized initialize exposes a `Decentralized` instance as the `NodeBackend` with a JGit sync provider and local storage.
+
+13. `singleModeBackendIsTheSingleNodeItself` — Single-mode initialize exposes the `Single` node itself as the `NodeBackend` (mode `single`, no sync provider).
+14. `decentralizedModeBackendIsTheDecentralizedNodeItself` — Decentralized initialize exposes a `Decentralized` instance carrying the JGit sync provider and local storage.
+15. `shadedJarStripsDependencySignatureFiles` — `pom.xml` shade filters exclude `META-INF/*.SF`/`*.RSA` (regression: signed JGit jars made `java -jar` fail JarVerifier).
 
 ## Demo-data verification (manual procedure the tests mirror)
 

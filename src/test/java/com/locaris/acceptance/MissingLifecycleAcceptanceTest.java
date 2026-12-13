@@ -75,6 +75,23 @@ class MissingLifecycleAcceptanceTest {
     }
 
     @Test
+    void doctorCanClaimOwnFolderBorrowedByEmployeeIdForm() throws Exception {
+        // Audit regression: borrower stored as employee ID must resolve
+        // for the self-claim check (former username/displayName-only
+        // matching rejected it as "not held by your account").
+        World world = world();
+        var patient = new PatientService(world.base().storage).findByNumber("P-1").orElseThrow();
+        world.archive().create(patient.id(), "F-1", "A-01", world.admin().username());
+        world.circulation().checkout("F-1", world.doctor().id(), "Ward A", "",
+                DUE, world.admin().username());
+
+        var view = world.missing().claim(world.doctor(), "F-1", world.doctor().id());
+        assertEquals(world.doctor().id(), view.folder().claimByEmployeeId());
+        assertTrue(world.missing().recipientFor(view.folder(), false).isPresent(),
+                "ID-form borrower must resolve to the holder account for reminders");
+    }
+
+    @Test
     void threeDaysOverdueAwaitsConfirmationAndSevenDaysBecomesMissing() throws Exception {
         World world = world();
         borrowed(world);

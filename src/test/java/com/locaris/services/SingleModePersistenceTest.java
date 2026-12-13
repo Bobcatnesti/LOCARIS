@@ -13,6 +13,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.nio.file.Files;
 import java.time.LocalDate;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -411,6 +412,25 @@ class SingleModePersistenceTest {
         var error = assertThrows(java.io.IOException.class, storage::readEvents);
         assertTrue(error.getMessage().contains("line 1"),
                 "Mid-file in-string byte corruption must name its line number: " + error.getMessage());
+    }
+
+    @Test
+    void appendAfterTornTailPreservesLaterEvents() throws Exception {
+        // Audit C1 regression: appends after a torn (unterminated,
+        // incomplete) final line must not merge into the fragment and
+        // lose/poison subsequent events.
+        Storage storage = new Storage(dataDir);
+        storage.initialize();
+        Files.writeString(storage.eventPath(Storage.AUDIT),
+                "{\"action\":\"ONE\"}\n{\"action\":\"TWO\"}\n{\"action\":\"THR");
+
+        storage.appendEvent(java.util.Map.of("action", "THREE"));
+        storage.appendEvent(java.util.Map.of("action", "FOUR"));
+
+        var events = storage.readEvents();
+        assertEquals(List.of("ONE", "TWO", "THREE", "FOUR"),
+                events.stream().map(event -> event.get("action").asText()).toList(),
+                "Events after a torn tail must all survive (fragment itself is discarded)");
     }
 
     @Test

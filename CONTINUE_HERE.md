@@ -7,10 +7,11 @@ Last updated: at commit `3d0e896` + the scale-up commit that adds this file
 
 LOCARIS is a Java 21 terminal-UI application for paper medical-folder
 tracking in a hospital records room. Phases 0–9 of
-`LOCARIS_IMPLEMENTATION_PLAN.md` are complete. **Single Mode only** is
-delivered; Centralized/Decentralized and the `modules/network` classes are
-future seams only (they now fail loudly with "not implemented" instead of
-silently exiting). Storage is JSON files under one data directory
+`LOCARIS_IMPLEMENTATION_PLAN.md` are complete. **All three modes are
+implemented**: Single (local JSON), Decentralized (JGit-synced JSON
+working tree), and Centralized (socket master/client; no auth/TLS/
+election yet — trusted LAN only, see `docs/FOLLOWUP_FIX_PLAN.md`).
+Storage is JSON files under one data directory
 (`records/`, `config/`, `events/audit.jsonl`, `backups/`, `labels/`, `logs/`).
 
 ## The current goal / loop (user-defined)
@@ -26,7 +27,7 @@ Repeat until clean, then push to GitHub:
 Status at handoff: the loop completed a full cycle
 (optimization → dynamic rounds → static rounds → fixes → re-verification),
 and the follow-up static-audit fix round has since landed and been
-re-verified. `mvn -o clean verify`: **150 tests, BUILD SUCCESS** (Phase 2 role UI + demo scale-down landed 2026-12-13; see `docs/UI_ROLE_REDESIGN_PLAN.md`).
+re-verified. `mvn -o clean verify`: **160 tests, BUILD SUCCESS** (Phase 2 role UI + demo scale-down landed 2026-12-13; see `docs/UI_ROLE_REDESIGN_PLAN.md`).
 On the new PC, re-run the loop from step 1 if more work is
 requested; the natural next items are listed under "Optional next steps".
 
@@ -82,9 +83,14 @@ mvn exec:java -Dexec.mainClass=com.locaris.Main
 ## Architecture notes that matter for safe changes
 
 - **Synchronization:** every multi-step service compound runs under
-  `synchronized(storage)` on the shared `Storage` instance (reentrant).
-  The TUI is single-threaded; the only concurrent writer is the daily
-  lifecycle scheduler. Keep new compounds inside that monitor.
+  `synchronized(storage)` on the shared store instance (reentrant).
+  The TUI is single-threaded; concurrent writers are the daily
+  lifecycle scheduler, the JGit sync scheduler (decentralized), and
+  CentralServer client threads (centralized master). Keep new
+  compounds inside that monitor. Note for centralized clients the
+  monitor serializes only threads inside one client process — two
+  clients can still race whole-file writes at the master (documented
+  limitation; single active client recommended).
 - **Fresh-actor authorization:** services re-read the actor from storage
   on every mutation (`AuthorizationService.requireActive`, etc.). TUI
   gates use the login snapshot for display only — never trust them for
@@ -112,9 +118,9 @@ mvn exec:java -Dexec.mainClass=com.locaris.Main
   (`Storage.LOGS`). `Storage.initialize()` migrates a legacy
   `transactions.json` into `logs.json` (move, or merge-by-id when both
   exist, preserving the legacy file as `transactions.json.migrated`)
-  after the startup backup. Role-based UI redesign + modular split +
-  future Centralized/Decentralized (JGit) are planned in
-  `docs/UI_ROLE_REDESIGN_PLAN.md` — not yet implemented beyond Phase 1.
+  after the startup backup. Role-based UI redesign, front/back modular
+  split, and all three modes are implemented (2026-12-13); remaining
+  residuals are tracked in `docs/FOLLOWUP_FIX_PLAN.md`.
 - **Request queue:** priority (Emergency→Routine) then FIFO;
   reserve-on-return holds (default 24h policy); `fulfill` enforces
   head-of-queue; direct checkout of an archived folder is blocked
@@ -148,12 +154,14 @@ mvn exec:java -Dexec.mainClass=com.locaris.Main
   and the seeder rely on it); the TUI blocks past due dates.
 - Demo filler accounts share one PBKDF2 hash pair (published demo
   credentials) — production accounts via the app always get unique salts.
-- Centralized/Decentralized modes are stubs that fail with a clear
-  "not implemented" message and exit code 1.
+- Centralized wire is plaintext and unauthenticated with no
+  election/failover yet (trusted LAN only); decentralized merge
+  conflicts need manual resolution in the working tree. See
+  `docs/FOLLOWUP_FIX_PLAN.md` Problems 2–3.
 
 ## Optional next steps (if continuing the loop)
 
-1. `git pull`, then `mvn clean verify` (expect 150 passing).
+1. `git pull`, then `mvn clean verify` (expect 160 passing).
 2. Run demo mode and click through Find/Patients/Missing/Queue; the
    demo dataset is now 100 folders, so lag is not expected. If Find
    renders ever feel slow at larger real-world scale, the next
@@ -162,5 +170,5 @@ mvn exec:java -Dexec.mainClass=com.locaris.Main
    lists, not table rows.
 3. Re-run a dynamic probe round on any new change (temp data dirs only —
    never seed into the repo `./data` while testing).
-4. Keep docs counts (150 tests; 78/12/100 demo dataset) in sync with
+4. Keep docs counts (160 tests; 78/12/100 demo dataset) in sync with
    surefire/seeder output whenever either changes.

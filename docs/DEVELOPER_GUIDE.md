@@ -1,6 +1,6 @@
 # LOCARIS Code and Architecture Guide
 
-This document is a source-oriented map for developers who need to understand, run, debug, or extend LOCARIS. It describes the implementation currently in this repository. The application that is implemented end to end is **Single Mode**. Centralized and Decentralized are placeholders and must not be treated as working modes.
+This document is a source-oriented map for developers who need to understand, run, debug, or extend LOCARIS. It describes the implementation currently in this repository. All three modes are implemented end to end behind the same services/UI: **Single Mode** (local JSON), **Decentralized Mode** (JGit-synced working tree), and **Centralized Mode** (master/client socket store — trusted LAN only: no wire authentication/TLS/election yet, see `FOLLOWUP_FIX_PLAN.md`).
 
 For operator instructions and keyboard workflows, see [USER_GUIDE.md](USER_GUIDE.md). The project overview and original scope are in [README.md](../README.md). The visual target for the terminal interface is [latestUIReference.html](../latestUIReference.html).
 
@@ -12,13 +12,13 @@ If you are taking over development, this is the shortest safe path to understand
 2. Read this guide's [project map](#3-repository-map), [storage notes](#7-storage-and-file-formats), [TUI method map](#16-tui-source-level-method-map), and [known consistency boundaries](#18-persistence-boundaries-and-failure-semantics).
 3. Use a disposable data directory and run `mvn clean verify` before changing code. For the interactive launch, use a real PTY terminal with Java 21+ and Maven.
 4. Confirm behavior in the UI for changes involving key routing or layout. Automated model tests do not fully emulate terminal emulators or container workspace lifecycle.
-5. Keep the release scope to Single Mode unless the project owner explicitly changes it. Centralized and Decentralized are stubs, not usable modes.
+5. Centralized mode is trusted-LAN only until the FOLLOWUP B1–B3 hardening lands (no auth/TLS); decentralized merge conflicts still need manual resolution (FOLLOWUP C1/C2).
 
 ### Current implementation boundary
 
-Implemented: local sign-in/registration/recovery, JSON-backed patients/folders/shelves, search/listing, shelf capacity, checkout/return/ward transfer, archive/restore, overdue calculation and local reminder history, movement log, dashboard metrics, backups on normal shutdown, and the TUI interaction loop.
+Implemented: local sign-in/registration/recovery, JSON-backed patients/folders/shelves, search/listing, shelf capacity, checkout/return/ward transfer, archive/restore, overdue calculation and local reminder history, logs, dashboard metrics, backups on normal shutdown, role-based UI workspaces with service-enforced authorization, single-instance locking per data directory, and the TUI interaction loop — in Single, Decentralized (JGit sync), and Centralized client modes.
 
-Not implemented: actual email/SMS reminders, medical record storage, authorization by employee role, encryption at rest, multiple-process locking, transactional multi-file writes, network synchronization, leader election, or Centralized/Decentralized operation. Treat these distinctions as delivery boundaries when estimating work or describing the product.
+Not implemented: actual email/SMS reminders, medical record storage, encryption at rest or in transit, transactional multi-file writes, centralized wire authentication, leader election/failover, and in-app JGit conflict resolution. Treat these distinctions as delivery boundaries when estimating work or describing the product.
 
 ### Fast environment check
 
@@ -152,7 +152,7 @@ docs/                              operator and developer guides
 
 `com.locaris.Main` is the executable entry point. It builds `Config`, initializes file logging, records the node label/mode, and dispatches to the selected mode. It catches startup exceptions, prints a concise message to stderr, records the failure, closes logging, and exits nonzero on failure.
 
-Only `single` is implemented. `centralized` and `decentralized` currently invoke empty `start()` methods after a port check; those are not functional deployments. Unknown mode names fail explicitly.
+All three modes dispatch to their node entry point (`single`/`decentralized`/`centralized`); unknown mode names fail explicitly. Only a centralized *master* binds a listener, so only that path pre-checks the port.
 
 ### `Config`
 
@@ -160,11 +160,17 @@ Configuration comes from environment variables; the Java code does not automatic
 
 | Variable | Default | Current meaning |
 |---|---|---|
-| `LOCARIS_MODE` | `single` | Mode dispatch; only Single is complete |
-| `LOCARIS_DATA_DIR` | `./data` | Root directory for local data, resolved to an absolute normalized path |
-| `LOCARIS_NODE_ID` | `unknown-node` | Display/log label |
-| `LOCARIS_NODE_IP` | `127.0.0.1` | Reserved for future networking |
-| `LOCARIS_NODE_PORT` | `6403` | Validated only for non-Single mode; Single opens no listener |
+| `LOCARIS_MODE` | `single` | Mode dispatch: `single` / `centralized` / `decentralized` |
+| `LOCARIS_DATA_DIR` | beside artifact | Root for local data. Unset = `data/` beside the project/jar; explicit relative = cwd-relative |
+| `LOCARIS_NODE_ID` | `unknown-node` | Display/log label (also JGit commit identity) |
+| `LOCARIS_NODE_IP` | `127.0.0.1` | Centralized master bind address; default master host for clients |
+| `LOCARIS_NODE_PORT` | `6403` | Centralized master bind port; Single opens no listener |
+| `LOCARIS_CENTRALIZED_ROLE` | `master` | `master` (serves, no TUI) or `client` (connects outbound) |
+| `LOCARIS_MASTER_HOST` / `LOCARIS_MASTER_PORT` | node IP / `6403` | Master a centralized client connects to |
+| `LOCARIS_GIT_REMOTE` | _(blank)_ | Decentralized JGit remote (e.g. `file://` bare repo); blank = local-only |
+| `LOCARIS_SYNC_PEERS` | _(blank)_ | Extra decentralized peers (informational in the JGit POC) |
+| `LOCARIS_SYNC_INTERVAL_MINUTES` | `5` | Background sync interval (1–1440) in network modes; invalid falls back to 5 in Single |
+| `LOCARIS_ADMIN_PASSWORD` / `LOCARIS_ADMIN_RECOVERY_CODE` | defaults | Bootstrap admin overrides (production first launch only; demo mode always uses the published demo credentials) |
 | `LOCARIS_DEBUG` | `false` | Enables additional startup diagnostics such as port status |
 
 ### `LocarisApplication` and `Single`
@@ -217,7 +223,7 @@ Services accept `RecordStore` (currently the `Storage` implementation) rather th
 - Checkout only accepts `ON_SHELF` folders. Borrower and ward are required; runner is optional; absent due date defaults to three days from today at the service layer.
 - Return only accepts `BORROWED` folders, clears holder/ward/runner/due date, and returns status to `ON_SHELF`.
 - Ward transfer only accepts borrowed folders and updates destination ward and optionally runner.
-- Mark missing from Circulation still rejects borrowed folders; use `MissingService.markMissing` for the dashboard workflow, which allows any non-missing folder and notifies staff.
+- Mark missing from Circulation allows borrowed folders (holder/runner/due date preserved so the dashboard still shows who had it) and rejects archived or already-missing folders; `MissingService.markMissing` is the dashboard workflow variant, which additionally notifies staff.
 - Reminder is in-app: `MissingService.remind` writes a `Notification` for the chosen employee and records a local transaction. There is no email, SMS, or remote notification integration.
 - Each movement adds a `LogEntry` and appends a compact event to `events/audit.jsonl`.
 
@@ -379,17 +385,18 @@ Both modes now compose through `storage/ModeStores` behind the same services (se
 | Folder creation reports unknown shelf | Create the shelf first and use its exact code (case-insensitive lookup). |
 | Shelf or patient deletion is refused | Move/delete dependent folders first; a shelf cannot be deleted while referenced. |
 | Overdue count seems unexpected | Only borrowed folders with due date before today count as overdue. |
-| Centralized/Decentralized appears to start without features | Those modes are placeholders; run with `LOCARIS_MODE=single`. |
+| Centralized client cannot connect / master unreachable | Clients fail loudly by design (no reconnect yet, FOLLOWUP B1). Check the master is running, `LOCARIS_MASTER_HOST`/`PORT` or the master's bind IP/port, and that the wire is a trusted LAN (no auth/TLS yet). |
+| Decentralized node holds a merge conflict | Resolve the conflicted JSON files in the data directory (or with git), then sync again; see FOLLOWUP C1/C2. |
 
 ## 14. Dependency notes
 
-`pom.xml` targets Java 21. Runtime dependencies are Jackson Databind and Jackson JSR-310 for JSON/Java time, plus TUI4J 0.3.5 for Bubble Tea-compatible model/update/view, Bubbles-style widgets, and Lipgloss-style rendering. JUnit Jupiter is test scope. Maven Compiler, Surefire, and Exec plugins support compile/test/run workflows. There is no SQL/database dependency and no JGit dependency.
+`pom.xml` targets Java 21. Runtime dependencies are Jackson Databind and Jackson JSR-310 for JSON/Java time, TUI4J 0.3.5 for Bubble Tea-compatible model/update/view, Bubbles-style widgets, and Lipgloss-style rendering, plus Eclipse JGit 7.8.x (Java 17+; the 8.x line needs Java 25) used only by decentralized sync (`sync/jgit`). JUnit Jupiter is test scope. Maven Compiler, Surefire, and Exec plugins support compile/test/run workflows. There is no SQL/database dependency.
 
 Keep dependency changes purposeful. Check that new libraries work on Java 21 and Linux containers, and prefer an existing TUI4J facility before adding a new UI dependency.
 
 ## 15. Privacy and operational boundary
 
-This application indexes physical folders; it does not encrypt local files or provide a hardened multi-user security boundary. It stores names, contact data, notes, account hashes, and log history as local files. Use fictitious data for development. Before any real deployment, the organization must decide access controls, data retention, backup encryption, recovery testing, audit policy, and applicable privacy requirements. Never commit runtime data or credentials.
+This application indexes physical folders; it does not encrypt local files or provide a hardened multi-user security boundary. It stores names, contact data, notes, account hashes, and log history as local files — in Decentralized mode those files live in a git working tree and sync to the configured remote (private remotes only: the tree contains password hashes), and in Centralized client mode records travel over a plaintext LAN socket with no wire authentication (trusted LAN only until FOLLOWUP B2/B3 land). Use fictitious data for development. Before any real deployment, the organization must decide access controls, data retention, backup encryption, recovery testing, audit policy, and applicable privacy requirements. Never commit runtime data or credentials.
 
 ## 16. TUI source-level method map
 

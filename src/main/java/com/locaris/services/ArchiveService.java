@@ -6,6 +6,7 @@ import com.locaris.models.FolderRecord;
 import com.locaris.models.FolderRequest;
 import com.locaris.models.FolderStatus;
 import com.locaris.models.Patient;
+import com.locaris.modules.Logs;
 import com.locaris.modules.Storage;
 import com.locaris.storage.RecordStore;
 import com.locaris.utils.Validation;
@@ -159,7 +160,7 @@ public final class ArchiveService {
             if (folder == null || !isCandidate(folder, now)) continue;
             FolderRecord archived = archive(folder, actor.username());
             approved.add(archived);
-            storage.appendEvent(Map.of(
+            appendAuditQuietly(Map.of(
                     "action", "ARCHIVE_APPROVED",
                     "folderNumber", archived.folderNumber(),
                     "actor", actor.username(),
@@ -236,8 +237,21 @@ public final class ArchiveService {
                 .orElseThrow(() -> new IllegalArgumentException("Folder no longer exists."));
     }
 
+    /**
+     * Audit appends must never fail a completed mutation (the record is
+     * already persisted): log the loss and continue, mirroring
+     * PolicyService's auditQuietly pattern.
+     */
+    private void appendAuditQuietly(java.util.Map<String, String> event) {
+        try {
+            storage.appendEvent(event);
+        } catch (java.io.IOException | RuntimeException failure) {
+            Logs.error("Failed to append audit event " + event.get("action"), failure);
+        }
+    }
+
     private void audit(String action, Employee actor, FolderRecord folder) throws java.io.IOException {
-        storage.appendEvent(Map.of(
+        appendAuditQuietly(Map.of(
                 "action", action,
                 "actor", actor.username(),
                 "folderNumber", folder.folderNumber(),

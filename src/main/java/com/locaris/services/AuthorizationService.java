@@ -8,6 +8,7 @@ import com.locaris.utils.Validation;
 
 import java.io.IOException;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * Service-level authorization. The TUI may hide actions, but every mutation
@@ -83,6 +84,37 @@ public final class AuthorizationService {
                 && (value.equalsIgnoreCase(employee.id())
                 || value.equalsIgnoreCase(employee.username())
                 || value.equalsIgnoreCase(employee.displayName()));
+    }
+
+    /**
+     * Resolves free-text identity (borrower/runner/requester fields may
+     * store an employee ID, username, or display name depending on the
+     * writing path) to one account with fixed priority: exact ID, then
+     * exact username, then display name only when it is unambiguous.
+     * Ambiguous display-name matches resolve to empty (fail closed)
+     * rather than picking an arbitrary first match.
+     */
+    public static Optional<Employee> resolveEmployee(List<Employee> employees, String text) {
+        if (employees == null || text == null || text.isBlank()) {
+            return Optional.empty();
+        }
+        String value = text.trim();
+        var byId = employees.stream()
+                .filter(employee -> employee.id().equalsIgnoreCase(value))
+                .findFirst();
+        if (byId.isPresent()) {
+            return byId;
+        }
+        var byUsername = employees.stream()
+                .filter(employee -> employee.username().equalsIgnoreCase(value))
+                .findFirst();
+        if (byUsername.isPresent()) {
+            return byUsername;
+        }
+        List<Employee> byDisplayName = employees.stream()
+                .filter(employee -> employee.displayName().equalsIgnoreCase(value))
+                .toList();
+        return byDisplayName.size() == 1 ? Optional.of(byDisplayName.get(0)) : Optional.empty();
     }
 
     private static void deny(Employee employee, String action) {

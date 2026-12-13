@@ -80,7 +80,8 @@ public final class RequestService implements CirculationService.RequestHook {
             return queue;
         }
         if (actor == null) {
-            return queue;
+            // Fail closed: no actor, no rows (internal callers use queue()).
+            return List.of();
         }
         return queue.stream()
                 .filter(request -> actor.id().equals(request.requesterEmployeeId()))
@@ -422,7 +423,7 @@ public final class RequestService implements CirculationService.RequestHook {
         record("CHECKOUT", checkedOut, staff.username(), requester.displayName(), request.department(),
                 nextRunner, CirculationService.location(folder), CirculationService.location(checkedOut),
                 "Fulfilled request " + request.id());
-        storage.appendEvent(Map.of(
+        appendAuditQuietly(Map.of(
                 "id", fulfilled.id(),
                 "action", "REQUEST_FULFILLED",
                 "folderNumber", fulfilled.folderNumber(),
@@ -456,7 +457,7 @@ public final class RequestService implements CirculationService.RequestHook {
         if (folder != null && request.id().equals(folder.reservedForRequestId())) {
             archive.save(folder.clearReservation());
         }
-        storage.appendEvent(Map.of(
+        appendAuditQuietly(Map.of(
                 "id", cancelled.id(),
                 "action", "REQUEST_CANCELLED",
                 "folderNumber", cancelled.folderNumber(),
@@ -496,7 +497,7 @@ public final class RequestService implements CirculationService.RequestHook {
         if (folder != null && request.id().equals(folder.reservedForRequestId())) {
             archive.save(folder.clearReservation());
         }
-        storage.appendEvent(Map.of(
+        appendAuditQuietly(Map.of(
                 "id", released.id(),
                 "action", "HOLD_OVERRIDE",
                 "folderNumber", released.folderNumber(),
@@ -546,7 +547,7 @@ public final class RequestService implements CirculationService.RequestHook {
                 int index = indexOf(requests, candidate.id());
                 requests.set(index, candidate.withFulfilled(folder.runner(), now));
                 storage.writeList(Storage.REQUESTS, requests);
-                storage.appendEvent(Map.of(
+                appendAuditQuietly(Map.of(
                         "id", candidate.id(),
                         "action", "REQUEST_FULFILLED",
                         "folderNumber", candidate.folderNumber(),
@@ -616,12 +617,8 @@ public final class RequestService implements CirculationService.RequestHook {
         // When the borrower text resolves to a known account, identity is
         // that account: a display name typed for the holder by somebody
         // else resolves to the other account and does not match.
-        Employee borrowerAccount = storage.readList(Storage.EMPLOYEES, Employee.class).stream()
-                .filter(employee -> employee.id().equalsIgnoreCase(value)
-                        || employee.username().equalsIgnoreCase(value)
-                        || employee.displayName().equalsIgnoreCase(value))
-                .findFirst()
-                .orElse(null);
+        Employee borrowerAccount = AuthorizationService.resolveEmployee(
+                storage.readList(Storage.EMPLOYEES, Employee.class), value).orElse(null);
         if (borrowerAccount != null) {
             return borrowerAccount.id().equals(request.requesterEmployeeId());
         }
@@ -717,6 +714,19 @@ public final class RequestService implements CirculationService.RequestHook {
         }
     }
 
+    /**
+     * Audit appends must never fail a completed mutation (the record is
+     * already persisted): log the loss and continue, mirroring
+     * PolicyService's auditQuietly pattern.
+     */
+    private void appendAuditQuietly(java.util.Map<String, String> event) {
+        try {
+            storage.appendEvent(event);
+        } catch (IOException | RuntimeException failure) {
+            Logs.error("Failed to append audit event " + event.get("action"), failure);
+        }
+    }
+
     private LogEntry record(String action, FolderRecord folder, String actor, String borrower,
                                String department, String runner, String from, String to, String note)
             throws IOException {
@@ -734,7 +744,7 @@ public final class RequestService implements CirculationService.RequestHook {
         List<LogEntry> logEntries = new ArrayList<>(storage.readList(Storage.LOGS, LogEntry.class));
         logEntries.add(logEntry);
         storage.writeList(Storage.LOGS, logEntries);
-        storage.appendEvent(Map.of(
+        appendAuditQuietly(Map.of(
                 "id", logEntry.id(),
                 "action", logEntry.action(),
                 "folderNumber", logEntry.folderNumber(),

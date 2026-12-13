@@ -453,7 +453,9 @@ public class Storage implements RecordStore {
     private void writeAuditLines(byte[] bytes) throws IOException {
         Files.createDirectories(eventPath(AUDIT).getParent());
         try (FileChannel channel = FileChannel.open(eventPath(AUDIT),
-                StandardOpenOption.CREATE, StandardOpenOption.APPEND)) {
+                StandardOpenOption.CREATE, StandardOpenOption.READ, StandardOpenOption.WRITE)) {
+            truncateTornAuditTail(channel);
+            channel.position(channel.size());
             ByteBuffer buffer = ByteBuffer.wrap(bytes);
             while (buffer.hasRemaining()) {
                 channel.write(buffer);
@@ -465,6 +467,43 @@ public class Storage implements RecordStore {
                 bulkDirtyDirs.add(eventPath(AUDIT).getParent());
             }
         }
+    }
+
+    /**
+     * Torn-tail repair (audit C1): a crash/power-loss mid-append can
+     * leave a partial final line without its newline. That fragment was
+     * never a complete event, so truncate it back to the last newline
+     * before appending — appending directly would merge the next event
+     * into the fragment (silently losing it) and eventually poison the
+     * whole log as a corrupt mid-file line.
+     */
+    private static void truncateTornAuditTail(FileChannel channel) throws IOException {
+        long size = channel.size();
+        if (size == 0) {
+            return;
+        }
+        long position = size;
+        while (position > 0) {
+            long chunkStart = Math.max(0, position - 8192);
+            int length = (int) (position - chunkStart);
+            ByteBuffer buffer = ByteBuffer.allocate(length);
+            while (buffer.hasRemaining()) {
+                if (channel.read(buffer, chunkStart + buffer.position()) < 0) {
+                    break;
+                }
+            }
+            byte[] chunk = buffer.array();
+            for (int i = length - 1; i >= 0; i--) {
+                if (chunk[i] == (byte) '\n') {
+                    if (chunkStart + i + 1 < size) {
+                        channel.truncate(chunkStart + i + 1);
+                    }
+                    return;
+                }
+            }
+            position = chunkStart;
+        }
+        channel.truncate(0);
     }
 
     public synchronized List<JsonNode> readEvents() throws IOException {
@@ -600,6 +639,21 @@ public class Storage implements RecordStore {
         try (var stream = Files.list(backupDir)) {
             files = stream.filter(Files::isRegularFile).toList();
         }
+        // Leftover temps from a killed backup are not snapshots: delete
+        // them best-effort and never let them consume a keep-slot
+        // (their fallback stamp is the unique temp filename).
+        for (Path file : files) {
+            if (file.getFileName().toString().endsWith(".tmp")) {
+                try {
+                    Files.deleteIfExists(file);
+                } catch (IOException ignored) {
+                    // Pruning is best-effort housekeeping.
+                }
+            }
+        }
+        files = files.stream()
+                .filter(file -> !file.getFileName().toString().endsWith(".tmp"))
+                .toList();
         java.util.Set<String> stamps = new java.util.TreeSet<>(java.util.Comparator.reverseOrder());
         for (Path file : files) {
             stamps.add(backupStamp(file.getFileName().toString()));
@@ -660,6 +714,15 @@ public class Storage implements RecordStore {
     @Override
     public ObjectMapper mapper() {
         return getMapper();
+    }
+
+    @Override
+    public String pathStamp(Path path) {
+        try {
+            return java.nio.file.Files.getLastModifiedTime(path) + "|" + Files.size(path);
+        } catch (IOException e) {
+            return "";
+        }
     }
 
 }

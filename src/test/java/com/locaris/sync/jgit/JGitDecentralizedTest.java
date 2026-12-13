@@ -17,6 +17,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -88,6 +89,33 @@ class JGitDecentralizedTest {
             if (b != null && b.syncLifecycle() != null) {
                 b.syncLifecycle().close();
             }
+            if (a.syncLifecycle() != null) {
+                a.syncLifecycle().close();
+            }
+        }
+    }
+
+    @Test
+    void changedGitRemoteRepointsOriginOnSync() throws Exception {
+        String remoteA = root.resolve("bare-a.git").toUri().toString();
+        String remoteB = root.resolve("bare-b.git").toUri().toString();
+        ModeStores.Composed a = node("node-repoint", "node-repoint", remoteA);
+        try {
+            a.store().writeList(Storage.EMPLOYEES,
+                    List.of(employee("e1", "admin", "Records Administrator")));
+            a.syncProvider().syncNow();
+
+            // Same store/git, new configured remote: origin must be
+            // repointed (previously the stale URL was silently kept).
+            JGitRecordStore store = (JGitRecordStore) a.store();
+            JGitSyncService repointed = new JGitSyncService(store, store.git(), "node-repoint", remoteB);
+            repointed.syncNow();
+            try (org.eclipse.jgit.api.Git bare = org.eclipse.jgit.api.Git.open(
+                    root.resolve("bare-b.git").toFile())) {
+                assertNotNull(bare.getRepository().resolve("HEAD"),
+                        "Repointed sync must push the commit to the new remote");
+            }
+        } finally {
             if (a.syncLifecycle() != null) {
                 a.syncLifecycle().close();
             }

@@ -3,6 +3,7 @@ package com.locaris.services;
 import com.locaris.identity.Roles;
 import com.locaris.identity.UuidGenerator;
 import com.locaris.models.Employee;
+import com.locaris.modules.Logs;
 import com.locaris.modules.Storage;
 import com.locaris.modules.auth.PasswordService;
 import com.locaris.storage.RecordStore;
@@ -359,7 +360,13 @@ public class EmployeeService {
         event.put("hospitalId", subject.hospitalId());
         event.put("role", subject.role());
         event.put("at", clock.instant().toString());
-        storage.appendEvent(event);
+        try {
+            storage.appendEvent(event);
+        } catch (IOException | RuntimeException failure) {
+            // The mutation already persisted; a lost audit line must be
+            // logged, not reported to the caller as if the edit failed.
+            Logs.error("Failed to audit " + action + " for " + subject.username(), failure);
+        }
     }
 
     private static String normalizedHospitalId(String hospitalId) {

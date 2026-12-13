@@ -6,6 +6,7 @@ import com.locaris.models.Employee;
 import com.locaris.models.FolderRecord;
 import com.locaris.models.FolderStatus;
 import com.locaris.models.LogEntry;
+import com.locaris.modules.Logs;
 import com.locaris.modules.Storage;
 import com.locaris.storage.RecordStore;
 import com.locaris.utils.Validation;
@@ -221,7 +222,12 @@ public final class CirculationService {
             entries.sort(java.util.Comparator.comparing(LogEntry::timestamp,
                     java.util.Comparator.nullsLast(
                             java.util.Comparator.<java.time.Instant>reverseOrder())));
-            if (actor == null || !Roles.requiresVerification(actor.role())) {
+            if (actor == null) {
+                // Fail closed: no actor, no entries (internal callers
+                // read Storage.LOGS directly when they truly need all).
+                return List.of();
+            }
+            if (!Roles.requiresVerification(actor.role())) {
                 return entries;
             }
             String username = actor.username();
@@ -240,12 +246,8 @@ public final class CirculationService {
      * free-text names keep the legacy behavior.
      */
     private void requireBorrowerEligible(String borrower) throws java.io.IOException {
-        Employee resolved = storage.readList(Storage.EMPLOYEES, Employee.class).stream()
-                .filter(employee -> employee.id().equalsIgnoreCase(borrower)
-                        || employee.username().equalsIgnoreCase(borrower)
-                        || employee.displayName().equalsIgnoreCase(borrower))
-                .findFirst()
-                .orElse(null);
+        Employee resolved = AuthorizationService.resolveEmployee(
+                storage.readList(Storage.EMPLOYEES, Employee.class), borrower).orElse(null);
         if (resolved != null && !Roles.canCheckout(resolved)) {
             throw new SecurityException("Borrower account " + resolved.username()
                     + " is not eligible to take custody of folders.");
@@ -265,6 +267,19 @@ public final class CirculationService {
         }
     }
 
+    /**
+     * Audit appends must never fail a completed mutation (the record is
+     * already persisted): log the loss and continue, mirroring
+     * PolicyService's auditQuietly pattern.
+     */
+    private void appendAuditQuietly(java.util.Map<String, String> event) {
+        try {
+            storage.appendEvent(event);
+        } catch (java.io.IOException | RuntimeException failure) {
+            Logs.error("Failed to append audit event " + event.get("action"), failure);
+        }
+    }
+
     private LogEntry recordLocked(String action, FolderRecord folder, String actor, String borrower,
                                String department, String runner, String from, String to, String note)
             throws java.io.IOException {
@@ -274,7 +289,7 @@ public final class CirculationService {
         List<LogEntry> logEntries = new ArrayList<>(storage.readList(Storage.LOGS, LogEntry.class));
         logEntries.add(logEntry);
         storage.writeList(Storage.LOGS, logEntries);
-        storage.appendEvent(java.util.Map.of(
+        appendAuditQuietly(java.util.Map.of(
                 "id", logEntry.id(),
                 "action", logEntry.action(),
                 "folderNumber", logEntry.folderNumber(),

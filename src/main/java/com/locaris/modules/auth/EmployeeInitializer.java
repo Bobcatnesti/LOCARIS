@@ -44,6 +44,9 @@ public class EmployeeInitializer {
 
     private static String envOrDefault(String name, String fallback) {
         String value = System.getenv(name);
-        return value == null || value.isBlank() ? fallback : value;
+        // Trim like every other credential input: an env value with
+        // surrounding whitespace would otherwise hash a password the
+        // (trimming) sign-in form can never reproduce.
+        return value == null || value.isBlank() ? fallback : value.trim();
     }
 }

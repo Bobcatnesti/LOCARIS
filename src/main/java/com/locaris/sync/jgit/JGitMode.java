@@ -28,12 +28,18 @@ public final class JGitMode {
         Path dataDir = config.dataDirectory();
         Files.createDirectories(dataDir);
         Git git = openOrCreateRepository(dataDir, config.gitRemote);
-        writeGitignore(dataDir);
-        Storage delegate = new Storage(dataDir);
-        JGitRecordStore store = new JGitRecordStore(delegate, git, config.nodeId);
-        JGitSyncService service = new JGitSyncService(store, git, config.nodeId, config.gitRemote);
-        service.startScheduled(config.syncIntervalMinutes);
-        return new ModeStores.Composed(store, delegate, service, service);
+        try {
+            writeGitignore(dataDir);
+            Storage delegate = new Storage(dataDir);
+            JGitRecordStore store = new JGitRecordStore(delegate, git, config.nodeId);
+            JGitSyncService service = new JGitSyncService(store, git, config.nodeId, config.gitRemote);
+            // Scheduler starts later, after storage init/seeding in
+            // LocarisApplication.initialize (S12) — not here.
+            return new ModeStores.Composed(store, delegate, service, service);
+        } catch (IOException | RuntimeException failure) {
+            git.close();
+            throw failure;
+        }
     }
 
     private static Git openOrCreateRepository(Path dataDir, String remoteUri) throws IOException {
@@ -71,7 +77,7 @@ public final class JGitMode {
         }
     }
 
-    private static void ensureBareRemote(String remoteUri) throws IOException {
+    static void ensureBareRemote(String remoteUri) throws IOException {
         Path barePath = localPathOf(remoteUri);
         if (barePath == null || Files.exists(barePath.resolve("HEAD"))) {
             return;

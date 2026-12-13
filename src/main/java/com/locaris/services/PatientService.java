@@ -4,6 +4,7 @@ import com.locaris.identity.UuidGenerator;
 import com.locaris.models.Employee;
 import com.locaris.models.FolderRecord;
 import com.locaris.models.Patient;
+import com.locaris.modules.Logs;
 import com.locaris.modules.Storage;
 import com.locaris.storage.RecordStore;
 import com.locaris.utils.Validation;
@@ -148,11 +149,15 @@ public final class PatientService {
     }
 
     private void audit(String action, Employee actor, Patient patient) throws java.io.IOException {
-        storage.appendEvent(Map.of(
-                "action", action,
-                "actor", actor.username(),
-                "patientNumber", patient.patientNumber(),
-                "timestamp", Instant.now(clock).toString()));
+        try {
+            storage.appendEvent(Map.of(
+                    "action", action,
+                    "actor", actor.username(),
+                    "patientNumber", patient.patientNumber(),
+                    "timestamp", Instant.now(clock).toString()));
+        } catch (java.io.IOException | RuntimeException failure) {
+            Logs.error("Failed to audit " + action + " for patient " + patient.patientNumber(), failure);
+        }
     }
 
     private static int indexOf(List<Patient> patients, String id) {

@@ -26,6 +26,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -80,6 +81,20 @@ class ShelfCapacityAcceptanceTest {
             }
         }
         world.base().storage.writeList(Storage.FOLDERS, folders);
+    }
+
+    @Test
+    void shelfCodeCannotBeRenamedButThresholdsCanChange() throws Exception {
+        World world = world();
+        Shelf shelf = world.shelves().findByCode("A-01").orElseThrow();
+        Shelf renamed = new Shelf(shelf.id(), "B-02", shelf.crampedAt(), shelf.fullAt(), shelf.createdAt());
+        assertThrows(IllegalArgumentException.class,
+                () -> world.shelves().update(renamed, world.admin().username()),
+                "Renaming a shelf code would orphan folders that reference it by code");
+        Shelf updated = world.shelves().update(
+                new Shelf(shelf.id(), "A-01", 40, 55, shelf.createdAt()), world.admin().username());
+        assertEquals(40, updated.crampedAt());
+        assertEquals(55, updated.fullAt());
     }
 
     @Test

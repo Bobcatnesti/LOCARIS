@@ -5,8 +5,6 @@ import com.locaris.core.DemoDataSeeder;
 import com.locaris.nodes.Centralized;
 import com.locaris.nodes.Decentralized;
 import com.locaris.nodes.Single;
-import com.locaris.modules.Logs;
-import com.locaris.modules.Storage;
 import com.locaris.modules.auth.AuthenticationService;
 import com.locaris.modules.auth.EmployeeInitializer;
 import com.locaris.modules.auth.PasswordService;
@@ -24,6 +22,7 @@ import com.locaris.services.ShelfService;
 import com.locaris.storage.ModeStores;
 import com.locaris.storage.RecordStore;
 import com.locaris.sync.SyncStatusProvider;
+import com.locaris.sync.jgit.JGitSyncService;
 import com.locaris.tui.LocarisTui;
 import com.williamcallahan.tui4j.compat.bubbletea.Program;
 
@@ -40,8 +39,8 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Backend runtime for one node (front/back split): lives in the
- * {@code nodes} backend package, composes mode dependencies via
+ * Backend runtime for one node (front/back split): shared runtime in
+ * the {@code modules} package, composes mode dependencies via
  * {@link ModeStores} into a {@link BackendSession}, owns the lifecycle
  * scheduler/instance lock/shutdown backup, and launches the
  * frontend-only TUI against the session. There is no TUI-side backend
@@ -148,6 +147,12 @@ public final class LocarisApplication implements AutoCloseable {
             MissingService missing = new MissingService(storage, archive, notifications, policies, clock);
             RequestService requests = new RequestService(storage, archive, policies, notifications, clock);
             circulation.setRequestHook(requests);
+            // Start background JGit sync only now: storage is initialized
+            // and demo seeding has finished, so a scheduled commit can
+            // never capture half-seeded state (S12).
+            if (composed.syncProvider() instanceof JGitSyncService jgitSync) {
+                jgitSync.startScheduled(config.syncIntervalMinutes);
+            }
             BarcodeService barcodes = new BarcodeService(config.dataDirectory(), archive);
             missing.applyLifecycle();
             requests.refresh();
@@ -240,11 +245,15 @@ public final class LocarisApplication implements AutoCloseable {
         return backend;
     }
 
+    /** Shared no-terminal refusal text (Main checks early, before any seeding). */
+    public static final String NO_TERMINAL_MESSAGE =
+            "No interactive terminal detected. LOCARIS is a terminal "
+                    + "UI and must be launched from a terminal window (PowerShell/Windows Terminal, "
+                    + "macOS Terminal, or a Linux terminal) so it can read keyboard input.";
+
     public void run() {
         if (System.console() == null) {
-            throw new IllegalStateException("No interactive terminal detected. LOCARIS is a terminal "
-                    + "UI and must be launched from a terminal window (PowerShell/Windows Terminal, "
-                    + "macOS Terminal, or a Linux terminal) so it can read keyboard input.");
+            throw new IllegalStateException(NO_TERMINAL_MESSAGE);
         }
         installShutdownRaceGuard();
         // Frontend boundary: the TUI receives only the backend session.
@@ -316,20 +325,24 @@ public final class LocarisApplication implements AutoCloseable {
             return;
         }
         closed = true;
+        // Stop the lifecycle scheduler first and let any in-flight pass
+        // finish, so no background write can land after sync close,
+        // the shutdown backup, or lock release to a next process.
+        lifecycle.shutdownNow();
+        try {
+            if (!lifecycle.awaitTermination(5, TimeUnit.SECONDS)) {
+                Logs.error("Lifecycle pass did not finish within 5s during shutdown; "
+                        + "proceeding with close anyway", null);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
         if (syncLifecycle != null) {
             try {
                 syncLifecycle.close();
             } catch (Exception e) {
                 Logs.error("Unable to close sync lifecycle", e);
             }
-        }
-        lifecycle.shutdownNow();
-        try {
-            // Let an in-flight lifecycle pass finish before backing up and
-            // releasing the instance lock to a possible next process.
-            lifecycle.awaitTermination(5, TimeUnit.SECONDS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
         }
         if (shutdownRaceHandler != null
                 && Thread.getDefaultUncaughtExceptionHandler() == shutdownRaceHandler) {

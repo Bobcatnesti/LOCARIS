@@ -45,6 +45,10 @@ public final class RemoteRecordStore implements RecordStore, SyncStatusProvider,
     private volatile String lastError = "";
 
     public RemoteRecordStore(String host, int port, String nodeId) throws IOException {
+        this(host, port, nodeId, 30_000);
+    }
+
+    RemoteRecordStore(String host, int port, String nodeId, int readTimeoutMillis) throws IOException {
         this.host = host;
         this.port = port;
         this.nodeId = nodeId;
@@ -52,10 +56,26 @@ public final class RemoteRecordStore implements RecordStore, SyncStatusProvider,
                 .registerModule(new JavaTimeModule())
                 .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS)
                 .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
-        this.socket = new Socket(host, port);
-        this.socket.setTcpNoDelay(true);
-        this.in = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
-        this.out = new BufferedWriter(new OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8));
+        Socket connected = new Socket(host, port);
+        try {
+            connected.setTcpNoDelay(true);
+            // Bounded reads: a silent master must fail in bounded time
+            // instead of wedging the UI thread forever (audit C4; full
+            // reconnect remains FOLLOWUP B1).
+            connected.setSoTimeout(readTimeoutMillis);
+            this.in = new BufferedReader(new InputStreamReader(
+                    connected.getInputStream(), StandardCharsets.UTF_8));
+            this.out = new BufferedWriter(new OutputStreamWriter(
+                    connected.getOutputStream(), StandardCharsets.UTF_8));
+        } catch (IOException | RuntimeException failure) {
+            try {
+                connected.close();
+            } catch (IOException ignored) {
+                // Construction already failed; close is best-effort.
+            }
+            throw failure;
+        }
+        this.socket = connected;
         this.lastResult = "connected";
         this.lastSyncAt = Instant.now();
     }
@@ -213,8 +233,9 @@ public final class RemoteRecordStore implements RecordStore, SyncStatusProvider,
 
     @Override
     public void close() throws IOException {
-        synchronized (lock) {
-            socket.close();
-        }
+        // Close outside the request lock: a thread blocked in readLine
+        // (holding the lock) is released by the socket close, whereas
+        // synchronizing first could hang shutdown behind a silent master.
+        socket.close();
     }
 }

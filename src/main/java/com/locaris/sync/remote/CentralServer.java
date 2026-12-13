@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.locaris.Config;
+import com.locaris.modules.LocarisApplication;
 import com.locaris.modules.Logs;
 import com.locaris.modules.Storage;
 
@@ -43,6 +44,8 @@ public final class CentralServer implements AutoCloseable {
     private ExecutorService connections;
     private Thread acceptThread;
     private volatile boolean running;
+    private final java.util.Set<Socket> clients = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private LocarisApplication.InstanceLock instanceLock;
 
     public CentralServer(Storage storage, InetAddress bind, int port) {
         this.storage = storage;
@@ -69,7 +72,20 @@ public final class CentralServer implements AutoCloseable {
         if (running) {
             return;
         }
-        serverSocket = new ServerSocket(requestedPort, 50, bind);
+        // One master per data directory (S2): without this, two masters
+        // on different ports would race whole-file writes.
+        instanceLock = LocarisApplication.acquireSingleInstanceLock(storage.getDataDirectory());
+        try {
+            serverSocket = new ServerSocket(requestedPort, 50, bind);
+        } catch (IOException bindFailure) {
+            try {
+                instanceLock.close();
+            } catch (IOException ignored) {
+                // Binding already failed; the lock close is best-effort.
+            }
+            instanceLock = null;
+            throw bindFailure;
+        }
         running = true;
         connections = Executors.newCachedThreadPool(runnable -> {
             Thread thread = new Thread(runnable, "locaris-central-client");
@@ -87,16 +103,68 @@ public final class CentralServer implements AutoCloseable {
 
     private void acceptLoop() {
         while (running) {
+            Socket client;
             try {
-                Socket client = serverSocket.accept();
-                connections.submit(() -> handle(client));
+                client = serverSocket.accept();
             } catch (IOException e) {
-                if (running) {
-                    Logs.error("Centralized accept failed", e);
+                if (!running || serverSocket.isClosed()) {
+                    return;
                 }
-                return;
+                // Transient accept failures (e.g. FD exhaustion) must not
+                // permanently kill the only accept thread.
+                Logs.error("Centralized accept failed (continuing)", e);
+                continue;
+            }
+            clients.add(client);
+            try {
+                connections.submit(() -> handle(client));
+            } catch (java.util.concurrent.RejectedExecutionException rejected) {
+                clients.remove(client);
+                try {
+                    client.close();
+                } catch (IOException ignored) {
+                    // Closing anyway.
+                }
+                if (running) {
+                    Logs.error("Centralized client rejected (executor shutting down)", rejected);
+                }
             }
         }
+    }
+
+    /** Upper bound for one request line; whole-list JSON for large installs fits well under this. */
+    static final int MAX_LINE_CHARS = 64 * 1024 * 1024;
+
+    /**
+     * Reads one line with a hard memory bound: beyond {@code maxChars}
+     * the rest of the line is drained (discarded) and an IOException is
+     * thrown, so an unauthenticated client cannot exhaust memory with a
+     * single endless line (audit suspected #4).
+     */
+    static String readLineCapped(BufferedReader in, int maxChars) throws IOException {
+        StringBuilder line = new StringBuilder();
+        boolean overflow = false;
+        int c;
+        while ((c = in.read()) != -1) {
+            if (c == '\n') {
+                break;
+            }
+            if (c == '\r') {
+                continue;
+            }
+            if (line.length() < maxChars) {
+                line.append((char) c);
+            } else {
+                overflow = true;
+            }
+        }
+        if (c == -1 && line.isEmpty() && !overflow) {
+            return null;
+        }
+        if (overflow) {
+            throw new IOException("Centralized request line exceeds " + maxChars + " characters");
+        }
+        return line.toString();
     }
 
     private void handle(Socket client) {
@@ -106,7 +174,18 @@ public final class CentralServer implements AutoCloseable {
              BufferedWriter out = new BufferedWriter(
                      new OutputStreamWriter(client.getOutputStream(), StandardCharsets.UTF_8))) {
             String line;
-            while ((line = in.readLine()) != null) {
+            while (true) {
+                try {
+                    line = readLineCapped(in, MAX_LINE_CHARS);
+                } catch (IOException tooLarge) {
+                    out.write(mapper.writeValueAsString(errorResponse(tooLarge.getMessage())));
+                    out.newLine();
+                    out.flush();
+                    break;
+                }
+                if (line == null) {
+                    break;
+                }
                 JsonNode response;
                 try {
                     response = dispatch(mapper.readTree(line));
@@ -119,6 +198,8 @@ public final class CentralServer implements AutoCloseable {
             }
         } catch (IOException ignored) {
             // Client disconnected; per-connection state ends here.
+        } finally {
+            clients.remove(client);
         }
     }
 
@@ -135,25 +216,38 @@ public final class CentralServer implements AutoCloseable {
                     yield ok(body);
                 }
                 case "writeList" -> {
+                    // Regression (audit): a non-array body must never
+                    // truncate the record file to an empty list.
+                    JsonNode body = request.get("body");
+                    if (body == null || !body.isArray()) {
+                        yield errorResponse("writeList body must be a JSON array");
+                    }
                     String file = request.path("file").asText();
                     List<JsonNode> nodes = new ArrayList<>();
-                    JsonNode body = request.get("body");
-                    if (body != null && body.isArray()) {
-                        body.forEach(nodes::add);
-                    }
+                    body.forEach(nodes::add);
                     storage.writeList(file, nodes);
                     yield ok(null);
                 }
                 case "appendEvent" -> {
-                    storage.appendEvent(stringMap(request.get("body")));
+                    JsonNode body = request.get("body");
+                    if (body == null || !body.isObject()) {
+                        yield errorResponse("appendEvent body must be a JSON object");
+                    }
+                    storage.appendEvent(stringMap(body));
                     yield ok(null);
                 }
                 case "appendEvents" -> {
                     JsonNode body = request.get("body");
-                    if (body != null && body.isArray()) {
-                        for (JsonNode event : body) {
-                            storage.appendEvent(stringMap(event));
+                    if (body == null || !body.isArray()) {
+                        yield errorResponse("appendEvents body must be a JSON array");
+                    }
+                    for (JsonNode event : body) {
+                        if (event == null || !event.isObject()) {
+                            yield errorResponse("appendEvents entries must be JSON objects");
                         }
+                    }
+                    for (JsonNode event : body) {
+                        storage.appendEvent(stringMap(event));
                     }
                     yield ok(null);
                 }
@@ -184,7 +278,7 @@ public final class CentralServer implements AutoCloseable {
     private static Map<String, String> stringMap(JsonNode body) {
         Map<String, String> map = new LinkedHashMap<>();
         if (body != null && body.isObject()) {
-            body.fields().forEachRemaining(field -> map.put(
+            body.properties().forEach(field -> map.put(
                     field.getKey(), field.getValue() == null ? "" : field.getValue().asText("")));
         }
         return map;
@@ -204,7 +298,10 @@ public final class CentralServer implements AutoCloseable {
     private ObjectNode errorResponse(String message) {
         ObjectNode response = mapper.createObjectNode();
         response.put("ok", false);
-        response.put("error", message);
+        // Auditor minor: never echo unbounded/offending input back; parser
+        // exception messages can embed the offending token verbatim.
+        String safe = message == null ? "error" : message;
+        response.put("error", safe.length() > 240 ? safe.substring(0, 240) + "…" : safe);
         return response;
     }
 
@@ -218,8 +315,26 @@ public final class CentralServer implements AutoCloseable {
                 // Closing anyway.
             }
         }
+        // Close live client sockets so handler threads blocked in
+        // readLine actually exit instead of dispatching after close.
+        for (Socket client : clients) {
+            try {
+                client.close();
+            } catch (IOException ignored) {
+                // Closing anyway.
+            }
+        }
+        clients.clear();
         if (connections != null) {
             connections.shutdownNow();
+        }
+        if (instanceLock != null) {
+            try {
+                instanceLock.close();
+            } catch (IOException ignored) {
+                // Closing anyway.
+            }
+            instanceLock = null;
         }
     }
 }

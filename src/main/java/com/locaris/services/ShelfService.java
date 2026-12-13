@@ -5,6 +5,7 @@ import com.locaris.models.Employee;
 import com.locaris.models.FolderRecord;
 import com.locaris.models.FolderStatus;
 import com.locaris.models.Shelf;
+import com.locaris.modules.Logs;
 import com.locaris.modules.Storage;
 import com.locaris.storage.RecordStore;
 import com.locaris.utils.Validation;
@@ -109,6 +110,12 @@ public final class ShelfService {
             throw new IllegalArgumentException("Shelf " + code + " already exists.");
         }
         Shelf existing = shelves.get(index);
+        // Folders reference shelves by code string; renaming would orphan
+        // them (the TUI already forbids this — the service must too).
+        if (!code.equalsIgnoreCase(existing.code())) {
+            throw new IllegalArgumentException(
+                    "Shelf code cannot be changed; create a new shelf and move folders first.");
+        }
         Shelf stored = new Shelf(existing.id(), code, shelf.crampedAt(), shelf.fullAt(), existing.createdAt());
         shelves.set(index, stored);
         storage.writeList(Storage.SHELVES, shelves);
@@ -139,11 +146,15 @@ public final class ShelfService {
     }
 
     private void audit(String action, Employee actor, Shelf shelf) throws java.io.IOException {
-        storage.appendEvent(Map.of(
-                "action", action,
-                "actor", actor.username(),
-                "shelfCode", shelf.code(),
-                "timestamp", Instant.now(clock).toString()));
+        try {
+            storage.appendEvent(Map.of(
+                    "action", action,
+                    "actor", actor.username(),
+                    "shelfCode", shelf.code(),
+                    "timestamp", Instant.now(clock).toString()));
+        } catch (java.io.IOException | RuntimeException failure) {
+            Logs.error("Failed to audit " + action + " for shelf " + shelf.code(), failure);
+        }
     }
 
     public CapacityStatus status(Shelf shelf, int occupied) {

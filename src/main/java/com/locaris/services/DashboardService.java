@@ -49,7 +49,12 @@ public final class DashboardService {
      */
     public DashboardStats statsFor(Employee actor) throws java.io.IOException {
         synchronized (storage) {
-            if (actor == null || !Roles.requiresVerification(actor.role())) {
+            if (actor == null) {
+                // Fail closed: a null actor gets no counts (internal
+                // callers use the unscoped stats() explicitly).
+                return new DashboardStats(0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+            }
+            if (!Roles.requiresVerification(actor.role())) {
                 return statsLocked();
             }
             List<FolderRecord> folders = storage.readList(Storage.FOLDERS, FolderRecord.class);

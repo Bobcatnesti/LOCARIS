@@ -104,8 +104,11 @@ public final class PolicyService {
     }
 
     private Policies loadLocked() throws IOException {
-        String stamp = stampOf(path());
-        if (cachedPolicies != null && stamp.equals(cachedStamp)) {
+        // Null stamp = store cannot stamp config paths (e.g. remote
+        // client, whose resolvePath is a client-local token): never
+        // serve the cache then, or another client's edits go unseen.
+        String stamp = storage.pathStamp(path());
+        if (stamp != null && cachedPolicies != null && stamp.equals(cachedStamp)) {
             return cachedPolicies;
         }
         ObjectNode node;
@@ -146,16 +149,8 @@ public final class PolicyService {
             write(repaired);
         }
         cachedPolicies = repaired;
-        cachedStamp = stampOf(path());
+        cachedStamp = storage.pathStamp(path());
         return repaired;
-    }
-
-    private static String stampOf(Path path) {
-        try {
-            return java.nio.file.Files.getLastModifiedTime(path) + "|" + java.nio.file.Files.size(path);
-        } catch (IOException e) {
-            return "";
-        }
     }
 
     /** Convenience for render paths that must never fail because of config IO. */
@@ -330,7 +325,7 @@ public final class PolicyService {
         values(policies).forEach(node::put);
         storage.writeJson(path(), node);
         cachedPolicies = policies;
-        cachedStamp = stampOf(path());
+        cachedStamp = storage.pathStamp(path());
     }
 
     private Path path() {

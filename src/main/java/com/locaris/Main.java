@@ -28,6 +28,7 @@ public class Main {
             Logs.log("Data mode: " + config.dataMode);
             switch (config.mode) {
                 case "single":
+                    requireConsole();
                     Single.start(config);
                     break;
                 case "centralized": {
@@ -37,12 +38,15 @@ public class Main {
                         if (!portAvailable) {
                             throw new IllegalStateException("Port " + config.nodePort + " is unavailable.");
                         }
+                    } else {
+                        requireConsole();
                     }
                     Centralized.start(config);
                     break;
                 }
                 case "decentralized": {
                     // JGit sync uses a file/remote transport, not a local listener.
+                    requireConsole();
                     Decentralized.start(config);
                     break;
                 }
@@ -112,12 +116,32 @@ public class Main {
         }
     }
 
-    /** Best-effort log location usable before {@link Config} is parsed. */
+    /**
+     * Best-effort log location usable before {@link Config} is parsed.
+     * Mirrors {@link Config#dataDirectory()}'s default (beside the
+     * artifact) so pre-Config failures land in the same data dir's log
+     * instead of a stray {@code ./data} under the working directory.
+     */
+    /**
+     * Refuses TUI modes before any initialization/seeding when there is
+     * no interactive terminal (audit suspected #2): the run()-time check
+     * in LocarisApplication remains as a backstop for embedded callers.
+     */
+    private static void requireConsole() {
+        if (System.console() == null) {
+            throw new IllegalStateException(com.locaris.modules.LocarisApplication.NO_TERMINAL_MESSAGE);
+        }
+    }
+
     private static Path earlyLogPath() {
         String configured = Config.trimmedDataDir(System.getenv("LOCARIS_DATA_DIR"));
-        Path base = configured == null
-                ? Path.of("data")
-                : Path.of(configured);
+        Path base;
+        if (configured != null) {
+            base = Path.of(configured);
+        } else {
+            Path besideArtifact = Config.defaultDataDirBesideCodeSource();
+            base = besideArtifact != null ? besideArtifact : Path.of("data");
+        }
         return base.resolve("logs/locaris.log");
     }
 

@@ -19,15 +19,14 @@ import java.util.Map;
  * Decentralized store (Phase 6): delegates every record operation to a
  * local {@link Storage} whose data directory is a git working tree
  * (today's whole-list JSON layout — one unified store, multiple files).
- * Writes only mark the tree dirty; {@link #commitIfDirty} stages and
- * commits, driven by {@link JGitSyncService} (schedule, manual sync,
+ * {@link #commitIfDirty} stages and commits whenever git status shows
+ * changes, driven by {@link JGitSyncService} (schedule, manual sync,
  * shutdown). Sync conflicts are surfaced, never silently overwritten.
  */
 public final class JGitRecordStore implements RecordStore, AutoCloseable {
     private final Storage delegate;
     private final Git git;
     private final String nodeId;
-    private volatile boolean dirty;
     private volatile boolean conflict;
 
     JGitRecordStore(Storage delegate, Git git, String nodeId) {
@@ -68,19 +67,16 @@ public final class JGitRecordStore implements RecordStore, AutoCloseable {
     @Override
     public <T> void writeList(String filename, List<T> records) throws IOException {
         delegate.writeList(filename, records);
-        dirty = true;
     }
 
     @Override
     public void appendEvent(Map<String, String> event) throws IOException {
         delegate.appendEvent(event);
-        dirty = true;
     }
 
     @Override
     public void appendEvents(Collection<? extends Map<String, String>> events) throws IOException {
         delegate.appendEvents(events);
-        dirty = true;
     }
 
     @Override
@@ -96,7 +92,6 @@ public final class JGitRecordStore implements RecordStore, AutoCloseable {
     @Override
     public void writeJson(Path path, JsonNode data) throws IOException {
         delegate.writeJson(path, data);
-        dirty = true;
     }
 
     @Override
@@ -107,6 +102,11 @@ public final class JGitRecordStore implements RecordStore, AutoCloseable {
     @Override
     public ObjectMapper mapper() {
         return delegate.mapper();
+    }
+
+    @Override
+    public String pathStamp(Path path) {
+        return delegate.pathStamp(path);
     }
 
     /**
@@ -125,7 +125,6 @@ public final class JGitRecordStore implements RecordStore, AutoCloseable {
                     || !status.getUntracked().isEmpty()
                     || !status.getConflicting().isEmpty();
             if (!changes) {
-                dirty = false;
                 return false;
             }
             if (status.getConflicting().isEmpty()) {
@@ -133,7 +132,6 @@ public final class JGitRecordStore implements RecordStore, AutoCloseable {
                 git.add().addFilepattern(".").call();
             }
             git.commit().setAuthor(ident()).setCommitter(ident()).setMessage(message).call();
-            dirty = false;
             return true;
         } catch (GitAPIException e) {
             throw new IOException("JGit commit failed: " + e.getMessage(), e);

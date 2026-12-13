@@ -54,7 +54,9 @@ public final class JGitSyncService implements SyncStatusProvider, AutoCloseable 
         scheduler.scheduleAtFixedRate(() -> {
             try {
                 syncNow();
-            } catch (Exception failure) {
+            } catch (Exception | Error failure) {
+                // An Error escaping scheduleAtFixedRate would silently
+                // cancel every future run (same guard as the lifecycle).
                 Logs.error("Scheduled JGit sync failed", failure);
             }
         }, intervalMinutes, intervalMinutes, TimeUnit.MINUTES);
@@ -92,11 +94,11 @@ public final class JGitSyncService implements SyncStatusProvider, AutoCloseable 
                 var pushResults = git.push().setRemote("origin").call();
                 for (var result : pushResults) {
                     for (var update : result.getRemoteUpdates()) {
-                        var status = update.getStatus();
-                        if (status != org.eclipse.jgit.transport.RemoteRefUpdate.Status.OK
-                                && status != org.eclipse.jgit.transport.RemoteRefUpdate.Status.UP_TO_DATE
-                                && status != org.eclipse.jgit.transport.RemoteRefUpdate.Status.NOT_ATTEMPTED) {
-                            throw new IOException("JGit push rejected (" + status + "): "
+                        var refStatus = update.getStatus();
+                        if (refStatus != org.eclipse.jgit.transport.RemoteRefUpdate.Status.OK
+                                && refStatus != org.eclipse.jgit.transport.RemoteRefUpdate.Status.UP_TO_DATE
+                                && refStatus != org.eclipse.jgit.transport.RemoteRefUpdate.Status.NOT_ATTEMPTED) {
+                            throw new IOException("JGit push rejected (" + refStatus + "): "
                                     + update.getMessage());
                         }
                     }
@@ -121,9 +123,18 @@ public final class JGitSyncService implements SyncStatusProvider, AutoCloseable 
     }
 
     private void ensureOrigin() throws Exception {
+        // A repointed/new local remote may not exist as a bare repo yet.
+        JGitMode.ensureBareRemote(remoteUri);
         Repository repo = git.getRepository();
-        if (repo.getConfig().getString("remote", "origin", "url") == null) {
+        String existing = repo.getConfig().getString("remote", "origin", "url");
+        if (existing == null) {
             git.remoteAdd().setName("origin").setUri(new URIish(remoteUri)).call();
+        } else if (!existing.equals(remoteUri)) {
+            // LOCARIS_GIT_REMOTE changed since the repo was created:
+            // repoint origin instead of silently syncing to the old remote
+            // while the Sync screen displays the new one.
+            repo.getConfig().setString("remote", "origin", "url", remoteUri);
+            repo.getConfig().save();
         }
     }
 

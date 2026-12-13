@@ -18,6 +18,7 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -91,6 +92,41 @@ class CentralizedStoreTest {
     }
 
     @Test
+    void malformedWriteListDoesNotTruncateRecords() throws Exception {
+        // Audit regression: a non-array writeList body previously returned
+        // ok:true and truncated the record file to an empty list.
+        Path masterDir = root.resolve("master3");
+        Storage masterStorage = new Storage(masterDir);
+        masterStorage.initialize();
+        CentralServer server = new CentralServer(masterStorage, InetAddress.getLoopbackAddress(), 0);
+        server.start();
+        try {
+            String employees = Files.readString(masterDir.resolve("records/employees.json"));
+            assertTrue(employees.contains("admin") || employees.isBlank() || employees.contains("]"),
+                    "sanity: master employees file readable");
+            try (var socket = new java.net.Socket("127.0.0.1", server.port());
+                 var out = new java.io.BufferedWriter(new java.io.OutputStreamWriter(
+                         socket.getOutputStream(), java.nio.charset.StandardCharsets.UTF_8));
+                 var in = new java.io.BufferedReader(new java.io.InputStreamReader(
+                         socket.getInputStream(), java.nio.charset.StandardCharsets.UTF_8))) {
+                out.write("{\"op\":\"writeList\",\"file\":\"employees.json\",\"body\":[{\"id\":\"e1\"}]}\n");
+                out.flush();
+                assertTrue(in.readLine().contains("\"ok\":true"));
+                out.write("{\"op\":\"writeList\",\"file\":\"employees.json\",\"body\":{\"x\":1}}\n");
+                out.flush();
+                String rejected = in.readLine();
+                assertTrue(rejected.contains("\"ok\":false"), rejected);
+                out.write("{\"op\":\"readList\",\"file\":\"employees.json\"}\n");
+                out.flush();
+                assertTrue(in.readLine().contains("e1"),
+                        "Malformed writeList must not truncate existing records");
+            }
+        } finally {
+            server.close();
+        }
+    }
+
+    @Test
     void centralizedClientBackendIsTheCentralizedNodeItself() throws Exception {
         Path masterDir = root.resolve("master2");
         Storage masterStorage = new Storage(masterDir);
@@ -115,6 +151,76 @@ class CentralizedStoreTest {
             }
         } finally {
             server.close();
+        }
+    }
+
+    @Test
+    void silentMasterTimesOutAndCloseDoesNotHang() throws Exception {
+        // Audit C4 regression: an accept-and-never-reply master must fail
+        // reads in bounded time, and close() must not block behind them.
+        try (var stub = new java.net.ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
+            Thread acceptor = new Thread(() -> {
+                try {
+                    stub.accept();
+                    Thread.sleep(30_000);
+                } catch (Exception ignored) {
+                    // Stub teardown.
+                }
+            });
+            acceptor.setDaemon(true);
+            acceptor.start();
+            RemoteRecordStore client = new RemoteRecordStore(
+                    "127.0.0.1", stub.getLocalPort(), "silent-test", 500);
+            long started = System.nanoTime();
+            assertThrows(java.io.IOException.class,
+                    () -> client.readList(Storage.EMPLOYEES, Employee.class));
+            long elapsedMillis = (System.nanoTime() - started) / 1_000_000;
+            assertTrue(elapsedMillis < 10_000,
+                    "Silent master must time out promptly, took " + elapsedMillis + "ms");
+            long closeStart = System.nanoTime();
+            client.close();
+            assertTrue((System.nanoTime() - closeStart) / 1_000_000 < 10_000,
+                    "close() must not hang behind a stuck read");
+        }
+    }
+
+    @Test
+    void requestLineCapRejectsOversizedLines() throws Exception {
+        assertEquals("ab", CentralServer.readLineCapped(
+                new java.io.BufferedReader(new java.io.StringReader("ab\nnext")), 3));
+        assertThrows(java.io.IOException.class, () -> CentralServer.readLineCapped(
+                new java.io.BufferedReader(new java.io.StringReader("abcd\n")), 3));
+    }
+
+    @Test
+    void secondMasterOnSameDataDirIsRejectedAndCloseDropsClients() throws Exception {
+        Path masterDir = root.resolve("master-lock");
+        Storage first = new Storage(masterDir);
+        first.initialize();
+        CentralServer server1 = new CentralServer(first, InetAddress.getLoopbackAddress(), 0);
+        server1.start();
+        CentralServer server2 = null;
+        RemoteRecordStore client = null;
+        try {
+            server2 = new CentralServer(new Storage(masterDir), InetAddress.getLoopbackAddress(), 0);
+            CentralServer secondRef = server2;
+            assertThrows(java.io.IOException.class, secondRef::start,
+                    "A second master on the same data directory must fail (instance lock)");
+
+            client = new RemoteRecordStore("127.0.0.1", server1.port(), "close-test");
+            client.syncNow();
+            server1.close();
+            RemoteRecordStore closedClient = client;
+            assertThrows(java.io.IOException.class, closedClient::syncNow,
+                    "Closing the server must drop connected clients");
+        } finally {
+            if (client != null) {
+                client.close();
+            }
+            if (server2 != null) {
+                server2.close();
+            }
+            server1.close();
         }
     }
 }

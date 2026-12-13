@@ -72,6 +72,11 @@ public class AuthenticationService {
      * borrow folders. Privileged roles (Administrator, Records Officer)
      * can never be self-registered — an administrator must create them via
      * {@code EmployeeService} — and unknown roles are rejected outright.
+     * Note the TUI's register form offers only Clerk/Receptionist, while
+     * this service also accepts pending Doctor/Nurse registrations
+     * (inactive + unverified, admin activation/verification still
+     * required) — the stricter gate is the UI's role list, the service
+     * remains the authority for privileged roles.
      */
     public Employee register(String username, String displayName, String role, String password,
                              String recoveryCode) throws IOException {

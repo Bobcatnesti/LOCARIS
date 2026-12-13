@@ -121,6 +121,9 @@ public final class Config {
         try {
             int minutes = Integer.parseInt(value.trim());
             if (minutes < 1 || minutes > 1440) {
+                if (singleMode) {
+                    return 5;
+                }
                 throw new IllegalArgumentException(
                         "LOCARIS_SYNC_INTERVAL_MINUTES must be between 1 and 1440, was: " + value);
             }
@@ -202,7 +205,8 @@ public final class Config {
      * resolves beside itself. Explicit relative {@code LOCARIS_DATA_DIR}
      * values are unaffected (cwd-relative, as configured).
      */
-    private static Path defaultDataDirBesideCodeSource() {
+    /** Beside-the-artifact data dir (see {@link #dataDirectory()}); also used for the pre-Config early log path. */
+    static Path defaultDataDirBesideCodeSource() {
         try {
             URL location = Config.class.getProtectionDomain().getCodeSource().getLocation();
             if (location == null) {

@@ -173,16 +173,22 @@ Runtime configuration is read from environment variables (template: `.env.exampl
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `LOCARIS_MODE` | `single` | Operating mode; only `single` is active |
+| `LOCARIS_MODE` | `single` | Operating mode: `single`, `decentralized`, or `centralized` |
 | `LOCARIS_DATA_MODE` | `production` | Data mode: `production` = empty database (bootstrap admin only; add records manually), `demo` = auto-generate the fictional demo dataset on startup |
 | `LOCARIS_DATA_DIR` | `data` beside the project/jar | Local data directory. When unset, defaults to the `data` folder beside the project (or beside a copied jar) — *not* the launch folder — so double-clicking `target\locaris-1.0-SNAPSHOT.jar` still uses the project data. Explicit relative values resolve from the launch working directory |
 | `LOCARIS_NO_DIALOG` | _(unset)_ | Set to `1`/`true` to suppress the desktop warning dialog shown when startup fails with no terminal (the message still goes to stderr and `logs/locaris.log`; `CI=true` also suppresses it; the dialog auto-dismisses after 20 seconds) |
-| `LOCARIS_NODE_ID` | `unknown-node` | Node label shown in the TUI |
-| `LOCARIS_NODE_IP` | `127.0.0.1` | Reserved for future network modes |
-| `LOCARIS_NODE_PORT` | `6403` | Reserved for future network modes |
+| `LOCARIS_NODE_ID` | `unknown-node` | Node label shown in the TUI; also the JGit commit identity in decentralized mode |
+| `LOCARIS_NODE_IP` | `127.0.0.1` | Centralized master bind address; default master host for clients |
+| `LOCARIS_NODE_PORT` | `6403` | Centralized master bind port (Single opens no listener) |
+| `LOCARIS_CENTRALIZED_ROLE` | `master` | Centralized role: `master` (serves records, no TUI) or `client` (runs the TUI against a master) |
+| `LOCARIS_MASTER_HOST` / `LOCARIS_MASTER_PORT` | node IP / `6403` | Master a centralized client connects to |
+| `LOCARIS_GIT_REMOTE` | _(blank)_ | Decentralized JGit remote, e.g. a `file://` bare repository; blank = local-only commits |
+| `LOCARIS_SYNC_PEERS` | _(blank)_ | Additional decentralized peers (informational in the JGit POC) |
+| `LOCARIS_SYNC_INTERVAL_MINUTES` | `5` | Background sync interval, 1–1440 minutes, in network modes |
+| `LOCARIS_ADMIN_PASSWORD` / `LOCARIS_ADMIN_RECOVERY_CODE` | defaults | Bootstrap administrator overrides for a fresh **production** data directory (demo mode always uses the published demo credentials) |
 | `LOCARIS_DEBUG` | `false` | Enables startup diagnostics |
 
-LOCARIS must be launched from an interactive terminal (it refuses to start without one; the explanation goes to stderr and `logs/locaris.log`, and as a desktop dialog when launched without a terminal outside headless environments), and only **one instance per data directory** can run at a time: a `locaris.lock` file in the data directory is locked for the process lifetime, so a second launch fails fast with an "already running" message instead of racing the record files.
+LOCARIS must be launched from an interactive terminal (it refuses to start without one, before any seeding; the explanation goes to stderr and `logs/locaris.log`, and as a desktop dialog when launched without a terminal outside headless environments), and only **one instance per data directory** can run at a time: a `locaris.lock` file in the data directory is locked for the process lifetime, so a second launch fails fast with an "already running" message instead of racing the record files. (In centralized mode, run **one active client** at a time per master: compound operations are serialized inside each client process only, so two simultaneous clients can lose each other's whole-file writes.)
 
 On a new data directory the bootstrap account is `admin` / `admin123`, with recovery code `LOCARIS1`. Create staff accounts through the `0 Employees` menu (administrator only) after signing in.
 
@@ -315,7 +321,7 @@ Decentralized mode (`LOCARIS_MODE=decentralized`) is implemented with JGit (Java
 
 ### Verification
 
-The test suite (150 tests) covers JSON persistence after reopening storage, identity/roles and doctor verification, role capabilities and scoped reads, clinical own-scope circulation, policy configuration, the missing-folder lifecycle and reminders, the request queue and reservations, Code 128 barcode labels, the six-month archive schedule, shelf capacity boundaries and dashboard counts, authorization, legacy migration, and TUI model interaction. `mvn clean verify` passes on Java 21 (see [docs/TEST_REPORT.md](docs/TEST_REPORT.md)).
+The test suite (160 tests) covers JSON persistence after reopening storage, identity/roles and doctor verification, role capabilities and scoped reads, clinical own-scope circulation, policy configuration, the missing-folder lifecycle and reminders, the request queue and reservations, Code 128 barcode labels, the six-month archive schedule, shelf capacity boundaries and dashboard counts, authorization, legacy migration, and TUI model interaction. `mvn clean verify` passes on Java 21 (see [docs/TEST_REPORT.md](docs/TEST_REPORT.md)).
 
 ## Documentation
 

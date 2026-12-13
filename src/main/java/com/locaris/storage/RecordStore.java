@@ -57,6 +57,15 @@ public interface RecordStore {
         throw new UnsupportedOperationException("mapper not supported by " + getClass().getSimpleName());
     }
 
+    /**
+     * Cache-validity stamp for a JSON path (config files), or null when
+     * this store cannot stamp paths (e.g. remote stores) — callers must
+     * then not cache. Local stores return mtime+size ("" when absent).
+     */
+    default String pathStamp(Path path) {
+        return null;
+    }
+
     /** Batch append; stores may override with a single-write implementation. */
     default void appendEvents(Collection<? extends Map<String, String>> events) throws IOException {
         if (events == null) {
