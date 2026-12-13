@@ -12,7 +12,7 @@ Demo dataset: 78 employees / 12 shelves / 100 folders.
 
 ---
 
-## Problem 1 — Phase 3 was only the first extraction step
+## Problem 1 — Phase 3 was only the first extraction step (TUI = frontend only; backend in `nodes`; no `TUIBackend.java`)
 
 ### Context
 
@@ -45,12 +45,25 @@ Why it matters:
   risky; the plan in `UI_ROLE_REDESIGN_PLAN.md` §3.3 always intended
   one-screen-at-a-time extraction behind the Phase 2 routing.
 
+**Architecture rule (owner-directed, 2026-12-13):** the TUI is
+**frontend only** — input, rendering, key routing, and presentation
+state. The backend lives in **`com.locaris.nodes`**: each node entry
+point (`Single`, `Centralized`, `Decentralized`) owns composing and
+running its backend (store, services, sync provider, lifecycle) and
+hands the frontend a backend session defined in the `nodes` package.
+Today `nodes/*` are thin delegators to `core.LocarisApplication`
+(composition + lifecycle live there, and `LocarisTui`'s constructor
+takes all 14 services directly) — A2 below moves that ownership.
+**Explicitly rejected: a `TUIBackend.java` facade in `com.locaris.tui`.**
+No such class will be created; the frontend context in A2 is shell
+presentation state only, never a backend substitute.
+
 ### Fix plan (A)
 
 | Step | Work | Size |
 |---|---|---|
 | A1 Characterization goldens | Add stripped-view golden assertions for each screen at 120×34 (and key 80×24 cases) in the smoke suite, reusing the screenshot harness pattern from Phase 4. These freeze current behavior before anything moves. | M |
-| A2 `ScreenContext` facade | Introduce a package-private context type in `com.locaris.tui` exposing what screens legitimately need from the shell: services, signed-in user, `showError/showSuccess`, table cursor/selection helpers, form open/clear primitives, jump/close-overlay. `LocarisTui` keeps owning the state; context delegates to it. No behavior change. | M |
+| A2 Backend into `nodes` + frontend `ScreenContext` | (1) Move backend composition/lifecycle ownership from `core.LocarisApplication` into `com.locaris.nodes`: each mode entry point composes its store/services/sync/lifecycle and exposes a backend session (type defined in `nodes`, **not** `TUIBackend.java`) that the frontend receives. `LocarisApplication` becomes a thin coordinator or is absorbed into the node entry points; `Single`/`Centralized`/`Decentralized` become the real backend owners. (2) Introduce a frontend-only, package-private `ScreenContext` in `com.locaris.tui` for shell presentation state only (signed-in user snapshot, `showError/showSuccess`, table cursor/selection helpers, form open/clear primitives, jump/close-overlay) — it delegates to `LocarisTui` for state and to the `nodes` backend session for operations, and holds no business logic. No behavior change; ports are compile-time only. | L |
 | A3 Leaf screens | Extract `LogsScreen`, `InboxScreen`, `SyncScreen` (view + keys; Sync also absorbs the future conflict UI from Problem 2). Each becomes `com.locaris.tui.screens.*` with `view(ctx)`/`handleKey(ctx,key)`/`rows(ctx)`. | M |
 | A4 Table screens | Extract Patients, Shelves, Employees, Archive(+Candidates). Replace the `refreshTable()` giant if-chain incrementally: each screen supplies columns+rows; the stamp cache moves behind a small shell-owned `TableCache` keyed by `ScreenId` (keys must keep user/query/stamp components). | L |
 | A5 Workflow screens + forms | Extract Find, Requests, Missing; extract the shared form engine (`createFields`/`focusField`/dirty-discard) into `forms/FormEngine`, one form class per `FormKind` (Patient, Shelf, Employee, Policy, Request, Release). | L |
