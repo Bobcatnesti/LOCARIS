@@ -4,7 +4,7 @@
 A Java-based system for indexing, locating, borrowing, tracking, and archiving physical patient folders.
 
 ---
-> Due to time constraints, this delivery implements **Single Mode** only (see [§VII](#vii-implemented-single-mode)). Centralized and Decentralized modes remain future storage/communication variants behind the same services.
+> This delivery implements **Single Mode** and **Decentralized Mode** (JGit sync, see [§VII](#vii-implemented-single-mode)); Centralized Mode follows behind the same services (see `docs/UI_ROLE_REDESIGN_PLAN.md`).
 ---
 
 ## I. Introduction
@@ -105,7 +105,7 @@ The system aims to:
 | Project Type | Physical Medical File Indexing and Tracking System |
 | Application Language | Java |
 | Interface | Terminal User Interface (TUI) |
-| Operating Modes | Single (delivered); Centralized, Decentralized (future design) |
+| Operating Modes | Single, Decentralized (JGit); Centralized (in progress, Phase 7) |
 | Primary Purpose | Physical patient folder indexing and tracking |
 
 ## VI. Operating Modes
@@ -311,11 +311,11 @@ Writes use temporary files and atomic replacement where supported. A shutdown ba
 
 `LocarisApplication` composes the Single Mode services and owns startup/shutdown. `RecordStore` is the persistence boundary, implemented locally by `Storage`. `PatientService`, `ShelfService`, `ArchiveService`, `CirculationService`, `DashboardService`, `EmployeeService`, `PolicyService`, `MissingService`, `NotificationService`, `RequestService`, and `BarcodeService` contain business operations, while `LocarisTui` only coordinates TUI4J inputs, tables, rendering, and keyboard events. The TUI has no mode-specific branching; future Centralized/Decentralized modes would replace only storage and communication behind the same services.
 
-Centralized and decentralized modes remain intentionally unimplemented. Their existing node/network package is left as an extension seam: a future implementation can provide a synchronized repository behind the same services without changing the models or TUI. JGit should be added only in that future synchronization boundary.
+Decentralized mode (`LOCARIS_MODE=decentralized`) is implemented with JGit (Java implementation of Git, pinned at 7.8.x for Java 21): the data directory is a git working tree holding today's JSON record files, `JGitRecordStore` delegates to local storage and commits on sync, and `JGitSyncService` fetches/merges/pushes the configured `LOCARIS_GIT_REMOTE` (a `file://` bare repository on a shared folder works; blank = local-only commits). The Sync screen (`Alt+Y`, administrators and Records Officers) shows remote/last-result/conflict state and runs a manual sync for administrators. **Warning:** a synced decentralized repo contains `employees.json` password hashes — use private peer remotes only, never a public one. Centralized mode follows in Phase 7 (see `docs/UI_ROLE_REDESIGN_PLAN.md`).
 
 ### Verification
 
-The test suite (144 tests) covers JSON persistence after reopening storage, identity/roles and doctor verification, role capabilities and scoped reads, clinical own-scope circulation, policy configuration, the missing-folder lifecycle and reminders, the request queue and reservations, Code 128 barcode labels, the six-month archive schedule, shelf capacity boundaries and dashboard counts, authorization, legacy migration, and TUI model interaction. `mvn clean verify` passes on Java 21 (see [docs/TEST_REPORT.md](docs/TEST_REPORT.md)).
+The test suite (146 tests) covers JSON persistence after reopening storage, identity/roles and doctor verification, role capabilities and scoped reads, clinical own-scope circulation, policy configuration, the missing-folder lifecycle and reminders, the request queue and reservations, Code 128 barcode labels, the six-month archive schedule, shelf capacity boundaries and dashboard counts, authorization, legacy migration, and TUI model interaction. `mvn clean verify` passes on Java 21 (see [docs/TEST_REPORT.md](docs/TEST_REPORT.md)).
 
 ## Documentation
 

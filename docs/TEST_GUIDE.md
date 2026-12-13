@@ -48,7 +48,7 @@ Shared infrastructure:
   no real terminal needed. Style assertions compare ANSI opening codes
   (`TuiStyles.openingCode(...)`) when colours are emitted.
 
-144 tests total across 16 suites:
+146 tests total across 17 suites:
 
 | Suite | Tests | Area |
 |---|---:|---|
@@ -67,6 +67,7 @@ Shared infrastructure:
 | `LocarisTuiSmokeTest` | 30 | TUI model: rendering, keys, forms, overlays, scanned-number search, per-role workspaces |
 | `ShutdownRaceGuardTest` | 5 | tui4j shutdown-race suppression |
 | `SingleInstanceLockTest` | 2 | One running instance per data directory |
+| `JGitDecentralizedTest` | 2 | Decentralized JGit sync: two-node bare-remote exchange + conflict surfacing, local-only commit |
 | `ConfigDataModeTest` | 12 | `LOCARIS_DATA_MODE` (production vs demo) + mode/data-dir/debug/port env parsing, sync/centralized env parsing, ModeStores single composition |
 
 ## Suite-by-suite: what each test proves

@@ -1,0 +1,114 @@
+package com.locaris.sync.jgit;
+
+import com.locaris.Config;
+import com.locaris.models.Employee;
+import com.locaris.models.Patient;
+import com.locaris.modules.Storage;
+import com.locaris.storage.ModeStores;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Phase 6 proof: two decentralized nodes (temp dirs + one bare file://
+ * remote) exchange whole-list JSON records through JGit commits, and a
+ * concurrent same-file edit surfaces as a conflict instead of an
+ * overwrite.
+ */
+class JGitDecentralizedTest {
+    @TempDir
+    Path root;
+
+    private ModeStores.Composed node(String dirName, String nodeId, String remoteUri)
+            throws Exception {
+        Path dir = root.resolve(dirName);
+        Config config = new Config(Map.of(
+                "LOCARIS_MODE", "decentralized",
+                "LOCARIS_DATA_DIR", dir.toString(),
+                "LOCARIS_NODE_ID", nodeId,
+                "LOCARIS_GIT_REMOTE", remoteUri)::get);
+        ModeStores.Composed composed = ModeStores.create(config);
+        composed.localStorage().initialize();
+        return composed;
+    }
+
+    private static Employee employee(String id, String username, String displayName) {
+        return new Employee(id, username, displayName, "Administrator", "H-" + id, "Records", "",
+                true, "admin", Instant.EPOCH, "hash", "rehash", Instant.EPOCH, true);
+    }
+
+    @Test
+    void twoNodesSyncThroughBareRemoteAndConflictIsSurfaced() throws Exception {
+        String remote = root.resolve("bare.git").toUri().toString();
+        ModeStores.Composed a = node("node-a", "node-a", remote);
+        ModeStores.Composed b = null;
+        try {
+            a.store().writeList(Storage.EMPLOYEES,
+                    List.of(employee("e1", "admin", "Records Administrator")));
+            a.syncProvider().syncNow();
+            assertTrue(Files.exists(root.resolve("bare.git/HEAD")),
+                    "syncNow must create/push to the bare remote");
+
+            b = node("node-b", "node-b", remote);
+            List<Employee> cloned = b.store().readList(Storage.EMPLOYEES, Employee.class);
+            assertEquals(List.of("admin"), cloned.stream().map(Employee::username).toList());
+
+            Patient patient = new Patient("p1", "P-1", "Demo Patient",
+                    LocalDate.of(1980, 1, 1), "", "", Instant.EPOCH);
+            b.store().writeList(Storage.PATIENTS, List.of(patient));
+            b.syncProvider().syncNow();
+
+            a.syncProvider().syncNow();
+            assertEquals(List.of("P-1"), a.store()
+                    .readList(Storage.PATIENTS, Patient.class).stream()
+                    .map(Patient::patientNumber).toList());
+
+            // Concurrent same-file edits: A pushes first, B's merge conflicts.
+            a.store().writeList(Storage.EMPLOYEES,
+                    List.of(employee("e1", "admin", "A Renamed Administrator")));
+            a.syncProvider().syncNow();
+            b.store().writeList(Storage.EMPLOYEES,
+                    List.of(employee("e1", "admin", "B Renamed Administrator")));
+            b.syncProvider().syncNow();
+            assertTrue(b.syncProvider().status().conflict(),
+                    "Concurrent employees.json edits must surface as a sync conflict");
+            assertTrue(b.syncProvider().status().detail().contains("employees.json"),
+                    b.syncProvider().status().detail());
+        } finally {
+            if (b != null && b.syncLifecycle() != null) {
+                b.syncLifecycle().close();
+            }
+            if (a.syncLifecycle() != null) {
+                a.syncLifecycle().close();
+            }
+        }
+    }
+
+    @Test
+    void localOnlyModeCommitsWithoutRemote() throws Exception {
+        ModeStores.Composed local = node("node-local", "node-local", "");
+        try {
+            assertFalse(local.syncProvider().status().configured());
+            local.store().writeList(Storage.EMPLOYEES,
+                    List.of(employee("e1", "admin", "Records Administrator")));
+            local.syncProvider().syncNow();
+            assertTrue(local.syncProvider().status().lastResult().contains("local"),
+                    local.syncProvider().status().lastResult());
+            assertTrue(Files.exists(root.resolve("node-local/.git/HEAD")));
+        } finally {
+            if (local.syncLifecycle() != null) {
+                local.syncLifecycle().close();
+            }
+        }
+    }
+}

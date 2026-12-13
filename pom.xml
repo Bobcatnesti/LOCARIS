@@ -32,6 +32,14 @@
             <version>0.3.5</version>
         </dependency>
 
+        <!-- Decentralized mode sync only (Phase 6). 7.8.x targets Java 17+;
+             8.x requires Java 25 and must not be used on this Java 21 build. -->
+        <dependency>
+            <groupId>org.eclipse.jgit</groupId>
+            <artifactId>org.eclipse.jgit</artifactId>
+            <version>7.8.1.202611041320-r</version>
+        </dependency>
+
         <dependency>
             <groupId>org.junit.jupiter</groupId>
             <artifactId>junit-jupiter</artifactId>

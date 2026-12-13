@@ -46,8 +46,8 @@ public final class Config {
         this(System::getenv);
     }
 
-    /** Injectable environment for tests; production code uses {@link #Config()}. */
-    Config(Function<String, String> env) {
+    /** Injectable environment (tests/embedders); production code uses {@link #Config()}. */
+    public Config(Function<String, String> env) {
         this.envLookup = env;
         this.mode = parseMode(envTrimmed("LOCARIS_MODE"));
         this.dataMode = parseDataMode(envTrimmed("LOCARIS_DATA_MODE"));

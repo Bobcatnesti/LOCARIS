@@ -3,7 +3,7 @@
 **Saved:** 2026-12-13
 **Status:** Approved direction; **Phase 1 (Logs rename) and Phase 2
 (role workspaces + D8–D10 service changes) implemented 2026-12-13** —
-`mvn -o clean verify`: 144 tests, 0 failures. Demo dataset scaled down
+`mvn -o clean verify`: 146 tests, 0 failures. Demo dataset scaled down
 the same day (78 employees / 100 folders).
 **§5.0 verified role-capability list locked 2026-12-13** (service-enforced
 today). Three follow-up decisions locked the same day (D8–D10, §10.6–§10.8
@@ -604,6 +604,18 @@ only (gate decision, documented).
 
 **Done when:** `LOCARIS_MODE=decentralized` runs the full role UI against
 `JGitRecordStore` with the POC-chosen layout; docs updated.
+**Status 2026-12-13:** done. POC decision: **(a) whole-list JSON verbatim**
+(one unified store — today's files in a git working tree); (b) binary DB
+rejected (unmergeable in git), (c) per-record files rejected per D6.
+`JGitRecordStore` delegates to local `Storage` and marks writes dirty;
+`JGitSyncService` commits, fetches/merges `FETCH_HEAD`, pushes (push
+rejections are errors, not silence), on schedule + Sync screen + close.
+Conflicts surface in `SyncStatus` (`conflict=true`, file list in detail)
+and are left for an administrator to resolve in the working tree —
+never auto-overwritten. `employees.json` (password hashes) syncs with
+the rest: private peer remotes only, never a public remote (documented
+in README). JGit pinned at 7.8.1.202611041320-r (Java 17 target;
+8.x needs Java 25). `JGitDecentralizedTest` (2) green; 146 tests total.
 
 ### Phase 7 — Centralized mode
 
@@ -671,5 +683,5 @@ behavior documented and tested at the store level.
 - [x] **Phase 3** — Split `LocarisTui` into shell + screen/form modules (2026-12-13 first extraction: TuiRender/DashboardCards/MenuBarRenderer/FooterBar/ScreenId/ScreenDef; screen bodies remain behind routing in shell)
 - [x] **Phase 4** — Per-role dashboard queries (landed in Phase 2 per D10), unverified-clinical notice (Phase 2), docs + screenshots (2026-12-13: header profile line at tall heights, USER_GUIDE roles section, `docs/screenshots/10-role-*-120x34.txt` per role)
 - [x] **Phase 5** — Sync seams: composition, `SyncStatus`, reserved Sync slot, config (2026-12-13)
-- [ ] **Phase 6** — Decentralized JGit store + sync, layout POC gate, two-node tests
+- [x] **Phase 6** — Decentralized JGit store + sync, layout POC gate, two-node tests (2026-12-13; whole-list JSON chosen, JGit 7.8.1)
 - [ ] **Phase 7** — Centralized remote store (design gate first)
