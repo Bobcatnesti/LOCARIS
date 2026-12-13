@@ -53,6 +53,20 @@ The screen has a highlighted **MENU** and a content panel.
 
 Left / Right inside a text box move the text cursor. Up / Down move between fields (including on the sign-in screen), and Tab can still cycle through form fields.
 
+### What your role sees
+
+The menu, dashboard cards, shortcuts, and hints are built for your role — screens you cannot use simply do not appear (there are no "access required" screens). Menu numbers are per-role: the Administrator layout below is `1` Find folder … `5` Request queue … `8` Logs, `9` Patients, `0` Employees; other roles are renumbered over their visible items only.
+
+| Role | Workspace |
+| --- | --- |
+| Administrator | Everything: all ten menu items, employee accounts, archive candidates, all policies, hold release. |
+| Records Officer | Records-room operations: patients/folders/shelves, archive + candidates, policies, missing dashboard, full queue incl. hold release. No employee accounts. |
+| Clerk | Day-to-day records work: patients/folders/shelves, circulation, missing reminders/marks/claims (but not mark-found), queue work. No archive, policies, or employees. |
+| Doctor / Nurse | Clinical workspace: Find folder, own Check out / Return / Ward transfer (verified accounts only; services enforce borrower = self), own Request queue, own Logs ("your activity") and dashboard counts, own inbox. No Patients/Shelves/Archive/Employees/Policies screens. Unverified clinical accounts can queue requests but cannot borrow until an administrator verifies the hospital ID. |
+| Receptionist | Front desk: circulation and requests on behalf of others, queue work, full missing dashboard incl. reminders and mark-found. No Patients/Shelves/Archive/Policies/Employees screens. |
+
+Logs are scoped the same way: Administrator/Records Officer see all entries, Clerk/Receptionist see all folder-activity entries, and Doctor/Nurse see only entries where they are the actor, borrower, or runner.
+
 ## 3. Recommended first setup
 
 1. Open **6 Shelf capacity** and press `n` to add a shelf. Enter a shelf code such as `A-01`, then the cramped and full thresholds (defaults: 50 and 60). Administrators and Records Officers can change those defaults with **Alt+P**.

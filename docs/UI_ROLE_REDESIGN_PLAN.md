@@ -658,7 +658,7 @@ behavior documented and tested at the store level.
 - [x] **Phase 1** — Logs full rename + `logs.json` migration (with this plan)
 - [x] **Phase 2** — `Capability`, role-filtered menu/dashboard/shortcuts, Logs scoping, visibility tests, Clerk/Nurse demo logins (2026-12-13; + D8–D10 service changes; demo scaled to 78 employees/100 folders)
 - [x] **Phase 3** — Split `LocarisTui` into shell + screen/form modules (2026-12-13 first extraction: TuiRender/DashboardCards/MenuBarRenderer/FooterBar/ScreenId/ScreenDef; screen bodies remain behind routing in shell)
-- [ ] **Phase 4** — Per-role dashboard queries, unverified-clinical notice, docs + screenshots
+- [x] **Phase 4** — Per-role dashboard queries (landed in Phase 2 per D10), unverified-clinical notice (Phase 2), docs + screenshots (2026-12-13: header profile line at tall heights, USER_GUIDE roles section, `docs/screenshots/10-role-*-120x34.txt` per role)
 - [ ] **Phase 5** — Sync seams: composition, `SyncStatus`, reserved Sync slot, config (no live modes)
 - [ ] **Phase 6** — Decentralized JGit store + sync, layout POC gate, two-node tests
 - [ ] **Phase 7** — Centralized remote store (design gate first)

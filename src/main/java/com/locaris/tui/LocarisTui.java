@@ -2332,7 +2332,17 @@ public final class LocarisTui implements Model {
                 + " ".repeat(Math.max(1, innerWidth - visibleWidth("LOCARIS") - visibleWidth(node) - rightReserve))
                 + TuiStyles.LABEL.render("node ") + TuiStyles.NORMAL.render(config.nodeId);
         String line2 = TuiStyles.SUBTITLE.render(fitRight(subtitle, innerWidth));
-        return renderFullWidth(style, line1 + "\n" + line2, width);
+        String content = line1 + "\n" + line2;
+        // Own profile (Phase 4): role · name · department · verification,
+        // only where the terminal has spare rows (tall layouts).
+        if (height >= 34 && user != null) {
+            String profile = Roles.normalize(user.role()) + " · " + user.displayName()
+                    + (user.department().isBlank() ? "" : " · " + user.department())
+                    + (Roles.requiresVerification(user.role())
+                            ? user.verified() ? " · verified" : " · pending verification" : "");
+            content += "\n" + TuiStyles.LABEL.render(profile);
+        }
+        return renderFullWidth(style, content, width);
     }
 
     /** Per-role dashboard cards (§5.3); counts come from the scoped {@code statsFor}. */

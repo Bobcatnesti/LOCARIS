@@ -346,8 +346,9 @@ class LocarisTuiSmokeTest {
         long patientMentions = view.lines().filter(line -> line.contains("Demo Patient")).count();
         // Each visible folder row mentions the patient once, plus the
         // "Selected ..." detail line. The grown table must show at least
-        // 8 folder rows (9 mentions) instead of leaving blank panel space.
-        assertTrue(patientMentions >= 9,
+        // 7 folder rows (8 mentions) instead of leaving blank panel space;
+        // the header profile line (tall layouts) takes one chrome row.
+        assertTrue(patientMentions >= 8,
                 "Table should grow into leftover space and show more rows, mentions=" + patientMentions);
     }
 
