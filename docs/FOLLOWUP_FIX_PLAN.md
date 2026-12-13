@@ -1,0 +1,200 @@
+# LOCARIS Follow-up Fix Plan — residuals from Phases 3, 6, 7
+
+**Saved:** 2026-12-13
+**Status:** Plan only — no code changed by this document. Each numbered
+item below is written to be implemented as its own commit+push group
+(same rhythm as Phases 1–7), with `mvn -o clean verify` green before
+every push. Test counts in README/TEST_GUIDE/TEST_REPORT/CONTINUE_HERE
+stay in sync per group.
+
+**Baseline:** `6a05b0d` (Phase 7 pushed). 147 tests, 18 suites.
+Demo dataset: 78 employees / 12 shelves / 100 folders.
+
+---
+
+## Problem 1 — Phase 3 was only the first extraction step
+
+### Context
+
+`LocarisTui` is still **2,817 lines with ~168 methods**: auth views,
+shell layout, routing, every screen body (`findBody`, `patientsBody`,
+`employeesBody`, `missingBody`, `inboxBody`, `requestsBody`,
+`candidatesBody`, `shelvesBody`, `archiveBody`, `syncBody`, `logsBody`),
+every screen key handler, all forms (`submitForm` dispatch + per-form
+submit methods), the stamp-validated table cache in `refreshTable()`,
+and all selection helpers live in one class. What Phase 3 (294f858)
+extracted is real but shallow: `TuiRender` (static helpers),
+`DashboardCards`, `MenuBarRenderer`, `FooterBar`, top-level
+`ScreenId`/`ScreenDef`. Those are leaf renderers — no screen *logic*
+(view + keys + forms for one screen) has moved.
+
+Why it matters:
+
+- Every UI change touches the same file, so parallel work collides and
+  reviews are hard (a one-screen hint change is a 2,800-line file diff).
+- Screens cannot be unit-tested in isolation; the only net is the
+  30-test whole-model smoke suite (good characterization coverage, but
+  it drives everything through login → key → view).
+- The shared mutable state (table + cursor, form fields/focus,
+  `overlay`, `screen` index, three caches) is accessed directly by
+  every handler, so extracting one screen naively means either copying
+  that state plumbing or breaking the table-cache stamps
+  (`tableCacheKey` includes screen/overlay/user/query stamps) — the
+  cache keys must be re-pointed per screen, carefully.
+- A big-bang rewrite of one file this size would be unreviewable and
+  risky; the plan in `UI_ROLE_REDESIGN_PLAN.md` §3.3 always intended
+  one-screen-at-a-time extraction behind the Phase 2 routing.
+
+### Fix plan (A)
+
+| Step | Work | Size |
+|---|---|---|
+| A1 Characterization goldens | Add stripped-view golden assertions for each screen at 120×34 (and key 80×24 cases) in the smoke suite, reusing the screenshot harness pattern from Phase 4. These freeze current behavior before anything moves. | M |
+| A2 `ScreenContext` facade | Introduce a package-private context type in `com.locaris.tui` exposing what screens legitimately need from the shell: services, signed-in user, `showError/showSuccess`, table cursor/selection helpers, form open/clear primitives, jump/close-overlay. `LocarisTui` keeps owning the state; context delegates to it. No behavior change. | M |
+| A3 Leaf screens | Extract `LogsScreen`, `InboxScreen`, `SyncScreen` (view + keys; Sync also absorbs the future conflict UI from Problem 2). Each becomes `com.locaris.tui.screens.*` with `view(ctx)`/`handleKey(ctx,key)`/`rows(ctx)`. | M |
+| A4 Table screens | Extract Patients, Shelves, Employees, Archive(+Candidates). Replace the `refreshTable()` giant if-chain incrementally: each screen supplies columns+rows; the stamp cache moves behind a small shell-owned `TableCache` keyed by `ScreenId` (keys must keep user/query/stamp components). | L |
+| A5 Workflow screens + forms | Extract Find, Requests, Missing; extract the shared form engine (`createFields`/`focusField`/dirty-discard) into `forms/FormEngine`, one form class per `FormKind` (Patient, Shelf, Employee, Policy, Request, Release). | L |
+| A6 Circulation + auth last | Extract Check out/Return/Transfer (shared `startFolderForm`/`exitFolderForm`, clinical own-scope prefill) and finally the auth views. Shell ends as: auth gate, header/menu/footer composition, routing to the active `ScreenDef`, notices. | L |
+
+Done when: `LocarisTui` is a thin shell (≈ ≤700 lines), one file per
+screen under `screens/`, goldens + full smoke green with no behavior
+change. Push grouping: A1+A2, A3, A4, A5, A6 (5 pushes).
+
+---
+
+## Problem 2 — Decentralized (JGit) conflicts have no in-app resolution
+
+### Context
+
+`JGitSyncService.syncNow()` (JGitSyncService.java:69-109) commits local
+changes, fetches, merges `FETCH_HEAD`, then pushes. On
+`MergeStatus.CONFLICTING` it sets `conflict=true`, puts the file list
+in `SyncStatus.detail`, and returns. Three concrete consequences:
+
+1. **The node can become unstartable.** A conflicted merge leaves git
+   conflict markers (`<<<<<<<` …) inside `records/*.json`. Those files
+   are no longer valid JSON, and `Storage.initialize()` validates every
+   record file at startup and aborts with "Record file contains
+   invalid JSON … restore from backups". So after a conflict the user
+   cannot even reach the Sync screen to fix it — the catch-22: the app
+   refuses to start precisely when its conflict UI is needed.
+2. **The Sync screen is display-only.** `syncBody()` shows mode/node/
+   remote/last-result/conflict/detail. The only action is admin `s` =
+   re-run `syncNow()`, which first calls `commitIfDirty()` — and
+   `JGitRecordStore.commitIfDirty()` (JGitRecordStore.java:117-135),
+   when conflicts exist, skips staging but still calls
+   `git.commit()`, which at best throws (wrapped as a sync "error"
+   status) and at worst records a commit containing conflict stages.
+   There is no ours/theirs/abort, no per-file list interaction, no
+   "mark resolved".
+3. **Remotes are anonymous.** `ensureOrigin()`/fetch/push set no
+   credentials provider and no SSH session factory anywhere in
+   `sync/jgit`. `file://` bare remotes (the POC transport) work;
+   private https or SSH remotes — the realistic hospital share/Git
+   server options — will fail with auth errors the Sync screen can
+   only display as text.
+
+Also relevant: `employees.json` (password hashes) syncs with the rest
+of the tree. That is currently *deliberate* — employee IDs are
+referenced by requests, claims, and logs, so per-node account files
+would desync identities cross-node. The mitigation today is "private
+remotes only" (README warning), not exclusion.
+
+### Fix plan (C) — do C1+C2 before any other follow-up work
+
+| Step | Work | Size |
+|---|---|---|
+| C1 Guard rails + startable-after-conflict | `syncNow()` and `commitIfDirty()` refuse to commit/merge/push while `Repository.getStatus().getConflicting()` is non-empty (status reports the conflict instead). On merge conflict, immediately check out **ours** into the working tree (valid JSON, app starts) and preserve each theirs-version as a sidecar (`<file>.theirs.json`, gitignored); `detail` lists sidecarred files. `JGitMode.create` also detects a pre-existing mid-merge repo (MERGE_HEAD + conflicts) at startup and applies the same ours-checkout before `Storage.initialize()` runs. | M |
+| C2 Resolution UI in Sync screen | `SyncStatus` gains `conflictedFiles`. Sync screen lists them; administrator keys per selected file: `o` keep ours (already in tree → stage), `t` take theirs (copy sidecar over file → stage), `a` abort merge (reset to pre-merge HEAD, delete MERGE_HEAD state, clear conflict). Officer read-only as today. `JGitSyncService.resolve(file, strategy)` API; when the conflict set empties, status clears and the next sync pushes the resolution commit. Extend `JGitDecentralizedTest`: after a forced conflict, node B store is still readable, resolve-ours syncs clean both ways, resolve-theirs converges on B's content, abort restores A's. | L |
+| C3 Remote authentication (spike → implement) | Spike first: which transports will sites actually use? If `file://` shared folders suffice, document and stop. If private remotes are needed: https via `CredentialsProvider` from env (`LOCARIS_GIT_USERNAME`/`LOCARIS_GIT_TOKEN`, never written into the repo — generated `.gitignore` also gains `.env*`); SSH via `DefaultSshSessionFactory` with identity file from `LOCARIS_GIT_SSH_KEY`. Env parsing + tests with a local bare repo over `file://` still passing; auth against a real https/SSH remote is a manual site check, documented as such. | M (spike S) |
+| C4 `employees.json` decision record | One-paragraph ADR in this plan/README: keep synced (identity consistency argument above) with the private-remote warning, OR exclude with per-node bootstrap consequences spelled out. No code unless exclusion is chosen, in which case generated `.gitignore` + SyncStatus warning + test. Recommendation: keep synced. | S |
+
+Push grouping: C1, C2, C3 (spike doc first; code only if chosen), C4
+(doc only).
+
+---
+
+## Problem 3 — Centralized mode has no auth, encryption, resilience, or failover
+
+### Context
+
+`CentralServer` is a thread-per-connection socket server applying raw
+record operations to one authoritative `Storage`;
+`RemoteRecordStore` is a single persistent socket with no timeouts
+(`new Socket(host, port)`, `readLine()` blocks forever), no reconnect
+(a closed/broken socket makes every later operation throw
+`IOException` until the app is restarted), and no protocol version.
+The services' role checks run **on the client**; the server applies
+whatever a client sends. Concretely:
+
+- **Any host that can reach the TCP port can read and write everything**
+  — including `employees.json` password hashes and policy writes —
+  because there is no authentication handshake and no authorization on
+  the server side. This is safe only on a fully trusted LAN, which is
+  nowhere enforced or warned at bind time (master binds
+  `LOCARIS_NODE_IP`, default loopback, but nothing stops a LAN IP).
+- **Plaintext on the wire**: all records, including credential hashes,
+  cross the network unencrypted.
+- **Availability is a single point of failure with no recovery path**:
+  master down ⇒ clients are dead (loudly, but dead); master hung
+  mid-response ⇒ clients block forever (no `setSoTimeout` anywhere);
+  server thread pool is unbounded (cached pool).
+- **No election/failover/replication**: README §VI describes master
+  election and failover as the mode's design intent; none exists. The
+  master's `Storage` also gets no shutdown/periodic backup from the
+  master process itself (it runs no `LocarisApplication`; per-file
+  atomic writes still protect against torn files).
+- Minor: for a centralized client the Sync screen's `s` action is a
+  ping labeled "sync now", and demo seeding is skipped for clients
+  (seed the master's data dir instead — documented in Phase 5).
+
+### Fix plan (B)
+
+| Step | Work | Size |
+|---|---|---|
+| B1 Resilience quick wins | Socket connect timeout (5 s) + read timeout (30 s, env-tunable later if needed); `RemoteRecordStore` reconnects once per failed operation with capped backoff and records the outcome in `SyncStatus.detail`; protocol `v:1` field on requests/responses (server rejects unknown majors with a clear error); server executor becomes bounded with a reject-to-error-response overflow; master registers a shutdown hook that closes the server and takes a `Storage.backup()`. Tests: restart-master-same-port client recovery; silent-stub server (accepts, never replies) surfaces a bounded-timeout error. | M |
+| B2 Authentication | First-message handshake: client sends `{op:"hello", nodeId, tokenHash}` where `tokenHash = SHA-256(LOCARIS_MASTER_TOKEN)`; server constant-time compares (`MessageDigest.isEqual`) and closes unauthenticated connections before any op. Token required whenever the bind/connect address is non-loopback (fail startup with a clear message); loopback dev use logs a loud warning. Audit log line per connection (nodeId) on the master. Tests: no/wrong token rejected, right token works, loopback-without-token still works. | M |
+| B3 Transport encryption (decision spike, then implement chosen option) | Options: (i) TLS with keystores from env (`LOCARIS_TLS_KEYSTORE`/`_PASSWORD` on master, truststore on client) — real protection, real PKI burden for hospital IT; (ii) plaintext allowed only on loopback (fail startup otherwise unless explicit `LOCARIS_ALLOW_PLAINTEXT=true` acknowledgement) + documented "trusted LAN/VPN only" posture. Spike decides based on who operates these nodes; implement the decision, defaulting to (i)'s code path with (ii)'s loopback rule. Test: TLS handshake with a generated test keystore (test-resource fixture), plaintext client rejected by TLS master. | L |
+| B4 Failover — design doc first, then manual standby | Write the election/failover ADR before code: options analysis (manual standby promoted by operator restarting with the standby's replicated data dir — data replicated by file copy/JGit sync from Problem 2's machinery, clients reconnect per B1 after an env/DNS flip; shared-storage lock leadership — unreliable on NFS/SMB; Raft — disproportionate). Recommended first deliverable: manual-standby runbook + B1 reconnect already covers the client side; automatic election only if stakeholders require it after the runbook exists. | S (doc) → M (runbook tooling if chosen) |
+| B5 Client UX polish | Sync screen for centralized: label the action "ping master" (not "sync now"), show connection state/last error from `SyncStatus.detail`. README: seed the master's data dir (Single demo) before starting a master for client demos. | S |
+
+Push grouping: B1, B2, B3-spike (doc), B3-impl, B4-doc, B5. B4
+implementation only after its doc is reviewed.
+
+---
+
+## Problem 4 — Minor residuals (bundle last)
+
+Context: small drifts that are cheap to fix once, not worth separate
+phases.
+
+- **Stale screenshots:** `docs/screenshots/02-find-folder-120x34.txt`
+  and `03-archive-candidates-120x34.txt` still show the historical
+  "5 Overdue" menu (pre-Phase-2 captures; Phase 4 generated fresh
+  per-role captures but did not regenerate 01–03). Fix: commit the
+  Phase 4 scratch generator as a proper test/manual utility
+  (`ScreenshotGenerator` main under `src/test`, excluded from the
+  shaded jar) with the exact command documented, regenerate 01–03.
+- **Centralized stamp:** `RemoteRecordStore.recordStamp()` returns
+  null on any IO error, which disables the TUI table cache
+  (correctness-safe, slower renders during outages). B1's reconnect
+  makes this transient; no separate fix.
+- **Centralized demo seeding** is skipped for clients (by design,
+  Phase 5). B5's README guidance (seed the master dir) is the fix;
+  a seeder-over-`RecordStore` rewrite is explicitly not planned.
+
+## Recommended sequence
+
+1. **C1 + C2** — conflict startability/resolution is the only
+   residual that can make a node unusable today. 
+2. **B1 + B2** — centralized safety (timeouts/reconnect/auth) before
+   any real LAN use.
+3. **A1–A6** — the modular split, interleavable anytime; each step is
+   behavior-preserving and independently pushable.
+4. **B3/B4 spikes** — decisions with stakeholder input; **C3** only
+   if non-`file://` remotes are actually required.
+5. **Problem 4 bundle** — whenever.
+
+Every group: targeted tests first, then `mvn -o clean verify`
+(currently ≈5 min, 147 tests), commit, push. No step changes
+Single Mode behavior.
