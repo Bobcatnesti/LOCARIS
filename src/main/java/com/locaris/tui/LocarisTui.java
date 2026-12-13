@@ -720,9 +720,26 @@ public final class LocarisTui implements Model {
                     else if ("a".equals(key)) toggleSelectedEmployee();
                 }
                 case SYNC -> {
-                    if ("s".equals(key) && Roles.isAdmin(user) && syncProvider != null) {
+                    if (syncProvider == null) {
+                        // No provider: nothing to do (screen is unreachable in that state).
+                    } else if ("s".equals(key) && Roles.isAdmin(user)) {
                         syncProvider.syncNow();
                         showSuccess("Sync completed: " + syncProvider.status().lastResult());
+                    } else if (Roles.isAdmin(user)) {
+                        var files = syncProvider.conflictedFiles();
+                        String selected = files.isEmpty() ? null
+                                : files.get(Math.min(tableCursor, files.size() - 1));
+                        if ("o".equals(key) && selected != null) {
+                            syncProvider.resolveConflict(selected, false);
+                            showSuccess("Kept ours for " + selected);
+                        } else if ("t".equals(key) && selected != null) {
+                            syncProvider.resolveConflict(selected, true);
+                            showSuccess("Took theirs for " + selected);
+                        } else if ("a".equals(key) && !files.isEmpty()) {
+                            syncProvider.abortMerge();
+                            tableCursor = 0;
+                            showSuccess("Merge aborted");
+                        }
                     }
                 }
                 default -> {
@@ -1674,6 +1691,7 @@ public final class LocarisTui implements Model {
             case LOGS -> logEntries();
             case PATIENTS -> patients.list();
             case EMPLOYEES -> employees.list();
+            case SYNC -> syncProvider == null ? List.of() : syncProvider.conflictedFiles();
             default -> List.of();
         };
     }
@@ -2336,8 +2354,20 @@ public final class LocarisTui implements Model {
         if (!status.detail().isBlank()) {
             body.append("Detail        ").append(status.detail()).append("\n");
         }
-        body.append("\n").append(TuiStyles.keyHints(
-                Roles.isAdmin(user) ? "s sync now  Esc menu" : "Esc menu"));
+        var files = status.conflictedFiles();
+        if (!files.isEmpty()) {
+            body.append("\nConflicts (yours is in the working tree; theirs is preserved):\n");
+            int cursor = Math.min(tableCursor, files.size() - 1);
+            for (int i = 0; i < files.size(); i++) {
+                body.append(i == cursor ? "> " : "  ").append(files.get(i)).append("\n");
+            }
+        }
+        boolean admin = Roles.isAdmin(user);
+        String hints = admin
+                ? (files.isEmpty() ? "s sync now  Esc menu"
+                        : "↑↓ select  o keep ours  t take theirs  a abort merge  s sync now  Esc menu")
+                : (files.isEmpty() ? "Esc menu" : "↑↓ select  Esc menu");
+        body.append("\n").append(TuiStyles.keyHints(hints));
         return body.toString();
     }
 

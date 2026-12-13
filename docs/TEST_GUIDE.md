@@ -48,7 +48,7 @@ Shared infrastructure:
   no real terminal needed. Style assertions compare ANSI opening codes
   (`TuiStyles.openingCode(...)`) when colours are emitted.
 
-160 tests total across 18 suites:
+162 tests total across 18 suites:
 
 | Suite | Tests | Area |
 |---|---:|---|
@@ -68,7 +68,7 @@ Shared infrastructure:
 | `ShutdownRaceGuardTest` | 5 | tui4j shutdown-race suppression |
 | `SingleInstanceLockTest` | 2 | One running instance per data directory |
 | `CentralizedStoreTest` | 6 | Centralized client/server socket store loopback |
-| `JGitDecentralizedTest` | 3 | Decentralized JGit sync: two-node bare-remote exchange + conflict surfacing, local-only commit |
+| `JGitDecentralizedTest` | 5 | Decentralized JGit sync: two-node bare-remote exchange + conflict surfacing, local-only commit |
 | `ConfigDataModeTest` | 15 | `LOCARIS_DATA_MODE` (production vs demo) + mode/data-dir/debug/port env parsing, sync/centralized env parsing, ModeStores single composition |
 
 ## Suite-by-suite: what each test proves
@@ -258,12 +258,15 @@ The guard in `LocarisApplication` suppresses only tui4j's late-resize
 4. `otherFailuresFromCommandExecutorAreNotSuppressed` — non-rejection errors from the same class still surface.
 5. `nullIsNotSuppressed` — null input is handled safely.
 
-### Decentralized JGit sync — `JGitDecentralizedTest` (3)
+### Decentralized JGit sync — `JGitDecentralizedTest` (5)
 
 1. `twoNodesSyncThroughBareRemoteAndConflictIsSurfaced` — node A pushes employees to a bare `file://` remote, node B clones and sees them, B pushes a patient A then pulls, and concurrent same-line `employees.json` edits surface as a conflict (status flag + file in detail), never a silent overwrite.
 2. `localOnlyModeCommitsWithoutRemote` — blank remote commits locally with a "(local only)" status and no transport.
 
 3. `changedGitRemoteRepointsOriginOnSync` — a changed `LOCARIS_GIT_REMOTE` repoints origin (and creates the missing bare remote) instead of silently syncing to the stale URL.
+
+4. `conflictQuarantineKeepsStoreReadableAndTheirsResolutionConverges` — after a forced merge conflict the losing node stays readable (ours in tree, theirs sidecarred under `backups/conflicts/`), resolving theirs + syncing converges both nodes.
+5. `abortMergeRestoresPreMergeState` — aborting a merge clears MERGE_HEAD/sidecars and keeps the pre-merge content.
 
 ### Centralized socket store — `CentralizedStoreTest` (6)
 

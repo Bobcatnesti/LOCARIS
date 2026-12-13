@@ -123,6 +123,88 @@ class JGitDecentralizedTest {
     }
 
     @Test
+    void conflictQuarantineKeepsStoreReadableAndTheirsResolutionConverges() throws Exception {
+        String remote = root.resolve("bare-q.git").toUri().toString();
+        ModeStores.Composed a = node("node-qa", "node-qa", remote);
+        ModeStores.Composed b = null;
+        try {
+            a.store().writeList(Storage.EMPLOYEES,
+                    List.of(employee("e1", "admin", "Records Administrator")));
+            a.syncProvider().syncNow();
+            b = node("node-qb", "node-qb", remote);
+
+            a.store().writeList(Storage.EMPLOYEES,
+                    List.of(employee("e1", "admin", "A Renamed Administrator")));
+            a.syncProvider().syncNow();
+            b.store().writeList(Storage.EMPLOYEES,
+                    List.of(employee("e1", "admin", "B Renamed Administrator")));
+            b.syncProvider().syncNow();
+
+            assertTrue(b.syncProvider().status().conflict());
+            assertEquals(List.of("records/employees.json"), b.syncProvider().conflictedFiles());
+            // C1 quarantine: live reads work and see OURS (valid JSON in tree).
+            assertEquals("B Renamed Administrator", b.store()
+                    .readList(Storage.EMPLOYEES, Employee.class).get(0).displayName());
+            Path sidecar = root.resolve("node-qb/backups/conflicts/records/employees.json.theirs");
+            assertTrue(Files.exists(sidecar), "Theirs must be preserved as a sidecar");
+            assertTrue(Files.readString(sidecar).contains("A Renamed Administrator"));
+
+            // C2: take theirs, then sync completes the merge and converges.
+            b.syncProvider().resolveConflict("records/employees.json", true);
+            assertTrue(b.syncProvider().conflictedFiles().isEmpty());
+            b.syncProvider().syncNow();
+            assertFalse(b.syncProvider().status().conflict());
+            a.syncProvider().syncNow();
+            assertEquals("A Renamed Administrator", a.store()
+                    .readList(Storage.EMPLOYEES, Employee.class).get(0).displayName());
+            assertEquals("A Renamed Administrator", b.store()
+                    .readList(Storage.EMPLOYEES, Employee.class).get(0).displayName());
+        } finally {
+            if (b != null && b.syncLifecycle() != null) {
+                b.syncLifecycle().close();
+            }
+            if (a.syncLifecycle() != null) {
+                a.syncLifecycle().close();
+            }
+        }
+    }
+
+    @Test
+    void abortMergeRestoresPreMergeState() throws Exception {
+        String remote = root.resolve("bare-abort.git").toUri().toString();
+        ModeStores.Composed a = node("node-aa", "node-aa", remote);
+        ModeStores.Composed b = null;
+        try {
+            a.store().writeList(Storage.EMPLOYEES,
+                    List.of(employee("e1", "admin", "Records Administrator")));
+            a.syncProvider().syncNow();
+            b = node("node-ab", "node-ab", remote);
+            a.store().writeList(Storage.EMPLOYEES,
+                    List.of(employee("e1", "admin", "A Renamed Administrator")));
+            a.syncProvider().syncNow();
+            b.store().writeList(Storage.EMPLOYEES,
+                    List.of(employee("e1", "admin", "B Renamed Administrator")));
+            b.syncProvider().syncNow();
+            assertTrue(b.syncProvider().status().conflict());
+
+            b.syncProvider().abortMerge();
+            assertFalse(b.syncProvider().status().conflict());
+            assertTrue(Files.notExists(root.resolve("node-ab/.git/MERGE_HEAD")));
+            assertTrue(Files.notExists(
+                    root.resolve("node-ab/backups/conflicts/records/employees.json.theirs")));
+            assertEquals("B Renamed Administrator", b.store()
+                    .readList(Storage.EMPLOYEES, Employee.class).get(0).displayName());
+        } finally {
+            if (b != null && b.syncLifecycle() != null) {
+                b.syncLifecycle().close();
+            }
+            if (a.syncLifecycle() != null) {
+                a.syncLifecycle().close();
+            }
+        }
+    }
+
+    @Test
     void localOnlyModeCommitsWithoutRemote() throws Exception {
         ModeStores.Composed local = node("node-local", "node-local", "");
         try {

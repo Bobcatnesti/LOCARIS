@@ -47,6 +47,10 @@ public final class JGitRecordStore implements RecordStore, AutoCloseable {
         return git.getRepository();
     }
 
+    Path workTree() {
+        return delegate.getDataDirectory();
+    }
+
     boolean isConflict() {
         return conflict;
     }
@@ -124,13 +128,17 @@ public final class JGitRecordStore implements RecordStore, AutoCloseable {
                     || !status.getMissing().isEmpty()
                     || !status.getUntracked().isEmpty()
                     || !status.getConflicting().isEmpty();
+            if (!status.getConflicting().isEmpty()) {
+                // Never commit on top of unresolved conflicts (C1): the
+                // caller must quarantine/resolve first (JGitSyncService).
+                throw new IOException("Cannot commit with unresolved merge conflicts: "
+                        + String.join(", ", status.getConflicting()));
+            }
             if (!changes) {
                 return false;
             }
-            if (status.getConflicting().isEmpty()) {
-                git.add().setUpdate(true).addFilepattern(".").call();
-                git.add().addFilepattern(".").call();
-            }
+            git.add().setUpdate(true).addFilepattern(".").call();
+            git.add().addFilepattern(".").call();
             git.commit().setAuthor(ident()).setCommitter(ident()).setMessage(message).call();
             return true;
         } catch (GitAPIException e) {

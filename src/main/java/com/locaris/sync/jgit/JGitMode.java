@@ -33,6 +33,9 @@ public final class JGitMode {
             Storage delegate = new Storage(dataDir);
             JGitRecordStore store = new JGitRecordStore(delegate, git, config.nodeId);
             JGitSyncService service = new JGitSyncService(store, git, config.nodeId, config.gitRemote);
+            // Quarantine any leftover merge conflict (ours to the tree,
+            // theirs to sidecars) before storage validation runs (C1).
+            service.recoverOnStartup();
             // Scheduler starts later, after storage init/seeding in
             // LocarisApplication.initialize (S12) — not here.
             return new ModeStores.Composed(store, delegate, service, service);
@@ -126,12 +129,25 @@ public final class JGitMode {
             Files.createDirectories(target);
             try (Stream<Path> entries = Files.list(source)) {
                 for (Path entry : entries.toList()) {
-                    moveRecursively(entry, target.resolve(entry.getFileName().toString()));
+                    try {
+                        moveRecursively(entry, target.resolve(entry.getFileName().toString()));
+                    } catch (java.nio.file.NoSuchFileException vanished) {
+                        // Transient JGit files (e.g. gc.log.lock) can appear
+                        // and vanish during clone; skipping them is safe.
+                    }
                 }
             }
-            Files.delete(source);
+            try {
+                Files.delete(source);
+            } catch (java.nio.file.NoSuchFileException | java.nio.file.DirectoryNotEmptyException gone) {
+                // Leftovers are cleaned by deleteRecursively on the clone target.
+            }
         } else {
-            Files.move(source, target, StandardCopyOption.REPLACE_EXISTING);
+            try {
+                Files.move(source, target, StandardCopyOption.REPLACE_EXISTING);
+            } catch (java.nio.file.NoSuchFileException vanished) {
+                // Transient file vanished mid-move (see above); ignore.
+            }
         }
     }
 

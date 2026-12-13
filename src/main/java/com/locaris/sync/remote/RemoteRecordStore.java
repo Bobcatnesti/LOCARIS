@@ -222,7 +222,7 @@ public final class RemoteRecordStore implements RecordStore, SyncStatusProvider,
     @Override
     public SyncStatus status() {
         return new SyncStatus("centralized", nodeId, true, host + ":" + port,
-                lastResult, lastSyncAt, false, lastError);
+                lastResult, lastSyncAt, false, lastError, List.of());
     }
 
     /** Pings the master; a successful round trip refreshes the status snapshot. */

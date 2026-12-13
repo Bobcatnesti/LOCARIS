@@ -144,6 +144,19 @@ remotes only" (README warning), not exclusion.
 Push grouping: C1, C2, C3 (spike doc first; code only if chosen), C4
 (doc only).
 
+**Status 2026-12-13: C1+C2 done.** `JGitSyncService.quarantineConflicts`
+checks ours into the tree and sidecars theirs under
+`backups/conflicts/<path>.theirs` (already gitignored via `backups/`);
+`syncNow`/`commitIfDirty` refuse while conflicts are unresolved;
+`JGitMode.create` recovers a mid-merge repo at startup before storage
+validation. `SyncStatus` gained `conflictedFiles`; the Sync screen
+lists them (cursor via table) with admin `o`/`t`/`a` resolution through
+`SyncStatusProvider.resolveConflict/abortMerge`. Tests:
+`conflictQuarantineKeepsStoreReadableAndTheirsResolutionConverges`,
+`abortMergeRestoresPreMergeState`, sync-slot smoke coverage. Also fixed
+in passing: clone-move race on transient JGit lock files. C3/C4 remain
+open (spike/decision only).
+
 ---
 
 ## Problem 3 — Centralized mode has no auth, encryption, resilience, or failover

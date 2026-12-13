@@ -1103,16 +1103,25 @@ class LocarisTuiSmokeTest {
         LocarisTui tui = new LocarisTui(new Config(), storage, auth, patients, shelves, archive,
                 circulation, dashboard, employees, policies, notifications, missing, requests, barcodes);
         boolean[] synced = {false};
+        boolean[] resolvedOurs = {false};
         tui.setSyncStatusProvider(new SyncStatusProvider() {
             @Override
             public SyncStatus status() {
                 return new SyncStatus("decentralized", "node-1", true, "file:///tmp/bare.git",
-                        "ok", Instant.EPOCH, false, "");
+                        "merge conflict", Instant.EPOCH, true, "records/employees.json",
+                        java.util.List.of("records/employees.json"));
             }
 
             @Override
             public void syncNow() {
                 synced[0] = true;
+            }
+
+            @Override
+            public void resolveConflict(String file, boolean takeTheirs) {
+                if (!takeTheirs && "records/employees.json".equals(file)) {
+                    resolvedOurs[0] = true;
+                }
             }
         });
         tui.update(new WindowSizeMessage(120, 34));
@@ -1133,6 +1142,10 @@ class LocarisTuiSmokeTest {
         assertTrue(syncView.contains("SYNC STATUS"), syncView);
         assertTrue(syncView.contains("file:///tmp/bare.git"), syncView);
         assertTrue(syncView.contains("s sync now"), syncView);
+        assertTrue(syncView.contains("records/employees.json"), syncView);
+        assertTrue(syncView.contains("o keep ours"), syncView);
+        tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'o'})));
+        assertTrue(resolvedOurs[0], "Admin pressing o must resolve the selected conflict to ours");
         tui.update(new KeyPressMessage(new Key(KeyType.KeyRunes, new char[]{'s'})));
         assertTrue(synced[0], "Admin pressing s on the Sync screen must run syncNow");
     }
