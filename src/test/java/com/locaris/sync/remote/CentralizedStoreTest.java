@@ -1,7 +1,10 @@
 package com.locaris.sync.remote;
 
+import com.locaris.Config;
 import com.locaris.models.Employee;
 import com.locaris.modules.Storage;
+import com.locaris.nodes.Centralized;
+import com.locaris.nodes.LocarisApplication;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -14,6 +17,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -82,6 +86,34 @@ class CentralizedStoreTest {
             if (client != null) {
                 client.close();
             }
+            server.close();
+        }
+    }
+
+    @Test
+    void centralizedClientBackendIsTheCentralizedNodeItself() throws Exception {
+        Path masterDir = root.resolve("master2");
+        Storage masterStorage = new Storage(masterDir);
+        masterStorage.initialize();
+        CentralServer server = new CentralServer(masterStorage, InetAddress.getLoopbackAddress(), 0);
+        server.start();
+        try {
+            Config config = new Config(Map.of(
+                    "LOCARIS_MODE", "centralized",
+                    "LOCARIS_CENTRALIZED_ROLE", "client",
+                    "LOCARIS_MASTER_HOST", "127.0.0.1",
+                    "LOCARIS_MASTER_PORT", String.valueOf(server.port()),
+                    "LOCARIS_DATA_DIR", root.resolve("client2").toString())::get);
+            try (LocarisApplication application = LocarisApplication.initialize(config)) {
+                assertTrue(application.backend() instanceof Centralized,
+                        "Centralized client's backend must be the Centralized node itself");
+                assertEquals("centralized", application.backend().mode());
+                assertNull(application.backend().localStorage());
+                assertNotNull(application.backend().syncProvider());
+                application.backend().syncProvider().syncNow();
+                assertEquals("ok", application.backend().syncProvider().status().lastResult());
+            }
+        } finally {
             server.close();
         }
     }

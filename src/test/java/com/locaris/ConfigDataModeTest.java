@@ -1,6 +1,9 @@
 package com.locaris;
 
 import com.locaris.modules.Storage;
+import com.locaris.nodes.Decentralized;
+import com.locaris.nodes.LocarisApplication;
+import com.locaris.nodes.Single;
 import com.locaris.storage.ModeStores;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -150,6 +153,38 @@ class ConfigDataModeTest {
         assertNull(composed.syncLifecycle());
         assertThrows(IllegalArgumentException.class,
                 () -> ModeStores.create(new Config(Map.of("LOCARIS_MODE", "bogus")::get)));
+    }
+
+    @Test
+    void singleModeBackendIsTheSingleNodeItself() throws Exception {
+        Config config = new Config(Map.of(
+                "LOCARIS_DATA_DIR", dataDir.resolve("single").toString())::get);
+        try (LocarisApplication application = LocarisApplication.initialize(config)) {
+            assertTrue(application.backend() instanceof Single,
+                    "Single mode's backend must be the Single node itself");
+            assertEquals("single", application.backend().mode());
+            assertNull(application.backend().syncProvider());
+            assertEquals(config, application.backend().config());
+        }
+    }
+
+    @Test
+    void decentralizedModeBackendIsTheDecentralizedNodeItself() throws Exception {
+        Config config = new Config(Map.of(
+                "LOCARIS_MODE", "decentralized",
+                "LOCARIS_DATA_DIR", dataDir.resolve("decentralized").toString())::get);
+        try (LocarisApplication application = LocarisApplication.initialize(config)) {
+            assertTrue(application.backend() instanceof Decentralized,
+                    "Decentralized mode's backend must be the Decentralized node itself");
+            assertEquals("decentralized", application.backend().mode());
+            assertNotNullBackend(application);
+        }
+    }
+
+    private static void assertNotNullBackend(LocarisApplication application) {
+        assertTrue(application.backend().syncProvider() != null,
+                "Decentralized backend carries the JGit sync provider");
+        assertTrue(application.backend().localStorage() != null);
     }
 
     @Test

@@ -24,7 +24,9 @@ import com.locaris.sync.SyncStatusProvider;
  * is deliberately no {@code TUIBackend} type in {@code com.locaris.tui};
  * the frontend consumes this session and holds no composition logic.
  * {@code localStorage} is null for store-only modes (centralized
- * client); {@code syncProvider} is null in Single Mode.
+ * client); {@code syncProvider} is null in Single Mode. The per-mode
+ * {@link NodeBackend} implementations wrap this session; the frontend
+ * depends on the interface, not on this record.
  */
 public record BackendSession(
         Config config,
@@ -43,5 +45,9 @@ public record BackendSession(
         MissingService missing,
         RequestService requests,
         BarcodeService barcodes
-) {
+) implements NodeBackend {
+    @Override
+    public String mode() {
+        return config.mode;
+    }
 }

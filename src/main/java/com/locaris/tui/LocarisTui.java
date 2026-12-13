@@ -22,6 +22,7 @@ import com.locaris.storage.RecordStore;
 import com.locaris.sync.SyncStatusProvider;
 import com.locaris.modules.auth.AuthenticationService;
 import com.locaris.nodes.BackendSession;
+import com.locaris.nodes.NodeBackend;
 import com.locaris.services.ArchiveService;
 import com.locaris.services.BarcodeService;
 import com.locaris.services.CirculationService;
@@ -154,10 +155,12 @@ public final class LocarisTui implements Model {
 
     /**
      * Frontend boundary (front/back split): the TUI is frontend only and
-     * receives the already-composed backend session from the node entry
-     * point. It does not compose backend services itself.
+     * runs against whichever per-mode {@link NodeBackend} the node entry
+     * point composed (single / decentralized / centralized client) — the
+     * same UI code for every architecture. It does not compose backend
+     * services itself and never branches on the backend's mode.
      */
-    public LocarisTui(BackendSession backend) {
+    public LocarisTui(NodeBackend backend) {
         this.config = backend.config();
         this.storage = backend.store();
         this.authentication = backend.authentication();
@@ -181,7 +184,7 @@ public final class LocarisTui implements Model {
     /**
      * Test/legacy harness constructor: adapts the former 14-service
      * wiring into a {@link BackendSession}. Production code must use
-     * {@link #LocarisTui(BackendSession)} via the node entry points.
+     * {@link #LocarisTui(NodeBackend)} via the node entry points.
      */
     public LocarisTui(Config config, RecordStore storage, AuthenticationService authentication, PatientService patients,
                       ShelfService shelves, ArchiveService archive, CirculationService circulation,

@@ -48,7 +48,7 @@ Shared infrastructure:
   no real terminal needed. Style assertions compare ANSI opening codes
   (`TuiStyles.openingCode(...)`) when colours are emitted.
 
-147 tests total across 18 suites:
+150 tests total across 18 suites:
 
 | Suite | Tests | Area |
 |---|---:|---|
@@ -67,9 +67,9 @@ Shared infrastructure:
 | `LocarisTuiSmokeTest` | 30 | TUI model: rendering, keys, forms, overlays, scanned-number search, per-role workspaces |
 | `ShutdownRaceGuardTest` | 5 | tui4j shutdown-race suppression |
 | `SingleInstanceLockTest` | 2 | One running instance per data directory |
-| `CentralizedStoreTest` | 1 | Centralized client/server socket store loopback |
+| `CentralizedStoreTest` | 2 | Centralized client/server socket store loopback |
 | `JGitDecentralizedTest` | 2 | Decentralized JGit sync: two-node bare-remote exchange + conflict surfacing, local-only commit |
-| `ConfigDataModeTest` | 12 | `LOCARIS_DATA_MODE` (production vs demo) + mode/data-dir/debug/port env parsing, sync/centralized env parsing, ModeStores single composition |
+| `ConfigDataModeTest` | 14 | `LOCARIS_DATA_MODE` (production vs demo) + mode/data-dir/debug/port env parsing, sync/centralized env parsing, ModeStores single composition |
 
 ## Suite-by-suite: what each test proves
 
@@ -255,11 +255,12 @@ The guard in `LocarisApplication` suppresses only tui4j's late-resize
 1. `twoNodesSyncThroughBareRemoteAndConflictIsSurfaced` — node A pushes employees to a bare `file://` remote, node B clones and sees them, B pushes a patient A then pulls, and concurrent same-line `employees.json` edits surface as a conflict (status flag + file in detail), never a silent overwrite.
 2. `localOnlyModeCommitsWithoutRemote` — blank remote commits locally with a "(local only)" status and no transport.
 
-### Centralized socket store — `CentralizedStoreTest` (1)
+### Centralized socket store — `CentralizedStoreTest` (2)
 
 1. `clientAndMasterShareOneAuthoritativeStoreOverSocket` — `RemoteRecordStore` write/read round-trips employees through a real loopback socket to the master's Storage (direct master-side read agrees), config JSON (`writeJson`/`readJson`) lands in the master's `config/policies.json`, audit events land in the master's audit stream, record stamps change after writes, and `syncNow()` ping refreshes the status snapshot.
+2. `centralizedClientBackendIsTheCentralizedNodeItself` — a centralized-client `LocarisApplication` exposes a `Centralized` instance as its `NodeBackend` (mode `centralized`, store-only, sync provider pings the master).
 
-### Config / environment parsing — `ConfigDataModeTest` (12)
+### Config / environment parsing — `ConfigDataModeTest` (14)
 
 1. `unsetOrBlankDefaultsToProduction` — null/empty/blank `LOCARIS_DATA_MODE` defaults to production.
 2. `productionIsAcceptedCaseInsensitively` — "production" is accepted in any case, trimmed.
@@ -273,6 +274,8 @@ The guard in `LocarisApplication` suppresses only tui4j's late-resize
 10. `envInjectedConfigReadsSyncDefaultsAndMasterFallbacks` — env-map constructor: sync defaults, master host falls back to node IP, master port 6403, decentralized fields read through.
 11. `invalidSyncIntervalInNetworkModeFailsConstruction` — decentralized mode with a bad interval fails at startup instead of silently defaulting.
 12. `modeStoresSingleComposesLocalStorageWithoutSync` — Single composition returns the local Storage as both store and local storage with no sync provider/lifecycle; unknown modes are rejected.
+13. `singleModeBackendIsTheSingleNodeItself` — `LocarisApplication.initialize` in Single mode exposes a `Single` instance as the `NodeBackend` (mode `single`, no sync provider).
+14. `decentralizedModeBackendIsTheDecentralizedNodeItself` — Decentralized initialize exposes a `Decentralized` instance as the `NodeBackend` with a JGit sync provider and local storage.
 
 ## Demo-data verification (manual procedure the tests mirror)
 

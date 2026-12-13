@@ -46,7 +46,7 @@ import java.util.concurrent.TimeUnit;
  */
 public final class LocarisApplication implements AutoCloseable {
     private final Config config;
-    private final BackendSession backend;
+    private final NodeBackend backend;
     private final AutoCloseable syncLifecycle;
     private final ScheduledExecutorService lifecycle;
     private InstanceLock instanceLock;
@@ -55,7 +55,7 @@ public final class LocarisApplication implements AutoCloseable {
     private static Thread.UncaughtExceptionHandler shutdownRaceHandler;
     private static Thread.UncaughtExceptionHandler previousUncaughtExceptionHandler;
 
-    private LocarisApplication(Config config, BackendSession backend, AutoCloseable syncLifecycle) {
+    private LocarisApplication(Config config, NodeBackend backend, AutoCloseable syncLifecycle) {
         this.config = config;
         this.backend = backend;
         this.syncLifecycle = syncLifecycle;
@@ -118,9 +118,17 @@ public final class LocarisApplication implements AutoCloseable {
             missing.applyLifecycle();
             requests.refresh();
             Logs.log("Mode " + config.mode + " storage initialized at " + config.dataDirectory());
-            BackendSession backend = new BackendSession(config, storage, composed.localStorage(),
+            BackendSession session = new BackendSession(config, storage, composed.localStorage(),
                     composed.syncProvider(), authentication, patients, shelves, archive, circulation,
                     dashboard, employees, policies, notifications, missing, requests, barcodes);
+            // One UI, per-mode backend: wrap the shared session in the
+            // node backend for this mode before handing it to the frontend.
+            NodeBackend backend = switch (config.mode) {
+                case "single" -> new Single(session);
+                case "decentralized" -> new Decentralized(session);
+                case "centralized" -> new Centralized(session);
+                default -> throw new IllegalArgumentException("Unknown LOCARIS mode: " + config.mode);
+            };
             LocarisApplication application = new LocarisApplication(config, backend, composed.syncLifecycle());
             application.instanceLock = lock;
             return application;
@@ -191,6 +199,11 @@ public final class LocarisApplication implements AutoCloseable {
         } catch (IOException closeFailure) {
             primary.addSuppressed(closeFailure);
         }
+    }
+
+    /** The per-mode backend this runtime composed (the frontend's only backend view). */
+    public NodeBackend backend() {
+        return backend;
     }
 
     public void run() {

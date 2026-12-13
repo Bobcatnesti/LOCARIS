@@ -26,7 +26,7 @@ Repeat until clean, then push to GitHub:
 Status at handoff: the loop completed a full cycle
 (optimization → dynamic rounds → static rounds → fixes → re-verification),
 and the follow-up static-audit fix round has since landed and been
-re-verified. `mvn -o clean verify`: **147 tests, BUILD SUCCESS** (Phase 2 role UI + demo scale-down landed 2026-12-13; see `docs/UI_ROLE_REDESIGN_PLAN.md`).
+re-verified. `mvn -o clean verify`: **150 tests, BUILD SUCCESS** (Phase 2 role UI + demo scale-down landed 2026-12-13; see `docs/UI_ROLE_REDESIGN_PLAN.md`).
 On the new PC, re-run the loop from step 1 if more work is
 requested; the natural next items are listed under "Optional next steps".
 
@@ -129,7 +129,7 @@ mvn exec:java -Dexec.mainClass=com.locaris.Main
 | File | Role |
 |---|---|
 | `src/main/java/com/locaris/tui/LocarisTui.java` | TUI model/update/view (2,300+ lines) |
-| `src/main/java/com/locaris/nodes/LocarisApplication.java` + `BackendSession.java` | backend composition/lifecycle in `nodes` (front/back split), instance lock, scheduler, demo hook; frontend-only `LocarisTui` consumes `BackendSession` |
+| `src/main/java/com/locaris/nodes/` (`LocarisApplication`, `BackendSession`, `NodeBackend`, `Single`/`Centralized`/`Decentralized`) | backend composition/lifecycle in `nodes` (front/back split): node classes themselves implement `NodeBackend`; frontend-only `LocarisTui` consumes that interface |
 | `src/main/java/com/locaris/core/DemoDataSeeder.java` | demo dataset generation |
 | `src/main/java/com/locaris/modules/Storage.java` | JSON persistence, caches, backups |
 | `src/main/java/com/locaris/services/*.java` | business services (see each file's javadoc) |
@@ -153,7 +153,7 @@ mvn exec:java -Dexec.mainClass=com.locaris.Main
 
 ## Optional next steps (if continuing the loop)
 
-1. `git pull`, then `mvn clean verify` (expect 147 passing).
+1. `git pull`, then `mvn clean verify` (expect 150 passing).
 2. Run demo mode and click through Find/Patients/Missing/Queue; the
    demo dataset is now 100 folders, so lag is not expected. If Find
    renders ever feel slow at larger real-world scale, the next
@@ -162,5 +162,5 @@ mvn exec:java -Dexec.mainClass=com.locaris.Main
    lists, not table rows.
 3. Re-run a dynamic probe round on any new change (temp data dirs only —
    never seed into the repo `./data` while testing).
-4. Keep docs counts (147 tests; 78/12/100 demo dataset) in sync with
+4. Keep docs counts (150 tests; 78/12/100 demo dataset) in sync with
    surefire/seeder output whenever either changes.
