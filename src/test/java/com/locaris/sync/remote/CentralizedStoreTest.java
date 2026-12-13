@@ -109,14 +109,14 @@ class CentralizedStoreTest {
                          socket.getOutputStream(), java.nio.charset.StandardCharsets.UTF_8));
                  var in = new java.io.BufferedReader(new java.io.InputStreamReader(
                          socket.getInputStream(), java.nio.charset.StandardCharsets.UTF_8))) {
-                out.write("{\"op\":\"writeList\",\"file\":\"employees.json\",\"body\":[{\"id\":\"e1\"}]}\n");
+                out.write("{\"v\":1,\"op\":\"writeList\",\"file\":\"employees.json\",\"body\":[{\"id\":\"e1\"}]}\n");
                 out.flush();
                 assertTrue(in.readLine().contains("\"ok\":true"));
-                out.write("{\"op\":\"writeList\",\"file\":\"employees.json\",\"body\":{\"x\":1}}\n");
+                out.write("{\"v\":1,\"op\":\"writeList\",\"file\":\"employees.json\",\"body\":{\"x\":1}}\n");
                 out.flush();
                 String rejected = in.readLine();
                 assertTrue(rejected.contains("\"ok\":false"), rejected);
-                out.write("{\"op\":\"readList\",\"file\":\"employees.json\"}\n");
+                out.write("{\"v\":1,\"op\":\"readList\",\"file\":\"employees.json\"}\n");
                 out.flush();
                 assertTrue(in.readLine().contains("e1"),
                         "Malformed writeList must not truncate existing records");
@@ -149,6 +149,59 @@ class CentralizedStoreTest {
                 application.backend().syncProvider().syncNow();
                 assertEquals("ok", application.backend().syncProvider().status().lastResult());
             }
+        } finally {
+            server.close();
+        }
+    }
+
+    @Test
+    void clientReconnectsAfterMasterRestart() throws Exception {
+        Path masterDir = root.resolve("master-reconnect");
+        Storage masterStorage = new Storage(masterDir);
+        masterStorage.initialize();
+        CentralServer first = new CentralServer(masterStorage, InetAddress.getLoopbackAddress(), 0);
+        first.start();
+        int port = first.port();
+        RemoteRecordStore client = new RemoteRecordStore("127.0.0.1", port, "reconnect-test");
+        CentralServer second = null;
+        try {
+            client.writeList(Storage.EMPLOYEES, List.of(employee("e1", "admin")));
+            first.close();
+
+            second = new CentralServer(masterStorage, InetAddress.getLoopbackAddress(), port);
+            second.start();
+            // Same client, no restart: idempotent read reconnects and succeeds.
+            assertEquals(List.of("admin"), client.readList(Storage.EMPLOYEES, Employee.class)
+                    .stream().map(Employee::username).toList());
+        } finally {
+            client.close();
+            if (second != null) {
+                second.close();
+            }
+            first.close();
+        }
+    }
+
+    @Test
+    void unsupportedProtocolVersionIsRejected() throws Exception {
+        Path masterDir = root.resolve("master-v");
+        Storage masterStorage = new Storage(masterDir);
+        masterStorage.initialize();
+        CentralServer server = new CentralServer(masterStorage, InetAddress.getLoopbackAddress(), 0);
+        server.start();
+        try (var socket = new java.net.Socket("127.0.0.1", server.port());
+             var out = new java.io.BufferedWriter(new java.io.OutputStreamWriter(
+                     socket.getOutputStream(), java.nio.charset.StandardCharsets.UTF_8));
+             var in = new java.io.BufferedReader(new java.io.InputStreamReader(
+                     socket.getInputStream(), java.nio.charset.StandardCharsets.UTF_8))) {
+            out.write("{\"v\":2,\"op\":\"ping\"}\n");
+            out.flush();
+            String response = in.readLine();
+            assertTrue(response.contains("\"ok\":false"), response);
+            assertTrue(response.contains("unsupported protocol version"), response);
+            out.write("{\"v\":1,\"op\":\"ping\"}\n");
+            out.flush();
+            assertTrue(in.readLine().contains("\"ok\":true"));
         } finally {
             server.close();
         }

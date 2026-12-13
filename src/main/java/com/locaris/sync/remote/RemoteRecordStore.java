@@ -37,9 +37,10 @@ public final class RemoteRecordStore implements RecordStore, SyncStatusProvider,
     private final String nodeId;
     private final ObjectMapper mapper;
     private final Object lock = new Object();
-    private final Socket socket;
-    private final BufferedReader in;
-    private final BufferedWriter out;
+    private final int readTimeoutMillis;
+    private volatile Socket socket;
+    private BufferedReader in;
+    private BufferedWriter out;
     private volatile String lastResult = "not connected";
     private volatile Instant lastSyncAt;
     private volatile String lastError = "";
@@ -52,66 +53,114 @@ public final class RemoteRecordStore implements RecordStore, SyncStatusProvider,
         this.host = host;
         this.port = port;
         this.nodeId = nodeId;
+        this.readTimeoutMillis = readTimeoutMillis;
         this.mapper = new ObjectMapper()
                 .registerModule(new JavaTimeModule())
                 .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS)
                 .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
-        Socket connected = new Socket(host, port);
-        try {
-            connected.setTcpNoDelay(true);
-            // Bounded reads: a silent master must fail in bounded time
-            // instead of wedging the UI thread forever (audit C4; full
-            // reconnect remains FOLLOWUP B1).
-            connected.setSoTimeout(readTimeoutMillis);
-            this.in = new BufferedReader(new InputStreamReader(
-                    connected.getInputStream(), StandardCharsets.UTF_8));
-            this.out = new BufferedWriter(new OutputStreamWriter(
-                    connected.getOutputStream(), StandardCharsets.UTF_8));
-        } catch (IOException | RuntimeException failure) {
-            try {
-                connected.close();
-            } catch (IOException ignored) {
-                // Construction already failed; close is best-effort.
-            }
-            throw failure;
-        }
-        this.socket = connected;
+        connectLocked();
         this.lastResult = "connected";
         this.lastSyncAt = Instant.now();
     }
 
-    private JsonNode request(ObjectNode request) throws IOException {
-        synchronized (lock) {
-            if (socket.isClosed()) {
-                throw new IOException("Centralized connection to " + host + ":" + port + " is closed.");
+    /** (Re)establishes the socket and streams. Caller holds {@link #lock} or is constructing. */
+    private void connectLocked() throws IOException {
+        Socket connected = new Socket();
+        try {
+            connected.connect(new java.net.InetSocketAddress(host, port), readTimeoutMillis);
+            connected.setTcpNoDelay(true);
+            // Bounded reads: a silent master must fail in bounded time
+            // instead of wedging the UI thread forever (audit C4).
+            connected.setSoTimeout(readTimeoutMillis);
+            BufferedReader newIn = new BufferedReader(new InputStreamReader(
+                    connected.getInputStream(), StandardCharsets.UTF_8));
+            BufferedWriter newOut = new BufferedWriter(new OutputStreamWriter(
+                    connected.getOutputStream(), StandardCharsets.UTF_8));
+            Socket previous = this.socket;
+            this.socket = connected;
+            this.in = newIn;
+            this.out = newOut;
+            if (previous != null) {
+                try {
+                    previous.close();
+                } catch (IOException ignored) {
+                    // Replaced socket; close is best-effort.
+                }
             }
+        } catch (IOException | RuntimeException failure) {
             try {
-                out.write(mapper.writeValueAsString(request));
-                out.newLine();
-                out.flush();
-                String line = in.readLine();
-                if (line == null) {
-                    throw new IOException("Centralized master closed the connection.");
-                }
-                JsonNode response = mapper.readTree(line);
-                if (!response.path("ok").asBoolean(false)) {
-                    throw new IOException("Centralized master error: "
-                            + response.path("error").asText("unknown error"));
-                }
-                lastResult = "ok";
-                lastSyncAt = Instant.now();
-                lastError = "";
-                return response;
+                connected.close();
+            } catch (IOException ignored) {
+                // Construction/reconnect already failed; close is best-effort.
+            }
+            throw failure;
+        }
+    }
+
+    /** Ends the current connection and reconnects once (B1 recovery after master restart). */
+    private void reconnectLocked() throws IOException {
+        // connectLocked closes the previous socket after the new one is
+        // established; on failure the old (broken) socket stays assigned
+        // so later ops retry reconnect instead of dereferencing null.
+        connectLocked();
+        lastResult = "reconnected";
+    }
+
+    /**
+     * Sends one request. Retryable (idempotent) operations reconnect
+     * once and resend after a connection failure (B1: master restart);
+     * non-idempotent appends never retry, so events cannot duplicate.
+     */
+    private JsonNode request(ObjectNode request, boolean retryable) throws IOException {
+        synchronized (lock) {
+            try {
+                return requestLocked(request);
             } catch (IOException failure) {
-                lastResult = "error: " + failure.getMessage();
-                lastError = String.valueOf(failure.getMessage());
-                throw failure;
+                if (!retryable) {
+                    throw failure;
+                }
+                reconnectLocked();
+                return requestLocked(request);
             }
         }
     }
 
+    private JsonNode requestLocked(ObjectNode request) throws IOException {
+        Socket current = this.socket;
+        if (current == null || current.isClosed()) {
+            throw new IOException("Centralized connection to " + host + ":" + port + " is closed.");
+        }
+        try {
+            out.write(mapper.writeValueAsString(request));
+            out.newLine();
+            out.flush();
+            String line = in.readLine();
+            if (line == null) {
+                throw new IOException("Centralized master closed the connection.");
+            }
+            JsonNode response = mapper.readTree(line);
+            if (!response.path("ok").asBoolean(false)) {
+                throw new IOException("Centralized master error: "
+                        + response.path("error").asText("unknown error"));
+            }
+            lastResult = "ok";
+            lastSyncAt = Instant.now();
+            lastError = "";
+            return response;
+        } catch (IOException failure) {
+            lastResult = "error: " + failure.getMessage();
+            lastError = String.valueOf(failure.getMessage());
+            throw failure;
+        }
+    }
+
+    private JsonNode request(ObjectNode request) throws IOException {
+        return request(request, true);
+    }
+
     private ObjectNode baseRequest(String op) {
         ObjectNode request = mapper.createObjectNode();
+        request.put("v", 1);
         request.put("op", op);
         return request;
     }
@@ -160,14 +209,15 @@ public final class RemoteRecordStore implements RecordStore, SyncStatusProvider,
     public void appendEvent(Map<String, String> event) throws IOException {
         ObjectNode request = baseRequest("appendEvent");
         request.set("body", mapper.valueToTree(event));
-        request(request);
+        // Non-idempotent: never auto-retry (would duplicate the event).
+        request(request, false);
     }
 
     @Override
     public void appendEvents(Collection<? extends Map<String, String>> events) throws IOException {
         ObjectNode request = baseRequest("appendEvents");
         request.set("body", mapper.valueToTree(events));
-        request(request);
+        request(request, false);
     }
 
     @Override
@@ -236,6 +286,9 @@ public final class RemoteRecordStore implements RecordStore, SyncStatusProvider,
         // Close outside the request lock: a thread blocked in readLine
         // (holding the lock) is released by the socket close, whereas
         // synchronizing first could hang shutdown behind a silent master.
-        socket.close();
+        Socket current = this.socket;
+        if (current != null) {
+            current.close();
+        }
     }
 }

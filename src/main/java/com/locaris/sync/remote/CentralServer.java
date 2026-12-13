@@ -25,7 +25,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
 /**
  * Centralized master (Phase 7): serves {@link RemoteRecordStore} requests
@@ -62,6 +61,14 @@ public final class CentralServer implements AutoCloseable {
             server.start();
             Logs.log("Centralized master listening on " + config.nodeIp + ":" + server.port()
                     + " (data " + config.dataDirectory() + ")");
+            Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+                server.close();
+                try {
+                    storage.backup();
+                } catch (IOException backupFailure) {
+                    Logs.error("Centralized master shutdown backup failed", backupFailure);
+                }
+            }, "locaris-central-shutdown"));
             new CountDownLatch(1).await();
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -87,11 +94,17 @@ public final class CentralServer implements AutoCloseable {
             throw bindFailure;
         }
         running = true;
-        connections = Executors.newCachedThreadPool(runnable -> {
-            Thread thread = new Thread(runnable, "locaris-central-client");
-            thread.setDaemon(true);
-            return thread;
-        });
+        // Bounded pool (B1): a connection flood queues/rejects instead of
+        // growing threads without limit; rejection surfaces as a closed
+        // client, handled in acceptLoop.
+        connections = new java.util.concurrent.ThreadPoolExecutor(
+                16, 16, 0L, java.util.concurrent.TimeUnit.MILLISECONDS,
+                new java.util.concurrent.LinkedBlockingQueue<>(64),
+                runnable -> {
+                    Thread thread = new Thread(runnable, "locaris-central-client");
+                    thread.setDaemon(true);
+                    return thread;
+                });
         acceptThread = new Thread(this::acceptLoop, "locaris-central-accept");
         acceptThread.setDaemon(true);
         acceptThread.start();
@@ -204,6 +217,9 @@ public final class CentralServer implements AutoCloseable {
     }
 
     private JsonNode dispatch(JsonNode request) throws IOException {
+        if (request.path("v").asInt(0) != 1) {
+            return errorResponse("unsupported protocol version (expected v=1)");
+        }
         synchronized (storage) {
             String op = request.path("op").asText("");
             return switch (op) {
@@ -286,6 +302,7 @@ public final class CentralServer implements AutoCloseable {
 
     private ObjectNode ok(JsonNode body) {
         ObjectNode response = mapper.createObjectNode();
+        response.put("v", 1);
         response.put("ok", true);
         if (body == null) {
             response.putNull("body");
@@ -297,6 +314,7 @@ public final class CentralServer implements AutoCloseable {
 
     private ObjectNode errorResponse(String message) {
         ObjectNode response = mapper.createObjectNode();
+        response.put("v", 1);
         response.put("ok", false);
         // Auditor minor: never echo unbounded/offending input back; parser
         // exception messages can embed the offending token verbatim.
