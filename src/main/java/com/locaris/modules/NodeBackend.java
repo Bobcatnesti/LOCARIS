@@ -1,4 +1,4 @@
-package com.locaris.nodes;
+package com.locaris.modules;
 
 import com.locaris.Config;
 import com.locaris.modules.Storage;
@@ -14,6 +14,9 @@ import com.locaris.services.PatientService;
 import com.locaris.services.PolicyService;
 import com.locaris.services.RequestService;
 import com.locaris.services.ShelfService;
+import com.locaris.nodes.Centralized;
+import com.locaris.nodes.Decentralized;
+import com.locaris.nodes.Single;
 import com.locaris.storage.RecordStore;
 import com.locaris.sync.SyncStatusProvider;
 

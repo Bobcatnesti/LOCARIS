@@ -21,8 +21,8 @@ import com.locaris.modules.Storage;
 import com.locaris.storage.RecordStore;
 import com.locaris.sync.SyncStatusProvider;
 import com.locaris.modules.auth.AuthenticationService;
-import com.locaris.nodes.BackendSession;
-import com.locaris.nodes.NodeBackend;
+import com.locaris.modules.LocarisApplication;
+import com.locaris.modules.NodeBackend;
 import com.locaris.services.ArchiveService;
 import com.locaris.services.BarcodeService;
 import com.locaris.services.CirculationService;
@@ -183,7 +183,7 @@ public final class LocarisTui implements Model {
 
     /**
      * Test/legacy harness constructor: adapts the former 14-service
-     * wiring into a {@link BackendSession}. Production code must use
+     * wiring into a {@link LocarisApplication.BackendSession}. Production code must use
      * {@link #LocarisTui(NodeBackend)} via the node entry points.
      */
     public LocarisTui(Config config, RecordStore storage, AuthenticationService authentication, PatientService patients,
@@ -191,7 +191,7 @@ public final class LocarisTui implements Model {
                       DashboardService dashboard, EmployeeService employees, PolicyService policies,
                       NotificationService notifications, MissingService missing, RequestService requests,
                       BarcodeService barcodes) {
-        this(new BackendSession(config, storage,
+        this(new LocarisApplication.BackendSession(config, storage,
                 storage instanceof Storage local ? local : null, null,
                 authentication, patients, shelves, archive, circulation, dashboard, employees,
                 policies, notifications, missing, requests, barcodes));

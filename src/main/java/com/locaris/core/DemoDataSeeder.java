@@ -2,7 +2,7 @@ package com.locaris.core;
 
 import com.locaris.Config;
 import com.locaris.identity.Roles;
-import com.locaris.nodes.LocarisApplication;
+import com.locaris.modules.LocarisApplication;
 import com.locaris.identity.UuidGenerator;
 import com.locaris.models.Employee;
 import com.locaris.models.FolderRecord;

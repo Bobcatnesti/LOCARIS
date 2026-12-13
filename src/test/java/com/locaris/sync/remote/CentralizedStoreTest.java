@@ -4,7 +4,7 @@ import com.locaris.Config;
 import com.locaris.models.Employee;
 import com.locaris.modules.Storage;
 import com.locaris.nodes.Centralized;
-import com.locaris.nodes.LocarisApplication;
+import com.locaris.modules.LocarisApplication;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 

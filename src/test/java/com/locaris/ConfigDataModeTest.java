@@ -2,7 +2,7 @@ package com.locaris;
 
 import com.locaris.modules.Storage;
 import com.locaris.nodes.Decentralized;
-import com.locaris.nodes.LocarisApplication;
+import com.locaris.modules.LocarisApplication;
 import com.locaris.nodes.Single;
 import com.locaris.storage.ModeStores;
 import org.junit.jupiter.api.Test;

@@ -50,7 +50,10 @@ Why it matters:
 state. The backend lives in **`com.locaris.nodes`**: each node entry
 point (`Single`, `Centralized`, `Decentralized`) owns composing and
 running its backend (store, services, sync provider, lifecycle) and
-hands the frontend a backend session defined in the `nodes` package.
+hands the frontend that node's backend through the shared
+`modules.NodeBackend` contract (consolidated 2026-12-13: `nodes/`
+holds only the three node backends; shared runtime/session live in
+`modules/`).
 Today `nodes/*` are thin delegators to `core.LocarisApplication`
 (composition + lifecycle live there, and `LocarisTui`'s constructor
 takes all 14 services directly) — A2 below moves that ownership.
@@ -63,7 +66,7 @@ presentation state only, never a backend substitute.
 | Step | Work | Size |
 |---|---|---|
 | A1 Characterization goldens | Add stripped-view golden assertions for each screen at 120×34 (and key 80×24 cases) in the smoke suite, reusing the screenshot harness pattern from Phase 4. These freeze current behavior before anything moves. | M |
-| A2 Backend into `nodes` + frontend `ScreenContext` | (1) Move backend composition/lifecycle ownership from `core.LocarisApplication` into `com.locaris.nodes`: each mode entry point composes its store/services/sync/lifecycle and exposes a backend session (type defined in `nodes`, **not** `TUIBackend.java`) that the frontend receives. `LocarisApplication` becomes a thin coordinator or is absorbed into the node entry points; `Single`/`Centralized`/`Decentralized` become the real backend owners. (2) Introduce a frontend-only, package-private `ScreenContext` in `com.locaris.tui` for shell presentation state only (signed-in user snapshot, `showError/showSuccess`, table cursor/selection helpers, form open/clear primitives, jump/close-overlay) — it delegates to `LocarisTui` for state and to the `nodes` backend session for operations, and holds no business logic. No behavior change; ports are compile-time only. | L |
+| A2 Backend into `nodes` + frontend `ScreenContext` | (1) Backend composition/lifecycle in `modules.LocarisApplication` (nested `BackendSession` record); `Single`/`Centralized`/`Decentralized` themselves implement `modules.NodeBackend` and are the only files in `nodes/` (**not** `TUIBackend.java`, no per-node wrapper classes). (2) Introduce a frontend-only, package-private `ScreenContext` in `com.locaris.tui` for shell presentation state only (signed-in user snapshot, `showError/showSuccess`, table cursor/selection helpers, form open/clear primitives, jump/close-overlay) — it delegates to `LocarisTui` for state and to the node backend for operations, and holds no business logic. No behavior change; ports are compile-time only. | L |
 | A3 Leaf screens | Extract `LogsScreen`, `InboxScreen`, `SyncScreen` (view + keys; Sync also absorbs the future conflict UI from Problem 2). Each becomes `com.locaris.tui.screens.*` with `view(ctx)`/`handleKey(ctx,key)`/`rows(ctx)`. | M |
 | A4 Table screens | Extract Patients, Shelves, Employees, Archive(+Candidates). Replace the `refreshTable()` giant if-chain incrementally: each screen supplies columns+rows; the stamp cache moves behind a small shell-owned `TableCache` keyed by `ScreenId` (keys must keep user/query/stamp components). | L |
 | A5 Workflow screens + forms | Extract Find, Requests, Missing; extract the shared form engine (`createFields`/`focusField`/dirty-discard) into `forms/FormEngine`, one form class per `FormKind` (Patient, Shelf, Employee, Policy, Request, Release). | L |
@@ -74,15 +77,16 @@ screen under `screens/`, goldens + full smoke green with no behavior
 change. Push grouping: A1+A2, A3, A4, A5, A6 (5 pushes).
 
 **Status 2026-12-13 (front/back first, features later):** A2 part (1)
-done — `core.LocarisApplication` moved to `com.locaris.nodes`, backend
-composition packed into `nodes.BackendSession`, and the node classes
-themselves (`Single`, `Decentralized`, `Centralized`) implement
-`nodes.NodeBackend` (the one shared UI depends only on that interface;
-per-mode divergence lives in each node/`ModeStores`, never in the
-frontend). No per-node wrapper classes, no `SessionBackend`, no
-`TUIBackend.java`. `LocarisTui`'s primary constructor takes a
-`NodeBackend` (legacy 14-arg constructor delegates via a session, for
-the test harness); `run()`/lifecycle/backup go through the backend.
+done — backend composition packed into a `BackendSession` record
+nested in `modules.LocarisApplication`, and the node classes
+themselves (`Single`, `Decentralized`, `Centralized` — the only three
+files in `nodes/`) implement `modules.NodeBackend` (the one shared UI
+depends only on that interface; per-mode divergence lives in each
+node/`ModeStores`, never in the frontend). No per-node wrapper
+classes, no `SessionBackend`, no `TUIBackend.java`.
+`LocarisTui`'s primary constructor takes a `NodeBackend` (legacy
+14-arg constructor delegates via a session, for the test harness);
+`run()`/lifecycle/backup go through the backend.
 A2 part (2) `ScreenContext` is deferred to A3 (it exists to serve
 extracted screens; building it before any screen moves would be dead
 code). A1/A3–A6 not started — no feature/screen moves in this step,

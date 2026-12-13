@@ -1,7 +1,10 @@
-package com.locaris.nodes;
+package com.locaris.modules;
 
 import com.locaris.Config;
 import com.locaris.core.DemoDataSeeder;
+import com.locaris.nodes.Centralized;
+import com.locaris.nodes.Decentralized;
+import com.locaris.nodes.Single;
 import com.locaris.modules.Logs;
 import com.locaris.modules.Storage;
 import com.locaris.modules.auth.AuthenticationService;
@@ -54,6 +57,37 @@ public final class LocarisApplication implements AutoCloseable {
 
     private static Thread.UncaughtExceptionHandler shutdownRaceHandler;
     private static Thread.UncaughtExceptionHandler previousUncaughtExceptionHandler;
+
+    /**
+     * Composed backend bundle (folded in from the former
+     * {@code nodes/BackendSession.java} during consolidation): the
+     * store, services, and sync provider for one running node,
+     * wrapped by that node's own backend class before the frontend
+     * sees it as a {@link NodeBackend}.
+     */
+    public record BackendSession(
+            Config config,
+            RecordStore store,
+            Storage localStorage,
+            SyncStatusProvider syncProvider,
+            AuthenticationService authentication,
+            PatientService patients,
+            ShelfService shelves,
+            ArchiveService archive,
+            CirculationService circulation,
+            DashboardService dashboard,
+            EmployeeService employees,
+            PolicyService policies,
+            NotificationService notifications,
+            MissingService missing,
+            RequestService requests,
+            BarcodeService barcodes
+    ) implements NodeBackend {
+        @Override
+        public String mode() {
+            return config.mode;
+        }
+    }
 
     private LocarisApplication(Config config, NodeBackend backend, AutoCloseable syncLifecycle) {
         this.config = config;

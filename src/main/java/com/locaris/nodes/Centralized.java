@@ -1,6 +1,8 @@
 package com.locaris.nodes;
 
 import com.locaris.Config;
+import com.locaris.modules.LocarisApplication;
+import com.locaris.modules.NodeBackend;
 import com.locaris.modules.Storage;
 import com.locaris.modules.auth.AuthenticationService;
 import com.locaris.services.ArchiveService;
@@ -30,9 +32,9 @@ import java.util.Objects;
  * {@link NodeBackend} exactly as it runs against Single/Decentralized.
  */
 public final class Centralized implements NodeBackend {
-    private final BackendSession session;
+    private final LocarisApplication.BackendSession session;
 
-    public Centralized(BackendSession session) {
+    public Centralized(LocarisApplication.BackendSession session) {
         this.session = Objects.requireNonNull(session, "session");
         if (session.localStorage() != null) {
             throw new IllegalArgumentException(

@@ -1,6 +1,6 @@
 package com.locaris.core;
 
-import com.locaris.nodes.LocarisApplication;
+import com.locaris.modules.LocarisApplication;
 import org.junit.jupiter.api.Test;
 
 import java.util.concurrent.RejectedExecutionException;

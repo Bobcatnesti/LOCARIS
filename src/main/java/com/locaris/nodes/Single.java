@@ -1,6 +1,8 @@
 package com.locaris.nodes;
 
 import com.locaris.Config;
+import com.locaris.modules.LocarisApplication;
+import com.locaris.modules.NodeBackend;
 import com.locaris.modules.Storage;
 import com.locaris.modules.auth.AuthenticationService;
 import com.locaris.services.ArchiveService;
@@ -27,9 +29,9 @@ import java.util.Objects;
  * centralized-client backends — there are no per-mode wrapper types.
  */
 public final class Single implements NodeBackend {
-    private final BackendSession session;
+    private final LocarisApplication.BackendSession session;
 
-    public Single(BackendSession session) {
+    public Single(LocarisApplication.BackendSession session) {
         this.session = Objects.requireNonNull(session, "session");
         if (session.syncProvider() != null) {
             throw new IllegalArgumentException(
