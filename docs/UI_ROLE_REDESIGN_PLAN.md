@@ -3,7 +3,7 @@
 **Saved:** 2026-12-13
 **Status:** Approved direction; **Phase 1 (Logs rename) and Phase 2
 (role workspaces + D8–D10 service changes) implemented 2026-12-13** —
-`mvn -o clean verify`: 146 tests, 0 failures. Demo dataset scaled down
+`mvn -o clean verify`: 147 tests, 0 failures. Demo dataset scaled down
 the same day (78 employees / 100 folders).
 **§5.0 verified role-capability list locked 2026-12-13** (service-enforced
 today). Three follow-up decisions locked the same day (D8–D10, §10.6–§10.8
@@ -629,6 +629,19 @@ here. No screen/service changes.
 
 **Done when:** a second machine/process can run against a master; failover
 behavior documented and tested at the store level.
+**Status 2026-12-13:** master/client done; election/failover remains the
+open gate. `CentralServer` (authoritative local Storage, newline-JSON
+wire protocol, thread-per-client) + `RemoteRecordStore` client
+(`SyncStatusProvider` too: ping = syncNow) composed via `RemoteMode`;
+master role (`LOCARIS_CENTRALIZED_ROLE=master`) blocks serving with no
+TUI, client role runs the full role UI against the master (demo seeding
+skipped for clients — seed the master's data dir instead; shutdown
+backup skipped — the master backs up). Old `modules/network` stubs
+(`Communication`, `Sync`, `Replication`, `Transport`, `PingPong`)
+deleted; `PortChecker` kept for the master's bind pre-check.
+`CentralizedStoreTest` (1, real loopback socket) green; 147 tests
+total. **Not implemented (documented gate):** master election,
+failover/reconnect, wire authentication/encryption — trusted LAN only.
 
 ---
 
@@ -684,4 +697,4 @@ behavior documented and tested at the store level.
 - [x] **Phase 4** — Per-role dashboard queries (landed in Phase 2 per D10), unverified-clinical notice (Phase 2), docs + screenshots (2026-12-13: header profile line at tall heights, USER_GUIDE roles section, `docs/screenshots/10-role-*-120x34.txt` per role)
 - [x] **Phase 5** — Sync seams: composition, `SyncStatus`, reserved Sync slot, config (2026-12-13)
 - [x] **Phase 6** — Decentralized JGit store + sync, layout POC gate, two-node tests (2026-12-13; whole-list JSON chosen, JGit 7.8.1)
-- [ ] **Phase 7** — Centralized remote store (design gate first)
+- [x] **Phase 7** — Centralized remote store (2026-12-13 master/client done; election/failover/authenticated transport remain a documented future gate)

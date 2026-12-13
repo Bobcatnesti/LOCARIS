@@ -6,7 +6,7 @@
 
 ## Result
 
-`BUILD SUCCESS` — **146 tests run, 0 failures, 0 errors, 0 skipped**. The shaded
+`BUILD SUCCESS` — **147 tests run, 0 failures, 0 errors, 0 skipped**. The shaded
 package `target/locaris-1.0-SNAPSHOT.jar` is produced with
 `com.locaris.Main` as the manifest main class.
 
@@ -35,9 +35,10 @@ package `target/locaris-1.0-SNAPSHOT.jar` is produced with
 | `LocarisTuiSmokeTest` | 30 | Login frame, sign-in/navigation, patient rollback on bad folder, delete confirmation, employee creation, policy form shortcut (`Alt+P`), missing dashboard/inbox shortcuts, request queue + label export (`b`, `q`), archive candidates approval (`Alt+A`, Space-select, approve selected/all), future-date-of-birth patient-edit rejection, scanned-number search, per-role workspaces (Doctor/Clerk/Admin menus, cards, shortcuts), sync status slot, rendering at 80×24 and 120×34 with no line wider than the terminal |
 | `SingleInstanceLockTest` | 2 | Single-instance lock per data directory (second acquire fails clearly; reacquire after release works) |
 | `ShutdownRaceGuardTest` | 5 | tui4j command-executor shutdown race guard: only the late-resize `RejectedExecutionException` from `CommandExecutor` on exit is suppressed |
+| `CentralizedStoreTest` | 1 | Centralized Phase 7 loopback: client writes/reads/config JSON/audit/stamps over a real socket against the master's authoritative Storage |
 | `JGitDecentralizedTest` | 2 | Decentralized JGit mode (Phase 6): two nodes sync whole-list JSON through a bare file remote, same-file edits surface as conflicts, local-only commit |
 | `ConfigDataModeTest` | 12 | `LOCARIS_DATA_MODE` parsing: production default, demo accepted case-insensitively, unknown values rejected, plus env parsing for blank mode (`single`), trimmed/blank data dir, debug truthy spellings, blank/trimmed port (default 6403), sync interval/git-remote/peers/centralized-role parsing, ModeStores single composition |
-| **Total** | **146** | |
+| **Total** | **147** | |
 
 ## Manual acceptance script mapping
 

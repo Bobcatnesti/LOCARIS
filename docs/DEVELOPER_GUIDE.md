@@ -130,7 +130,11 @@ src/main/java/com/locaris/
 │   ├── Storage.java              local JSON, JSONL, atomic writes, backups
 │   ├── Logs.java                 append-only application log helper
 │   ├── auth/                     login, registration, recovery, password hashing
-│   └── network/                  PortChecker only; remaining classes are placeholders
+│   └── network/                  PortChecker (master bind check only)
+├── sync/
+│   ├── SyncStatus(Provider).java sync snapshot seam for the Sync screen
+│   ├── jgit/                     JGitRecordStore + JGitSyncService (decentralized)
+│   └── remote/                   CentralServer (master) + RemoteRecordStore (client)
 ├── services/                     business operations and validation at domain boundary
 ├── tui/                           TUI4J model, keyboard event routing, rendering, styles
 ├── identity/UuidGenerator.java   UUID generation
@@ -353,11 +357,12 @@ Define or extend a model only for persisted/domain state. Put rules and persiste
 
 Implement `RecordStore` for the needed persistence operations and inject it into services. `Storage` is currently more capable than the minimal interface because it also handles initialization, event reads, paths, and backups; avoid depending on concrete-only methods in new business logic. If the interface grows, keep local storage behavior stable and cover each implementation with shared contract tests.
 
-### Future Centralized/Decentralized modes
+### Centralized/Decentralized modes
 
-`nodes/Centralized.java`, `nodes/Decentralized.java`, and several `modules/network` classes are only stubs. `PortChecker` merely tests whether a socket can bind; it does not implement transport, discovery, synchronization, authentication over a network, leader election, conflict handling, or replication. Do not enable those modes for real work.
+Both modes now compose through `storage/ModeStores` behind the same services (see `docs/UI_ROLE_REDESIGN_PLAN.md` Phases 5–7):
 
-For future work, define explicit repository/transport/synchronization interfaces and consistency/error semantics before implementing networking. Keep local mode usable without network dependencies. JGit is not in `pom.xml` and should remain isolated in a future sync adapter if versioned replication is selected; do not add it to local storage.
+- **Decentralized** (`LOCARIS_MODE=decentralized`): `sync/jgit` — `JGitRecordStore` delegates to local `Storage` in a git working tree (whole-list JSON); `JGitSyncService` commits, fetches/merges, pushes to `LOCARIS_GIT_REMOTE` (bare `file://` remote works; blank = local-only). JGit 7.8.x is in `pom.xml` and referenced only from `sync/jgit` (8.x needs Java 25). Conflicts surface in the Sync screen status.
+- **Centralized** (`LOCARIS_MODE=centralized`): master role (`LOCARIS_CENTRALIZED_ROLE=master`, the default) runs `sync/remote/CentralServer` over its local Storage and serves no TUI; client role connects with `RemoteRecordStore` to `LOCARIS_MASTER_HOST`/`LOCARIS_MASTER_PORT`. The wire protocol is newline-delimited JSON (`readList`/`writeList`/`appendEvent(s)`/`recordStamp`/`readJson`/`writeJson`/`ping`). There is **no authentication, election, or failover yet** — a stopped master stops clients (they fail loudly); treat both network modes as trusted-LAN only. `PortChecker` remains only for the master's bind pre-check; the old `modules/network` stub classes were removed.
 
 ## 13. Troubleshooting checklist
 
