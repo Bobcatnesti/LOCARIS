@@ -41,6 +41,16 @@ public final class Config {
     public final int masterPort;
     /** Shared centralized wire token (blank = none; required for non-loopback masters). */
     public final String masterToken;
+    /** TLS keystore for a centralized master (blank = no TLS listener). */
+    public final String tlsKeystore;
+    /** Password for {@link #tlsKeystore}. */
+    public final String tlsKeystorePassword;
+    /** TLS truststore for a centralized client (blank = JVM defaults). */
+    public final String tlsTruststore;
+    /** Password for {@link #tlsTruststore}. */
+    public final String tlsTruststorePassword;
+    /** Explicit acknowledgement allowing plaintext centralized traffic on non-loopback addresses. */
+    public final boolean allowPlaintext;
     private final boolean dataDirConfigured;
     private final Function<String, String> envLookup;
 
@@ -84,6 +94,11 @@ public final class Config {
                 ? this.nodeIp : configuredMasterHost;
         this.masterPort = parsePort(envTrimmed("LOCARIS_MASTER_PORT"));
         this.masterToken = parseMasterToken(envTrimmed("LOCARIS_MASTER_TOKEN"));
+        this.tlsKeystore = parseMasterToken(envTrimmed("LOCARIS_TLS_KEYSTORE"));
+        this.tlsKeystorePassword = parseMasterToken(envTrimmed("LOCARIS_TLS_KEYSTORE_PASSWORD"));
+        this.tlsTruststore = parseMasterToken(envTrimmed("LOCARIS_TLS_TRUSTSTORE"));
+        this.tlsTruststorePassword = parseMasterToken(envTrimmed("LOCARIS_TLS_TRUSTSTORE_PASSWORD"));
+        this.allowPlaintext = parseDebug(envTrimmed("LOCARIS_ALLOW_PLAINTEXT"));
     }
 
     /** Reads an environment value once, trimmed; null when unset. */

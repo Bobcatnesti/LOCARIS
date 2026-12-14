@@ -36,6 +36,7 @@ public final class RemoteRecordStore implements RecordStore, SyncStatusProvider,
     private final int port;
     private final String nodeId;
     private final String tokenHashHex;
+    private final javax.net.ssl.SSLSocketFactory tlsFactory;
     private final ObjectMapper mapper;
     private final Object lock = new Object();
     private final int readTimeoutMillis;
@@ -47,19 +48,25 @@ public final class RemoteRecordStore implements RecordStore, SyncStatusProvider,
     private volatile String lastError = "";
 
     public RemoteRecordStore(String host, int port, String nodeId) throws IOException {
-        this(host, port, nodeId, 30_000, "");
+        this(host, port, nodeId, 30_000, "", null);
     }
 
     RemoteRecordStore(String host, int port, String nodeId, int readTimeoutMillis) throws IOException {
-        this(host, port, nodeId, readTimeoutMillis, "");
+        this(host, port, nodeId, readTimeoutMillis, "", null);
     }
 
     RemoteRecordStore(String host, int port, String nodeId, int readTimeoutMillis, String masterToken)
             throws IOException {
+        this(host, port, nodeId, readTimeoutMillis, masterToken, null);
+    }
+
+    RemoteRecordStore(String host, int port, String nodeId, int readTimeoutMillis, String masterToken,
+                      javax.net.ssl.SSLSocketFactory tlsFactory) throws IOException {
         this.host = host;
         this.port = port;
         this.nodeId = nodeId;
         this.tokenHashHex = sha256Hex(masterToken == null ? "" : masterToken);
+        this.tlsFactory = tlsFactory;
         this.readTimeoutMillis = readTimeoutMillis;
         this.mapper = new ObjectMapper()
                 .registerModule(new JavaTimeModule())
@@ -70,11 +77,38 @@ public final class RemoteRecordStore implements RecordStore, SyncStatusProvider,
         this.lastSyncAt = Instant.now();
     }
 
+    /** Builds a client TLS factory from a JKS/PKCS12 truststore (B3). */
+    static javax.net.ssl.SSLSocketFactory clientTlsFactory(Path truststore, String password)
+            throws IOException {
+        try {
+            java.security.KeyStore ts = java.security.KeyStore.getInstance(
+                    java.security.KeyStore.getDefaultType());
+            try (var in = java.nio.file.Files.newInputStream(truststore)) {
+                ts.load(in, password.toCharArray());
+            }
+            var tmf = javax.net.ssl.TrustManagerFactory.getInstance(
+                    javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm());
+            tmf.init(ts);
+            var context = javax.net.ssl.SSLContext.getInstance("TLS");
+            context.init(null, tmf.getTrustManagers(), null);
+            return context.getSocketFactory();
+        } catch (Exception failure) {
+            if (failure instanceof IOException io) {
+                throw io;
+            }
+            throw new IOException("Failed to build TLS client factory from " + truststore
+                    + ": " + failure.getMessage(), failure);
+        }
+    }
+
     /** (Re)establishes the socket and streams. Caller holds {@link #lock} or is constructing. */
     private void connectLocked() throws IOException {
-        Socket connected = new Socket();
+        Socket connected = tlsFactory != null ? tlsFactory.createSocket() : new Socket();
         try {
             connected.connect(new java.net.InetSocketAddress(host, port), readTimeoutMillis);
+            if (connected instanceof javax.net.ssl.SSLSocket ssl) {
+                ssl.startHandshake();
+            }
             connected.setTcpNoDelay(true);
             // Bounded reads: a silent master must fail in bounded time
             // instead of wedging the UI thread forever (audit C4).

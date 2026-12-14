@@ -4,6 +4,8 @@ import com.locaris.Config;
 import com.locaris.storage.ModeStores;
 
 import java.io.IOException;
+import java.net.InetAddress;
+import java.nio.file.Path;
 
 /** Centralized-client composition: a socket store to the master, no local storage. */
 public final class RemoteMode {
@@ -11,8 +13,19 @@ public final class RemoteMode {
     }
 
     public static ModeStores.Composed create(Config config) throws IOException {
+        javax.net.ssl.SSLSocketFactory tlsFactory = null;
+        if (!config.tlsTruststore.isBlank()) {
+            tlsFactory = RemoteRecordStore.clientTlsFactory(
+                    Path.of(config.tlsTruststore), config.tlsTruststorePassword);
+        } else if (!InetAddress.getByName(config.masterHost).isLoopbackAddress()
+                && !config.allowPlaintext) {
+            throw new IOException("TLS truststore (LOCARIS_TLS_TRUSTSTORE) or explicit "
+                    + "LOCARIS_ALLOW_PLAINTEXT=true is required for a non-loopback "
+                    + "centralized master (" + config.masterHost + ").");
+        }
         RemoteRecordStore store = new RemoteRecordStore(
-                config.masterHost, config.masterPort, config.nodeId, 30_000, config.masterToken);
+                config.masterHost, config.masterPort, config.nodeId, 30_000,
+                config.masterToken, tlsFactory);
         return new ModeStores.Composed(store, null, store, store);
     }
 }

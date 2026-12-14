@@ -48,7 +48,7 @@ Shared infrastructure:
   no real terminal needed. Style assertions compare ANSI opening codes
   (`TuiStyles.openingCode(...)`) when colours are emitted.
 
-166 tests total across 18 suites:
+167 tests total across 18 suites:
 
 | Suite | Tests | Area |
 |---|---:|---|
@@ -67,7 +67,7 @@ Shared infrastructure:
 | `LocarisTuiSmokeTest` | 30 | TUI model: rendering, keys, forms, overlays, scanned-number search, per-role workspaces |
 | `ShutdownRaceGuardTest` | 5 | tui4j shutdown-race suppression |
 | `SingleInstanceLockTest` | 2 | One running instance per data directory |
-| `CentralizedStoreTest` | 10 | Centralized client/server socket store loopback |
+| `CentralizedStoreTest` | 11 | Centralized client/server socket store loopback |
 | `JGitDecentralizedTest` | 5 | Decentralized JGit sync: two-node bare-remote exchange + conflict surfacing, local-only commit |
 | `ConfigDataModeTest` | 15 | `LOCARIS_DATA_MODE` (production vs demo) + mode/data-dir/debug/port env parsing, sync/centralized env parsing, ModeStores single composition |
 
@@ -268,7 +268,7 @@ The guard in `LocarisApplication` suppresses only tui4j's late-resize
 4. `conflictQuarantineKeepsStoreReadableAndTheirsResolutionConverges` — after a forced merge conflict the losing node stays readable (ours in tree, theirs sidecarred under `backups/conflicts/`), resolving theirs + syncing converges both nodes.
 5. `abortMergeRestoresPreMergeState` — aborting a merge clears MERGE_HEAD/sidecars and keeps the pre-merge content.
 
-### Centralized socket store — `CentralizedStoreTest` (10)
+### Centralized socket store — `CentralizedStoreTest` (11)
 
 1. `clientAndMasterShareOneAuthoritativeStoreOverSocket` — `RemoteRecordStore` write/read round-trips employees through a real loopback socket to the master's Storage (direct master-side read agrees), config JSON (`writeJson`/`readJson`) lands in the master's `config/policies.json`, audit events land in the master's audit stream, record stamps change after writes, and `syncNow()` ping refreshes the status snapshot.
 2. `centralizedClientBackendIsTheCentralizedNodeItself` — a centralized-client `LocarisApplication` exposes a `Centralized` instance as its `NodeBackend` (mode `centralized`, store-only, sync provider pings the master).
@@ -283,6 +283,8 @@ The guard in `LocarisApplication` suppresses only tui4j's late-resize
 
 9. `tokenAuthRejectsWrongTokenAndAcceptsRightToken` — a token-protected master rejects wrong/empty-token clients at handshake and accepts the right token.
 10. `nonLoopbackMasterWithoutTokenIsRefused` — a non-loopback master without `LOCARIS_MASTER_TOKEN` refuses to start.
+
+11. `tlsMasterServesTlsClientsAndRefusesPlaintextNonLoopback` — non-loopback plaintext masters refuse to start without TLS/ack; a keytool-generated TLS master rejects plaintext clients and serves TLS clients end to end.
 
 ### Config / environment parsing — `ConfigDataModeTest` (15)
 

@@ -206,6 +206,13 @@ whatever a client sends. Concretely:
 Push grouping: B1, B2, B3-spike (doc), B3-impl, B4-doc, B5. B4
 implementation only after its doc is reviewed.
 
+**Status 2026-12-13: B1+B2+B3 done.** B1 resilience (reconnect,
+protocol v1, bounded pool, master shutdown backup), B2 token
+handshake (required off-loopback), B3 decision implemented as planned:
+TLS via env keystore/truststore with plaintext loopback-only unless
+`LOCARIS_ALLOW_PLAINTEXT=true` is explicitly acknowledged on either
+side. B4 (failover ADR/runbook) and B5 remain open.
+
 ---
 
 ## Problem 4 — Minor residuals (bundle last)

@@ -304,6 +304,51 @@ class CentralizedStoreTest {
     }
 
     @Test
+    void tlsMasterServesTlsClientsAndRefusesPlaintextNonLoopback() throws Exception {
+        // Non-loopback plaintext refusal (token set, TLS off, no ack).
+        Storage refusedStorage = new Storage(root.resolve("master-tls-refused"));
+        refusedStorage.initialize();
+        CentralServer refused = new CentralServer(refusedStorage,
+                InetAddress.getByName("0.0.0.0"), 0, "tok", null, false);
+        java.io.IOException refusal = assertThrows(java.io.IOException.class, refused::start);
+        assertTrue(refusal.getMessage().contains("TLS"), refusal.getMessage());
+        refused.close();
+
+        Path keystore = root.resolve("tls/keystore.jks");
+        Files.createDirectories(keystore.getParent());
+        String keytool = Path.of(System.getProperty("java.home"), "bin", "keytool").toString();
+        Process generation = new ProcessBuilder(keytool, "-genkeypair", "-alias", "locaris",
+                "-keyalg", "RSA", "-keysize", "2048", "-validity", "365", "-dname", "CN=localhost",
+                "-keystore", keystore.toString(), "-storetype", "JKS",
+                "-storepass", "testpass", "-keypass", "testpass")
+                .redirectErrorStream(true).start();
+        String keytoolOut = new String(generation.getInputStream().readAllBytes(),
+                java.nio.charset.StandardCharsets.UTF_8);
+        assertEquals(0, generation.waitFor(), keytoolOut);
+
+        Path masterDir = root.resolve("master-tls");
+        Storage masterStorage = new Storage(masterDir);
+        masterStorage.initialize();
+        CentralServer server = new CentralServer(masterStorage, InetAddress.getLoopbackAddress(), 0,
+                "tok", CentralServer.serverTlsFactory(keystore, "testpass"), false);
+        server.start();
+        try {
+            assertThrows(java.io.IOException.class, () -> new RemoteRecordStore(
+                    "127.0.0.1", server.port(), "plain-client", 5_000, "tok", null),
+                    "Plaintext clients must fail against a TLS master");
+            var clientFactory = RemoteRecordStore.clientTlsFactory(keystore, "testpass");
+            try (RemoteRecordStore client = new RemoteRecordStore(
+                    "127.0.0.1", server.port(), "tls-client", 5_000, "tok", clientFactory)) {
+                client.writeList(Storage.EMPLOYEES, List.of(employee("e1", "admin")));
+                assertEquals(List.of("admin"), client.readList(Storage.EMPLOYEES, Employee.class)
+                        .stream().map(Employee::username).toList());
+            }
+        } finally {
+            server.close();
+        }
+    }
+
+    @Test
     void nonLoopbackMasterWithoutTokenIsRefused() throws Exception {
         Storage storage = new Storage(root.resolve("master-notoken"));
         storage.initialize();

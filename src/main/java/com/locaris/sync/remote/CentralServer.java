@@ -39,6 +39,8 @@ public final class CentralServer implements AutoCloseable {
     private final InetAddress bind;
     private final int requestedPort;
     private final String expectedTokenHash;
+    private final javax.net.ssl.SSLServerSocketFactory tlsFactory;
+    private final boolean allowPlaintext;
     private final ObjectMapper mapper = new ObjectMapper();
     private ServerSocket serverSocket;
     private ExecutorService connections;
@@ -53,11 +55,41 @@ public final class CentralServer implements AutoCloseable {
 
     /** @param masterToken shared token (null/blank = loopback-only no-auth mode). */
     public CentralServer(Storage storage, InetAddress bind, int port, String masterToken) {
+        this(storage, bind, port, masterToken, null, bind.isLoopbackAddress());
+    }
+
+    public CentralServer(Storage storage, InetAddress bind, int port, String masterToken,
+                         javax.net.ssl.SSLServerSocketFactory tlsFactory, boolean allowPlaintext) {
         this.storage = storage;
         this.bind = bind;
         this.requestedPort = port;
         this.expectedTokenHash = masterToken == null || masterToken.isBlank()
                 ? null : RemoteRecordStore.sha256Hex(masterToken.trim());
+        this.tlsFactory = tlsFactory;
+        this.allowPlaintext = allowPlaintext;
+    }
+
+    /** Builds a master TLS factory from a JKS/PKCS12 keystore (B3). */
+    static javax.net.ssl.SSLServerSocketFactory serverTlsFactory(Path keystore, String password)
+            throws IOException {
+        try {
+            java.security.KeyStore ks = java.security.KeyStore.getInstance(java.security.KeyStore.getDefaultType());
+            try (var in = java.nio.file.Files.newInputStream(keystore)) {
+                ks.load(in, password.toCharArray());
+            }
+            var kmf = javax.net.ssl.KeyManagerFactory.getInstance(
+                    javax.net.ssl.KeyManagerFactory.getDefaultAlgorithm());
+            kmf.init(ks, password.toCharArray());
+            var context = javax.net.ssl.SSLContext.getInstance("TLS");
+            context.init(kmf.getKeyManagers(), null, null);
+            return context.getServerSocketFactory();
+        } catch (Exception failure) {
+            if (failure instanceof IOException io) {
+                throw io;
+            }
+            throw new IOException("Failed to build TLS server factory from " + keystore
+                    + ": " + failure.getMessage(), failure);
+        }
     }
 
     /** Blocking master entry point used by {@code nodes.Centralized} in master role. */
@@ -65,8 +97,10 @@ public final class CentralServer implements AutoCloseable {
         Storage storage = new Storage(config.dataDirectory());
         storage.initialize();
         InetAddress bind = InetAddress.getByName(config.nodeIp);
+        javax.net.ssl.SSLServerSocketFactory tlsFactory = config.tlsKeystore.isBlank() ? null
+                : serverTlsFactory(Path.of(config.tlsKeystore), config.tlsKeystorePassword);
         try (CentralServer server = new CentralServer(
-                storage, bind, config.nodePort, config.masterToken)) {
+                storage, bind, config.nodePort, config.masterToken, tlsFactory, config.allowPlaintext)) {
             server.start();
             Logs.log("Centralized master listening on " + config.nodeIp + ":" + server.port()
                     + " (data " + config.dataDirectory() + ")");
@@ -98,11 +132,23 @@ public final class CentralServer implements AutoCloseable {
             Logs.log("WARNING: Centralized master running WITHOUT a token on loopback only; "
                     + "set LOCARIS_MASTER_TOKEN before exposing this port.");
         }
+        // B3: plaintext is loopback-only unless explicitly acknowledged.
+        if (tlsFactory == null && !bind.isLoopbackAddress() && !allowPlaintext) {
+            throw new IOException("TLS (LOCARIS_TLS_KEYSTORE) or explicit "
+                    + "LOCARIS_ALLOW_PLAINTEXT=true is required for a non-loopback "
+                    + "centralized master (bind " + bind.getHostAddress() + ").");
+        }
+        if (tlsFactory == null && allowPlaintext && !bind.isLoopbackAddress()) {
+            Logs.log("WARNING: Centralized master running in PLAINTEXT on a non-loopback "
+                    + "address by explicit acknowledgement (LOCARIS_ALLOW_PLAINTEXT).");
+        }
         // One master per data directory (S2): without this, two masters
         // on different ports would race whole-file writes.
         instanceLock = LocarisApplication.acquireSingleInstanceLock(storage.getDataDirectory());
         try {
-            serverSocket = new ServerSocket(requestedPort, 50, bind);
+            serverSocket = tlsFactory != null
+                    ? tlsFactory.createServerSocket(requestedPort, 50, bind)
+                    : new ServerSocket(requestedPort, 50, bind);
         } catch (IOException bindFailure) {
             try {
                 instanceLock.close();
