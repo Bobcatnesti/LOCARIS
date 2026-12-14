@@ -705,30 +705,10 @@ public final class FailoverService implements AutoCloseable {
             if (!java.nio.file.Files.isRegularFile(auditPath)) {
                 return;
             }
-            long size = java.nio.file.Files.size(auditPath);
             // Never persist a mid-line offset: effective size is just past
             // the last complete newline (a snapshot racing an append must
             // not strand the follower mid-line).
-            if (size > 0) {
-                try (var raf = new java.io.RandomAccessFile(auditPath.toFile(), "r")) {
-                    long tailStart = Math.max(0, size - 8192);
-                    byte[] tail = new byte[(int) (size - tailStart)];
-                    raf.seek(tailStart);
-                    raf.readFully(tail);
-                    int lastNl = -1;
-                    for (int i = tail.length - 1; i >= 0; i--) {
-                        if (tail[i] == '\n') {
-                            lastNl = i;
-                            break;
-                        }
-                    }
-                    if (lastNl >= 0) {
-                        size = tailStart + lastNl + 1;
-                    } else if (tailStart == 0) {
-                        size = 0;
-                    }
-                }
-            }
+            long size = effectiveAuditSize(auditPath);
             String fid;
             if (size == 0) {
                 fid = "empty";
