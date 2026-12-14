@@ -1,6 +1,8 @@
 package com.locaris.tui;
 
 import com.locaris.models.Employee;
+import com.locaris.models.Patient;
+import com.locaris.models.Shelf;
 import com.locaris.modules.NodeBackend;
 
 import java.io.IOException;
@@ -61,5 +63,45 @@ public final class ScreenContext {
 
     public void setTableCursor(int cursor) {
         shell.tableCursor = cursor;
+    }
+
+    /** Live archive-candidate selection set owned by the shell. */
+    public java.util.Set<String> candidateSelection() {
+        return shell.candidateSelection;
+    }
+
+    // Form starters/deleters still owned by the shell until A5 extracts
+    // the form engine; screens delegate through here.
+
+    public void startPatientForm(Patient patient) throws IOException {
+        shell.startPatientForm(patient);
+    }
+
+    public void startShelfForm(Shelf shelf) throws IOException {
+        shell.startShelfForm(shelf);
+    }
+
+    public void startEmployeeForm(Employee employee) {
+        shell.startEmployeeForm(employee);
+    }
+
+    public void requestDeletePatient() throws IOException {
+        shell.requestDeletePatient();
+    }
+
+    public void requestDeleteShelf() throws IOException {
+        shell.requestDeleteShelf();
+    }
+
+    public void toggleSelectedEmployee() throws IOException {
+        shell.toggleSelectedEmployee();
+    }
+
+    public void restoreSelectedArchive() throws IOException {
+        shell.restoreSelected();
+    }
+
+    public void printSelectedLabel() throws IOException {
+        shell.printSelectedLabel();
     }
 }

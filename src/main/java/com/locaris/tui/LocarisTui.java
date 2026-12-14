@@ -23,8 +23,13 @@ import com.locaris.sync.SyncStatusProvider;
 import com.locaris.modules.auth.AuthenticationService;
 import com.locaris.modules.LocarisApplication;
 import com.locaris.modules.NodeBackend;
+import com.locaris.tui.screens.ArchiveScreen;
+import com.locaris.tui.screens.CandidatesScreen;
+import com.locaris.tui.screens.EmployeesScreen;
 import com.locaris.tui.screens.InboxScreen;
 import com.locaris.tui.screens.LogsScreen;
+import com.locaris.tui.screens.PatientsScreen;
+import com.locaris.tui.screens.ShelvesScreen;
 import com.locaris.tui.screens.SyncScreen;
 import com.locaris.services.ArchiveService;
 import com.locaris.services.BarcodeService;
@@ -145,7 +150,7 @@ public final class LocarisTui implements Model {
     private Overlay overlay = Overlay.NONE;
     private int missingTab;
     private boolean startupKeySeen;
-    private final Set<String> candidateSelection = new LinkedHashSet<>();
+    final Set<String> candidateSelection = new LinkedHashSet<>();
     private int extraTableRows;
     private boolean tableBuiltThisPass;
     private Map<String, String> patientNamesCache;
@@ -708,27 +713,12 @@ public final class LocarisTui implements Model {
                         requestDeleteFolder();
                     }
                 }
-                case SHELVES -> {
-                    if ("a".equals(key) || "n".equals(key)) startShelfForm(null);
-                    else if ("e".equals(key) || "enter".equals(key)) startShelfForm(selectedShelf());
-                    else if ("d".equals(key)) requestDeleteShelf();
-                }
-                case ARCHIVE -> {
-                    if ("r".equals(key)) restoreSelected();
-                    else if ("b".equals(key)) printSelectedLabel();
-                }
+                case SHELVES -> ShelvesScreen.handleKey(screenContext, key);
+                case ARCHIVE -> ArchiveScreen.handleKey(screenContext, key);
                 case REQUESTS -> handleRequestKey(key);
                 case LOGS -> LogsScreen.handleKey(screenContext, key);
-                case PATIENTS -> {
-                    if ("n".equals(key)) startPatientForm(null);
-                    else if ("enter".equals(key) || "e".equals(key)) startPatientForm(selectedPatient());
-                    else if ("d".equals(key)) requestDeletePatient();
-                }
-                case EMPLOYEES -> {
-                    if ("n".equals(key)) startEmployeeForm(null);
-                    else if ("enter".equals(key) || "e".equals(key)) startEmployeeForm(selectedEmployee());
-                    else if ("a".equals(key)) toggleSelectedEmployee();
-                }
+                case PATIENTS -> PatientsScreen.handleKey(screenContext, key);
+                case EMPLOYEES -> EmployeesScreen.handleKey(screenContext, key);
                 case SYNC -> SyncScreen.handleKey(screenContext, key);
                 default -> {
                 }
@@ -763,7 +753,7 @@ public final class LocarisTui implements Model {
         try {
             if (overlay == Overlay.MISSING) handleMissingKey(key);
             else if (overlay == Overlay.REQUESTS) handleRequestKey(key);
-            else if (overlay == Overlay.CANDIDATES) handleCandidateKey(key);
+            else if (overlay == Overlay.CANDIDATES) CandidatesScreen.handleKey(screenContext, key);
             else InboxScreen.handleKey(screenContext, key);
         } catch (Exception error) {
             showError(error.getMessage());
@@ -838,60 +828,11 @@ public final class LocarisTui implements Model {
         tableCursor = 0;
     }
 
-    private void handleCandidateKey(String key) throws IOException {
-        if (!Roles.canArchive(user)) {
-            showError("Records Officer or Administrator access is required to review archive candidates.");
-            return;
-        }
-        if ("space".equals(key) || " ".equals(key)) {
-            FolderRecord folder = selectedCandidate();
-            if (folder == null) {
-                showError("There are no archive candidates.");
-                return;
-            }
-            if (!candidateSelection.remove(folder.id())) candidateSelection.add(folder.id());
-            return;
-        }
-        if ("a".equals(key) || "enter".equals(key)) {
-            approveCandidates(false);
-            return;
-        }
-        if ("p".equals(key)) {
-            approveCandidates(true);
-        }
-    }
 
-    private void approveCandidates(boolean all) throws IOException {
-        List<FolderRecord> rows = candidateRows();
-        List<String> ids = new ArrayList<>();
-        if (all) {
-            rows.forEach(folder -> ids.add(folder.id()));
-        } else if (!candidateSelection.isEmpty()) {
-            ids.addAll(candidateSelection);
-        } else {
-            FolderRecord selected = selectedCandidate();
-            if (selected != null) ids.add(selected.id());
-        }
-        if (ids.isEmpty()) {
-            showError("Select at least one archive candidate.");
-            return;
-        }
-        var approved = archive.approveCandidates(user, ids);
-        Map<String, FolderRecord> beforeById = new HashMap<>();
-        rows.forEach(folder -> beforeById.put(folder.id(), folder));
-        for (FolderRecord folder : approved) {
-            circulation.archiveEvent(beforeById.getOrDefault(folder.id(), folder), folder, user.username());
-        }
-        candidateSelection.clear();
-        tableCursor = 0;
-        showSuccess(approved.size() + " folder" + (approved.size() == 1 ? "" : "s")
-                + " approved and moved to long-term archive.");
-    }
 
-    private FolderRecord selectedCandidate() throws IOException {
-        List<FolderRecord> rows = candidateRows();
-        return rows.isEmpty() ? null : rows.get(Math.min(tableCursor, rows.size() - 1));
-    }
+
+
+
 
     private List<FolderRecord> candidateRows() throws IOException {
         return archive.candidates();
@@ -1260,7 +1201,7 @@ public final class LocarisTui implements Model {
         exitFolderForm();
     }
 
-    private void printSelectedLabel() throws IOException {
+    void printSelectedLabel() throws IOException {
         FolderRecord folder = currentScreenId() == ScreenId.ARCHIVE
                 ? selectedArchive() : selectedFolderForFind();
         if (folder == null) {
@@ -1312,7 +1253,7 @@ public final class LocarisTui implements Model {
         createFields(labels, placeholders, values);
     }
 
-    private void startEmployeeForm(Employee employee) {
+    void startEmployeeForm(Employee employee) {
         if (!Roles.canManageEmployees(user)) {
             if (formKind != FormKind.NONE) {
                 clearForm();
@@ -1392,7 +1333,7 @@ public final class LocarisTui implements Model {
         clearForm();
     }
 
-    private void startPatientForm(Patient patient) throws IOException {
+    void startPatientForm(Patient patient) throws IOException {
         if (!Roles.canManageFolders(user)) {
             if (formKind != FormKind.NONE) {
                 clearForm();
@@ -1424,7 +1365,7 @@ public final class LocarisTui implements Model {
         createFields(labels, placeholders, values);
     }
 
-    private void startShelfForm(Shelf shelf) {
+    void startShelfForm(Shelf shelf) {
         if (!Roles.canManageFolders(user)) {
             if (formKind != FormKind.NONE) {
                 clearForm();
@@ -2029,17 +1970,17 @@ public final class LocarisTui implements Model {
         } else if (overlay == Overlay.REQUESTS) {
             body = requestsBody();
         } else if (overlay == Overlay.CANDIDATES) {
-            body = candidatesBody();
+            body = CandidatesScreen.view(screenContext);
         } else {
             body = switch (currentScreenId()) {
             case FIND -> findBody();
             case CHECKOUT, RETURN, TRANSFER -> formBody();
-            case SHELVES -> shelvesBody();
-            case ARCHIVE -> archiveBody();
+            case SHELVES -> ShelvesScreen.view(screenContext);
+            case ARCHIVE -> ArchiveScreen.view(screenContext);
             case REQUESTS -> requestsBody();
             case LOGS -> LogsScreen.view(screenContext);
-            case PATIENTS -> patientsBody();
-            case EMPLOYEES -> employeesBody();
+            case PATIENTS -> PatientsScreen.view(screenContext);
+            case EMPLOYEES -> EmployeesScreen.view(screenContext);
             case SYNC -> SyncScreen.view(screenContext);
             };
         }
@@ -2218,20 +2159,9 @@ public final class LocarisTui implements Model {
         return body.toString();
     }
 
-    private String patientsBody() throws IOException {
-        refreshTable();
-        List<Patient> rows = patients.list();
-        return (rows.isEmpty() ? TuiStyles.HELP.render("No patients yet. Press n to add a patient and folder.") : tableView())
-                + "\n\n" + TuiStyles.keyHints("↑↓ select  n new  Enter edit  d delete  Esc menu");
-    }
 
-    private String employeesBody() throws IOException {
-        // Administrator-only screen: the workspace filter guarantees it.
-        refreshTable();
-        List<Employee> rows = employees.list();
-        return (rows.isEmpty() ? TuiStyles.HELP.render("No employees yet. Press n to create the first account.") : tableView())
-                + "\n\n" + TuiStyles.keyHints("↑↓ select  n new  Enter edit / verify  a activate/deactivate  Esc menu");
-    }
+
+
 
     private String missingBody() throws IOException {
         refreshTable();
@@ -2265,34 +2195,11 @@ public final class LocarisTui implements Model {
         return heading + "\n\n" + tableText + "\n\n" + TuiStyles.keyHints(hints);
     }
 
-    private String candidatesBody() throws IOException {
-        // Admin/Records Officer only: alt+a is gated and the menu is filtered.
-        refreshTable();
-        List<FolderRecord> rows = candidateRows();
-        String heading = TuiStyles.HEADING.render("Candidates: " + rows.size()
-                + "  ·  selected: " + candidateSelection.size()
-                + "  ·  inactive months: " + archive.inactiveMonths());
-        String tableText = rows.isEmpty()
-                ? TuiStyles.OK_STYLE.render("No folders meet the archive inactivity rule right now.")
-                : tableView();
-        return heading + "\n\n" + tableText + "\n\n"
-                + TuiStyles.keyHints("↑↓ select  space select  a approve selected  p approve all  Esc back");
-    }
 
-    private String shelvesBody() throws IOException {
-        refreshTable();
-        List<ShelfService.ShelfView> rows = shelves.views();
-        return (rows.isEmpty() ? TuiStyles.HELP.render("No shelves configured. Press n to add one.") : tableView())
-                + "\n\n" + TuiStyles.keyHints("↑↓ select  n new  Enter edit thresholds  d delete  Esc menu");
-    }
 
-    private String archiveBody() throws IOException {
-        refreshTable();
-        List<FolderRecord> rows = archive.list().stream().filter(FolderRecord::archived).toList();
-        return (rows.isEmpty() ? TuiStyles.HELP.render("No folders in long-term archive.") : tableView())
-                + "\n\n" + TuiStyles.keyHints("↑↓ select  r restore to original shelf  b label  Alt+A candidates  Esc menu")
-                + "\n" + TuiStyles.ARCHIVE_STYLE.render("* archived: searchable; restore before checkout");
-    }
+
+
+
 
 
 
@@ -2599,7 +2506,7 @@ public final class LocarisTui implements Model {
         return rows.isEmpty() ? null : rows.get(Math.min(tableCursor, rows.size() - 1));
     }
 
-    private void toggleSelectedEmployee() throws IOException {
+    void toggleSelectedEmployee() throws IOException {
         if (!Roles.canManageEmployees(user)) {
             showError("Administrator access is required to manage employee accounts.");
             return;
@@ -2636,7 +2543,7 @@ public final class LocarisTui implements Model {
         showSuccess(result.folderNumber() + " archived. It remains searchable and is marked *.");
     }
 
-    private void restoreSelected() throws IOException { restoreSelected(selectedArchive()); }
+    void restoreSelected() throws IOException { restoreSelected(selectedArchive()); }
 
     private void restoreSelected(FolderRecord folder) throws IOException {
         if (folder == null) { showError("Select an archived folder first."); return; }
@@ -2681,7 +2588,7 @@ public final class LocarisTui implements Model {
         noticeStyle = TuiStyles.WARN_STYLE;
     }
 
-    private void requestDeletePatient() throws IOException {
+    void requestDeletePatient() throws IOException {
         if (selectedPatient() == null) { showError("Select a patient first."); return; }
         pendingAction = PendingAction.DELETE_PATIENT;
         notice = "Press y to delete the selected patient or n to cancel.";
@@ -2696,7 +2603,7 @@ public final class LocarisTui implements Model {
         showSuccess("Shelf " + shelf.code() + " deleted.");
     }
 
-    private void requestDeleteShelf() throws IOException {
+    void requestDeleteShelf() throws IOException {
         if (selectedShelf() == null) { showError("Select a shelf first."); return; }
         pendingAction = PendingAction.DELETE_SHELF;
         notice = "Press y to delete the selected shelf or n to cancel.";
