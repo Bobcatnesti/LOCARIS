@@ -213,6 +213,34 @@ TLS via env keystore/truststore with plaintext loopback-only unless
 `LOCARIS_ALLOW_PLAINTEXT=true` is explicitly acknowledged on either
 side. B4 (failover ADR/runbook) and B5 remain open.
 
+**B4 ADR (2026-12-13) — manual standby, no automatic election yet.**
+Options considered: (1) *Manual standby (chosen):* a standby machine
+keeps a replicated copy of the master's data directory (file copy or
+the decentralized JGit machinery syncing the master dir); on primary
+failure the operator starts the master on the standby with the same
+token/TLS/material and repoints clients via `LOCARIS_MASTER_HOST`
+(or DNS). B1 reconnect makes clients recover once the new master is
+reachable at the configured address. No split-brain risk beyond
+operator error, no new protocol. (2) *Shared-storage lock leadership:*
+rejected — file locks over NFS/SMB are unreliable, and both nodes
+would race whole-file writes. (3) *Raft/consensus:* rejected as
+disproportionate for this system's scale and operational profile.
+Automatic election is revisited only if operators require it after
+living with the runbook. **Runbook:** (a) continuously mirror the
+master data dir to the standby (exclude `locaris.lock`, `logs/`);
+(b) on failure, confirm the old master is stopped (its instance lock
+released — a second master on the same dir is refused anyway);
+(c) start the master on the standby with the same `LOCARIS_MASTER_TOKEN`
+and TLS material; (d) point clients at the standby via
+`LOCARIS_MASTER_HOST` (or flip the DNS name it resolves to) — clients
+reconnect automatically on their next operation; (e) before resuming
+writes, verify on the Sync screen (`Alt+Y`) that the new master
+answers and record counts look sane.
+
+**B5 done (2026-12-13):** centralized Sync-screen action reads
+"ping master" (success: "Master reachable"); README documents seeding
+the master's data dir for client demos.
+
 ---
 
 ## Problem 4 — Minor residuals (bundle last)

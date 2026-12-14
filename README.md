@@ -246,7 +246,7 @@ Alternatively, generate the same demo dataset on demand without leaving producti
 mvn compile exec:java -Dexec.mainClass=com.locaris.core.DemoDataSeeder
 ```
 
-This creates a deterministic demo dataset: **78 employee accounts**, **12 shelves**, and **100 folders** (each with its own fictional patient; on-shelf, overdue, missing, claims, and archived), plus a seeded request queue. It preserves existing records and can be rerun safely; rerunning only fills missing records.
+This creates a deterministic demo dataset: **78 employee accounts**, **12 shelves**, and **100 folders** (each with its own fictional patient; on-shelf, overdue, missing, claims, and archived), plus a seeded request queue. It preserves existing records and can be rerun safely; rerunning only fills missing records. (Centralized demos: seed the *master's* data directory in Single demo mode first, then start the master — client-side seeding is skipped by design.)
 
 Demo logins (all account recovery code `recover123`, except the bootstrap admin):
 

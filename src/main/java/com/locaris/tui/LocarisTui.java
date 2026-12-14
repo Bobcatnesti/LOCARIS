@@ -724,7 +724,9 @@ public final class LocarisTui implements Model {
                         // No provider: nothing to do (screen is unreachable in that state).
                     } else if ("s".equals(key) && Roles.isAdmin(user)) {
                         syncProvider.syncNow();
-                        showSuccess("Sync completed: " + syncProvider.status().lastResult());
+                        showSuccess(("centralized".equals(syncProvider.status().mode())
+                                ? "Master reachable: " : "Sync completed: ")
+                                + syncProvider.status().lastResult());
                     } else if (Roles.isAdmin(user)) {
                         var files = syncProvider.conflictedFiles();
                         String selected = files.isEmpty() ? null
@@ -2363,9 +2365,11 @@ public final class LocarisTui implements Model {
             }
         }
         boolean admin = Roles.isAdmin(user);
+        // B5 polish: for a centralized client the action is a ping, not a sync.
+        String syncAction = "centralized".equals(status.mode()) ? "s ping master" : "s sync now";
         String hints = admin
-                ? (files.isEmpty() ? "s sync now  Esc menu"
-                        : "↑↓ select  o keep ours  t take theirs  a abort merge  s sync now  Esc menu")
+                ? (files.isEmpty() ? syncAction + "  Esc menu"
+                        : "↑↓ select  o keep ours  t take theirs  a abort merge  " + syncAction + "  Esc menu")
                 : (files.isEmpty() ? "Esc menu" : "↑↓ select  Esc menu");
         body.append("\n").append(TuiStyles.keyHints(hints));
         return body.toString();
