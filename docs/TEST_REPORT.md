@@ -6,7 +6,7 @@
 
 ## Result
 
-`BUILD SUCCESS` — **174 tests run, 0 failures, 0 errors, 0 skipped**. The shaded
+`BUILD SUCCESS` — **176 tests run, 0 failures, 0 errors, 0 skipped**. The shaded
 package `target/locaris-1.0-SNAPSHOT.jar` is produced with
 `com.locaris.Main` as the manifest main class.
 
@@ -39,8 +39,9 @@ package `target/locaris-1.0-SNAPSHOT.jar` is produced with
 | `CentralizedFailoverTest` | 4 | Automatic failover: candidate fallback, stale-epoch fencing, standby replication + promotion on leader loss, returning ex-master rejoins as replica, failover env parsing |
 | `SharedInstanceTest` | 3 | Concurrent instances on one data directory (shared owner): attached starter shares the owner's store, survives owner restart via endpoint re-read, same-JVM lock probing |
 | `JGitDecentralizedTest` | 5 | Decentralized JGit mode (Phase 6): two nodes sync whole-list JSON through a bare file remote, same-file edits surface as conflicts, local-only commit |
+| `JGitRemoteTransportTest` | 2 | Real-remote transports (C3 follow-through): clone+push over embedded SSH (public-key auth via ~/.ssh/config, git upload/receive-pack subprocess) and HTTPS (TLS + Basic auth via git http-backend, gzip request bodies handled); wrong-key and wrong-password clones refused. Live public HTTPS clone additionally verified manually 2026-12-14 against github.com (anonymous push correctly demanded credentials) |
 | `ConfigDataModeTest` | 15 | `LOCARIS_DATA_MODE` parsing: production default, demo accepted case-insensitively, unknown values rejected, plus env parsing for blank mode (`single`), trimmed/blank data dir, debug truthy spellings, blank/trimmed port (default 6403), sync interval/git-remote/peers/centralized-role parsing, ModeStores single composition |
-| **Total** | **174** | |
+| **Total** | **176** | |
 
 ## Manual acceptance script mapping
 
