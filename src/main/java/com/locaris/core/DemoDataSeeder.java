@@ -142,7 +142,7 @@ public final class DemoDataSeeder {
         }
         missing.applyLifecycle();
         synchronized (storage) {
-            seedClaims(storage, admin, policies.loadOrDefaults().claimValidityDays(), doctors);
+            seedClaims(storage, admin, policies.load().claimValidityDays(), doctors);
         }
         synchronized (storage) {
             seedRequests(storage, policies);
@@ -522,7 +522,7 @@ public final class DemoDataSeeder {
         boolean foldersDirty = false;
 
         Instant now = Instant.now();
-        Instant holdUntil = now.plus(policies.loadOrDefaults().reservationHoldHours(), ChronoUnit.HOURS);
+        Instant holdUntil = now.plus(policies.load().reservationHoldHours(), ChronoUnit.HOURS);
         List<RequestPriority> priorities = List.of(RequestPriority.EMERGENCY, RequestPriority.URGENT,
                 RequestPriority.ROUTINE);
         int eligibleSeen = 0;

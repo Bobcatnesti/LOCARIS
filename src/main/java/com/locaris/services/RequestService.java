@@ -327,7 +327,7 @@ public final class RequestService implements CirculationService.RequestHook {
             if (first.reserveOnReturn()) {
                 Instant until = first.reservedUntil();
                 if (first.status() != RequestStatus.RESERVED || until == null) {
-                    until = now.plus(policies.loadOrDefaults().reservationHoldHours(), ChronoUnit.HOURS);
+                    until = now.plus(policies.load().reservationHoldHours(), ChronoUnit.HOURS);
                     requests.set(firstIndex, first.withReservedUntil(until, now));
                     requestsChanged = true;
                     queueNotification(pendingNotifications, first.requesterEmployeeId(),
@@ -413,7 +413,7 @@ public final class RequestService implements CirculationService.RequestHook {
             }
         }
         String nextRunner = runner == null || runner.isBlank() ? request.runner() : Validation.optional(runner);
-        LocalDate due = LocalDate.now(clock).plusDays(policies.loadOrDefaults().loanDays());
+        LocalDate due = LocalDate.now(clock).plusDays(policies.load().loanDays());
         FolderRecord checkedOut = folder.clearMissingLifecycle().clearReservation().withState(
                 folder.archived(), folder.archiveBox(), FolderStatus.BORROWED, requester.displayName(),
                 request.department(), nextRunner, due, LocalDate.now(clock));

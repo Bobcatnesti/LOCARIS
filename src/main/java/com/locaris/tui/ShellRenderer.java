@@ -182,9 +182,7 @@ final class ShellRenderer {
             int footerLines = footer.split("\\R", -1).length;
             int rawFiller = shell.height - top.split("\\R", -1).length - footerLines - 1;
             int fillerRows = Math.max(0, rawFiller);
-            if (fillerRows > 0 && shell.forms.kind() == LocarisTui.FormKind.NONE && tables.tableBuiltThisPass()
-                    && tables.table() != null && tables.table().getRows() != null
-                    && tables.table().getRows().size() > tables.table().height()) {
+            if (fillerRows > 0 && shell.forms.kind() == LocarisTui.FormKind.NONE && tables.tableBuiltThisPass()) {
                 // Grow the table into the leftover rows first, so the space
                 // shows more records instead of sitting blank.
                 String grownBody;

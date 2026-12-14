@@ -87,9 +87,9 @@ public final class ArchiveService {
     }
 
     /** Configured inactivity window, defaulting to the documented six months. */
-    public int inactiveMonths() {
+    public int inactiveMonths() throws java.io.IOException {
         if (policies == null) return FALLBACK_INACTIVE_MONTHS;
-        return policies.loadOrDefaults().archiveInactiveMonths();
+        return policies.load().archiveInactiveMonths();
     }
 
     /**
@@ -109,7 +109,7 @@ public final class ArchiveService {
                 .toList();
     }
 
-    public boolean isCandidate(FolderRecord folder, Instant now) {
+    public boolean isCandidate(FolderRecord folder, Instant now) throws java.io.IOException {
         return isCandidate(folder, now, LocalDate.now(clock), inactiveMonths());
     }
 

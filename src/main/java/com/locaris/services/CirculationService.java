@@ -86,7 +86,7 @@ public final class CirculationService {
         }
         if (requestHook != null) requestHook.beforeCheckout(folder, who, actor);
         LocalDate due = dueDate == null
-                ? LocalDate.now(clock).plusDays(policies == null ? 3 : policies.loadOrDefaults().loanDays())
+                ? LocalDate.now(clock).plusDays(policies == null ? 3 : policies.load().loanDays())
                 : dueDate;
         FolderRecord updated = folder.clearMissingLifecycle().clearReservation().withState(folder.archived(), folder.archiveBox(),
                 FolderStatus.BORROWED, who, dept, Validation.optional(runner), due, LocalDate.now(clock));

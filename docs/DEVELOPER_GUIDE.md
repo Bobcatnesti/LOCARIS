@@ -369,7 +369,7 @@ Implement `RecordStore` for the needed persistence operations and inject it into
 Both modes now compose through `storage/ModeStores` behind the same services (see `docs/UI_ROLE_REDESIGN_PLAN.md` Phases 5–7):
 
 - **Decentralized** (`LOCARIS_MODE=decentralized`): `sync/jgit` — `JGitRecordStore` delegates to local `Storage` in a git working tree (whole-list JSON); `JGitSyncService` commits, fetches/merges, pushes to `LOCARIS_GIT_REMOTE` (bare `file://` remote works; blank = local-only). JGit 7.8.x is in `pom.xml` and referenced only from `sync/jgit` (8.x needs Java 25). Conflicts surface in the Sync screen status.
-- **Centralized** (`LOCARIS_MODE=centralized`): master role (`LOCARIS_CENTRALIZED_ROLE=master`, the default) runs `sync/remote/CentralServer` over its local Storage and serves no TUI; client role connects with `RemoteRecordStore` to `LOCARIS_MASTER_HOST`/`LOCARIS_MASTER_PORT`. The wire protocol is newline-delimited JSON (`readList`/`writeList`/`appendEvent(s)`/`recordStamp`/`readJson`/`writeJson`/`ping`). There is **no authentication, election, or failover yet** — a stopped master stops clients (they fail loudly); treat both network modes as trusted-LAN only. `PortChecker` remains only for the master's bind pre-check; the old `modules/network` stub classes were removed.
+- **Centralized** (`LOCARIS_MODE=centralized`): master role (`LOCARIS_CENTRALIZED_ROLE=master`, the default) runs `sync/remote/CentralServer` over its local Storage and serves no TUI; client role connects with `RemoteRecordStore` to `LOCARIS_MASTER_HOST`/`LOCARIS_MASTER_PORT` (or the ordered `LOCARIS_MASTER_HOSTS` failover list). The wire protocol is newline-delimited JSON (`hello`/`election`/`ping`, `readList`/`writeList`/`appendEvent(s)`/`recordStamp`/`pathStamp`/`readJson`/`writeJson`/`auditTail`), with a shared-token handshake (required off-loopback), optional TLS, optimistic-concurrency stamps on conditional writes, and automatic standby failover (`sync/remote/FailoverService`: replication, epoch fencing, quorum leases for >=3 voters — see `docs/ARCHITECTURE.md` §5). Treat plaintext mode as loopback/trusted-LAN only. `PortChecker` remains only for the master's bind pre-check; the old `modules/network` stub classes were removed.
 
 ## 13. Troubleshooting checklist
 
@@ -385,7 +385,7 @@ Both modes now compose through `storage/ModeStores` behind the same services (se
 | Folder creation reports unknown shelf | Create the shelf first and use its exact code (case-insensitive lookup). |
 | Shelf or patient deletion is refused | Move/delete dependent folders first; a shelf cannot be deleted while referenced. |
 | Overdue count seems unexpected | Only borrowed folders with due date before today count as overdue. |
-| Centralized client cannot connect / master unreachable | Clients fail loudly by design (no reconnect yet, FOLLOWUP B1). Check the master is running, `LOCARIS_MASTER_HOST`/`PORT` or the master's bind IP/port, and that the wire is a trusted LAN (no auth/TLS yet). |
+| Centralized client cannot connect / master unreachable | Clients reconnect automatically across `LOCARIS_MASTER_HOSTS` candidates and fence stale epochs; check the master/standby processes, hosts list, token match, and TLS truststore. The Sync screen (`Alt+Y`) shows the last error. |
 | Decentralized node holds a merge conflict | Resolve the conflicted JSON files in the data directory (or with git), then sync again; see FOLLOWUP C1/C2. |
 
 ## 14. Dependency notes
@@ -396,28 +396,24 @@ Keep dependency changes purposeful. Check that new libraries work on Java 21 and
 
 ## 15. Privacy and operational boundary
 
-This application indexes physical folders; it does not encrypt local files or provide a hardened multi-user security boundary. It stores names, contact data, notes, account hashes, and log history as local files — in Decentralized mode those files live in a git working tree and sync to the configured remote (private remotes only: the tree contains password hashes), and in Centralized client mode records travel over a plaintext LAN socket with no wire authentication (trusted LAN only until FOLLOWUP B2/B3 land). Use fictitious data for development. Before any real deployment, the organization must decide access controls, data retention, backup encryption, recovery testing, audit policy, and applicable privacy requirements. Never commit runtime data or credentials.
+This application indexes physical folders; it does not encrypt local files (at rest) or provide a hardened multi-user security boundary. It stores names, contact data, notes, account hashes, and log history as local files — in Decentralized mode those files live in a git working tree and sync to the configured remote (private remotes only: the tree contains password hashes), and in Centralized mode records travel over the wire with a shared-token handshake and optional TLS (plaintext is loopback-only unless explicitly acknowledged; see `docs/OPERATIONS.md` §5). Use fictitious data for development. Before any real deployment, the organization must decide access controls, data retention, backup encryption, recovery testing, audit policy, and applicable privacy requirements. Never commit runtime data or credentials.
 
 ## 16. TUI source-level method map
 
-Use this map when you need to find a behavior quickly. Method names refer to `src/main/java/com/locaris/tui/LocarisTui.java`.
+Use this map when you need to find a behavior quickly. Since the Problem-1 modular split, screen logic lives in `tui/screens/`, forms in `tui/forms/`, tables in `tui/TableBuilder.java`, frame rendering in `tui/ShellRenderer.java`, and key routing in `tui/KeyRouter.java`; `LocarisTui` is the thin shell.
 
-| Concern | Entry points/helpers | What to inspect when changing it |
+| Concern | Current home | What to inspect when changing it |
 |---|---|---|
-| TUI startup/resize | `init`, `update` | Window size handling, cursor blink command, key message extraction |
-| Login/register/recovery keys | `updateAuth`, `submitAuth`, `setupAuth`, `focusAuth` | Auth input count/order, masked fields, enter/tab behavior, error feedback |
-| Signed-in keyboard routing | `updateApplication`, `handleScreenKey` | Menu/content zone transitions, global shortcuts, per-screen commands |
-| Forms | `updateForm`, `startPatientForm`, `startShelfForm`, `startFolderForm`, `createFields`, `focusField` | Field order, defaults, cursor/focus, validation on submit |
-| Form submission | `submitForm`, `submitPatient`, `submitShelf`, `submitCheckout`, `submitReturn`, `submitTransfer` | Service calls, multi-step operations, success messages, error handling |
-| Table data | `currentRows`, `refreshTable`, `findFolders`, `logEntries` | Which service supplies rows, filtering and sorting, cursor reset |
-| Table appearance | `makeTable`, `fitColumns`, `resizeTable`, `folderRow`, `shelfRow`, `archiveRow` | Column sizing, clipping, row content and statuses |
-| Page rendering | `screenBody`, `findBody`, `patientsBody`, `shelvesBody`, `archiveBody`, `logsBody`, `formBody` | Page-specific content and empty/loading/error behavior |
-| Shared layout | `view`, `header`, `statsCards`, `statCard`, `menuBar`, `footer`, `panel` | Terminal-wide geometry, card layout, highlighted menu, keyboard hints |
-| Folder actions | `toggleArchiveSelected`, `archiveSelected`, `restoreSelected`, `markMissingSelected`, `remindSelected` | State transition plus matching log entry |
-| Deletion | `requestDelete*`, `deleteSelected*`, `pendingAction` handling | Confirmation before destructive action and service safeguards |
-| Formatting | `visibleWidth`, `renderFullWidth`, `fitRight`, `statusLabel`, `date` | ANSI-aware/terminal width, clipping, status labels, date display |
+| TUI startup/resize | `LocarisTui.init/update` (delegates to `KeyRouter`) | Window-size handling, blink forwarding, spurious-rune guard |
+| Key routing | `tui/KeyRouter.java` (`updateApplication`, `updateForm`, `updateOverlay`, `handleScreenKey`, Alt shortcuts, overlay openers, `submitForm` dispatch) | Menu/content-zone transitions, pending-confirm and dirty-discard guards |
+| Auth views | `tui/screens/AuthScreen.java` + shell `finishLogin` hand-back | Masked fields, enter/tab order, login completion |
+| Screens | `tui/screens/*.java` (`view`/`handleKey`/`rows` over `ScreenContext`) | Per-screen hints, keys, selection helpers, delete/archive actions |
+| Forms | `tui/forms/FormEngine.java` + per-kind form classes (`PatientForm`, `ShelfForm`, `EmployeeForm`, `PolicyForm`, `RequestForm`, `ReleaseForm`, `CirculationScreen` forms) | Field order/defaults, submit mapping by index, validation messages |
+| Tables | `tui/TableBuilder.java` (`refreshTable`, stamp cache, row builders, `findFolders`, status coloring) | Cache keys (must keep user/query/stamp components), column fitting |
+| Frame layout | `tui/ShellRenderer.java` (`view`, compact/ultra passes, grow pass) | Exact-fill geometry at 80x24/120x34, header/menu/footer composition |
+| Notices/pending confirms | shell `showSuccess/showError/clearNotice`, `ScreenContext.askConfirmation` | PendingAction flows (delete confirm, dirty discard) |
 
-The `MENU` list is the source of truth for horizontal menu order and number shortcuts. `currentRows()` maps only data-table screens to row lists. Check the selected index semantics before changing that list: code uses zero-based `screen` values while users see one-based key numbers. `setScreen()` has special form setup for Check out, Return, and Ward transfer, so moving those menu items or adding new form screens requires reviewing that switch too.
+The `ALL_SCREENS`/`visibleScreens()` role-filtered list in `LocarisTui` is the source of truth for menu order and number shortcuts (zero-based `screen` index vs one-based key numbers). `setScreen()` has special form setup for Check out, Return, and Ward transfer — review it when adding screens.
 
 The view is recomputed from current model state, and several rendering helpers read service data. Keep `view()` and body helpers side-effect free: do not write data, generate identifiers, or perform a domain transition while rendering. Mutations belong in update/action/submission paths.
 
@@ -430,7 +426,12 @@ Field order is significant because `submitPatient` and other submit methods cons
 | Login | username, password | `AuthenticationService.authenticate` |
 | Register | username, display name, role/department, password, recovery code | `AuthenticationService.register` |
 | Recover | username, recovery code, new password | `AuthenticationService.recover` |
-| Patient + folder | patient number, DOB, full name, phone, notes, folder number, shelf code | `PatientService` then `ArchiveService` |
+| Patient + folder | patient number, DOB, full name, phone, notes, folder number, shelf code, slot (optional) | `PatientService` then `ArchiveService` (folder first on edit) |
+| Employee (create) | username, full name, role, hospital ID, department, schedule, password, recovery code | `EmployeeService.create` |
+| Employee (edit) | full name, role, hospital ID, department, schedule, active (yes/no) | `EmployeeService.update` |
+| Policy | awaiting-confirmation days, missing-after days, claim-validity days, archive-inactive months, reservation-hold hours, reminder-cooldown hours, default cramped-at, default full-at, loan period | `PolicyService.update` |
+| Folder request | folder number, requester username, priority, ward/department, runner (optional), reserve when returned | `RequestService.create` |
+| Release hold | release reason | `RequestService.release` |
 | Shelf | shelf code, cramped threshold, full threshold | `ShelfService.create` or `update` |
 | Check out | folder number, borrower, ward/department, runner, due date | `CirculationService.checkout` |
 | Return | folder number, returned by | `CirculationService.returnFolder` |
@@ -444,7 +445,7 @@ Each individual JSON file replacement is designed to avoid a partially-written t
 
 For circulation, the service first updates the folder JSON, then appends a log entry to `logs.json`, then appends an event line to `audit.jsonl`. A process or disk failure between these operations can leave the folder state changed while one or both history records are absent. Similarly, failure appending the audit line occurs after the log file has been replaced. The current implementation surfaces such I/O errors but does not roll back all prior writes. This is a known consistency boundary to consider before using the app where log history requires stronger audit guarantees.
 
-The `synchronized` keyword protects storage methods only inside one JVM instance. It does not protect against two LOCARIS processes sharing the same directory. Do not launch two instances against the same data directory. File replacement fallback behavior also depends on filesystem support; network-mounted or container overlay filesystems may have different durability properties. Atomic rename is not a substitute for backups or fsync-based durability guarantees.
+The `synchronized` keyword protects storage methods only inside one JVM instance. Two LOCARIS processes sharing one data directory are supported via the shared-owner loopback service (G2): the first starter owns and serves the store, later starters attach as clients, and every write is serialized on the owner's store (with optimistic-concurrency stamps on top). Do not bypass the owner by hand-editing record files while instances run. File replacement fallback behavior also depends on filesystem support; network-mounted or container overlay filesystems may have different durability properties. Atomic rename is not a substitute for backups or fsync-based durability guarantees.
 
 If stronger consistency is needed, do not patch a one-off rollback into the TUI. Introduce a well-defined operation boundary in the service/storage layer, decide recovery semantics, and test injected failures at each write step. Keep those changes isolated so the simple local store remains understandable.
 

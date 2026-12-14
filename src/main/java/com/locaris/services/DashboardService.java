@@ -67,7 +67,7 @@ public final class DashboardService {
             }
             List<FolderRecord> folders = storage.readList(Storage.FOLDERS, FolderRecord.class);
             PolicyService.Policies policy = policies == null
-                    ? PolicyService.defaultValues() : policies.loadOrDefaults();
+                    ? PolicyService.defaultValues() : policies.load();
             LocalDate today = LocalDate.now(clock);
             Instant now = clock.instant();
             java.util.Map<String, String> requesterByRequestId = new java.util.HashMap<>();
@@ -116,13 +116,23 @@ public final class DashboardService {
     private String statsMemoKey() {
         try {
             PolicyService.Policies policy = policies == null
-                    ? PolicyService.defaultValues() : policies.loadOrDefaults();
-            return storage.recordStamp(Storage.FOLDERS) + "|"
-                    + storage.recordStamp(Storage.PATIENTS) + "|"
-                    + storage.recordStamp(Storage.SHELVES) + "|"
-                    + storage.recordStamp(Storage.REQUESTS) + "|"
+                    ? PolicyService.defaultValues() : policies.load();
+            String folders = storage.recordStamp(Storage.FOLDERS);
+            String patients = storage.recordStamp(Storage.PATIENTS);
+            String shelvesStamp = storage.recordStamp(Storage.SHELVES);
+            String requests = storage.recordStamp(Storage.REQUESTS);
+            // Null stamp = unknown freshness (RecordStore contract): never memoize then.
+            if (folders == null || patients == null || shelvesStamp == null || requests == null) {
+                return null;
+            }
+            // Clock parts: overdue/awaiting/reserved/candidate counts are
+            // time-derived; without them the memo would serve stale counts
+            // across midnight and claim/hold expiries.
+            return folders + "|" + patients + "|" + shelvesStamp + "|" + requests + "|"
+                    + LocalDate.now(clock) + "|"
+                    + clock.instant().truncatedTo(java.time.temporal.ChronoUnit.MINUTES) + "|"
                     + policy;
-        } catch (RuntimeException unavailable) {
+        } catch (java.io.IOException | RuntimeException unavailable) {
             return null;
         }
     }
@@ -130,7 +140,7 @@ public final class DashboardService {
     private DashboardStats computeStatsLocked() throws java.io.IOException {
         List<FolderRecord> folders = storage.readList(Storage.FOLDERS, FolderRecord.class);
         PolicyService.Policies policy = policies == null
-                ? PolicyService.defaultValues() : policies.loadOrDefaults();
+                ? PolicyService.defaultValues() : policies.load();
         LocalDate today = LocalDate.now(clock);
         Instant now = clock.instant();
         // Single pass over the folders (stats render on every frame; at

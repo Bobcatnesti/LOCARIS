@@ -268,8 +268,9 @@ public final class FailoverService implements AutoCloseable {
     /**
      * Deterministic promotion stagger (G5 audit): simultaneous claimants
      * usually time out together and could both flip to leader in the same
-     * instant. Sleeping an endpoint-derived stagger in [0, timeout/4)
-     * before claiming lets the earliest claimant flip first; callers then
+     * instant. Sleeping endpoint-derived staggers (two slices of up to
+     * timeout/2 each, re-probing between) before claiming lets the earliest
+     * claimant flip first; callers then
      * re-probe and adopt it instead of also claiming.
      */
     private boolean staggerBeforeClaim() {

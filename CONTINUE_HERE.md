@@ -59,11 +59,20 @@ chat context may be compacted at any time; md files are the durable memory.**
   policy stamp TTL on render path only (`loadOrDefaults` ×1000:
   597ms → ~1ms; `load()` correctness path unchanged), stamp-keyed
   dashboard stats memo (statsFor ×200: 1700ms → ~400–750ms across runs),
-  precompiled ANSI pattern in `TuiRender`, grow-pass skip when table rows
-  already fit, chunked `CentralServer.LineReader`. `tui.view` 120×34:
-  ~70ms → ~31–41ms/frame across runs (variance noted; same-order wins).
-  Semantics preserved (fsync durability untouched; OCC stamps exact).
-  Next: final audit confirmation over G6 range, then tag (item 4).
+  precompiled ANSI pattern in `TuiRender`, chunked
+  `CentralServer.LineReader`. `tui.view` 120×34: ~70ms → ~31–41ms/frame
+  across runs (variance noted; same-order wins). Semantics preserved
+  (fsync durability untouched; OCC stamps exact). G6 audit round then
+  fixed: dashboard memo is clock-complete + null-stamp-safe, mutation
+  paths use fresh `load()`, grow-skip reverted for exact display
+  semantics, static `readLineCapped` restored to leftover-preserving
+  char-wise form (production uses persistent `LineReader`).
+- **FINAL (2026-12-14):** documentation set completed
+  (`docs/ARCHITECTURE.md`, `docs/OPERATIONS.md`, README + developer-guide
+  refresh) and the **`v1.0` tag points at this commit**. Per owner
+  instruction this is the final push of the project as-is; revive via
+  `OPERATIONS.md` §13. Parked items (email/SMS, site-specific live
+  checks, literal golden suite) remain optional future work only.
 - **Owner order decision (2026-12-14):** optimization goes **LAST**, after
   items 1–4 below, because it rewrites the same hot code they touch and
   benchmarks only mean something on final code shape. Tag is final.

@@ -79,7 +79,7 @@ public final class MissingService {
         // Load each backing file once per pass instead of once per folder:
         // employees, notifications, and policies were previously re-read for
         // every folder, which dominated dashboard rendering time.
-        PolicyService.Policies policy = policies.loadOrDefaults();
+        PolicyService.Policies policy = policies.load();
         Map<String, Employee> employeeById = new LinkedHashMap<>();
         for (Employee employee : employees()) {
             employeeById.put(employee.id(), employee);
@@ -142,7 +142,7 @@ public final class MissingService {
     }
 
     public MissingView view(FolderRecord folder) throws IOException {
-        PolicyService.Policies policy = policies.loadOrDefaults();
+        PolicyService.Policies policy = policies.load();
         Map<String, Employee> employeeById = new LinkedHashMap<>();
         for (Employee employee : employees()) {
             employeeById.put(employee.id(), employee);
@@ -204,7 +204,7 @@ public final class MissingService {
     }
 
     private int applyLifecycleLocked() throws IOException {
-        PolicyService.Policies policy = policies.loadOrDefaults();
+        PolicyService.Policies policy = policies.load();
         LocalDate today = LocalDate.now(clock);
         Instant now = clock.instant();
         List<FolderRecord> folders = folders();
@@ -358,7 +358,7 @@ public final class MissingService {
             throw new SecurityException("This folder is not held by your account.");
         }
 
-        PolicyService.Policies policy = policies.loadOrDefaults();
+        PolicyService.Policies policy = policies.load();
         Instant now = clock.instant();
         Instant expires = now.plus(policy.claimValidityDays(), ChronoUnit.DAYS);
         FolderRecord claimed = folder.withClaim(claimant.id(), staff.username(), now, expires);
@@ -488,7 +488,7 @@ public final class MissingService {
         if (!recipient.active()) {
             throw new IllegalArgumentException("The reminder recipient is inactive.");
         }
-        PolicyService.Policies policy = policies.loadOrDefaults();
+        PolicyService.Policies policy = policies.load();
         Instant lastReminder = notifications.lastReminder(folder.folderNumber()).orElse(null);
         if (lastReminder != null
                 && lastReminder.plusSeconds(policy.reminderCooldownHours() * 3600L).isAfter(clock.instant())) {

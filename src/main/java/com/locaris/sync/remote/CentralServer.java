@@ -274,9 +274,32 @@ public final class CentralServer implements AutoCloseable {
      * single endless line (audit suspected #4).
      */
     static String readLineCapped(BufferedReader in, int maxChars) throws IOException {
-        // One-shot convenience (tests): leftover past the newline is lost.
-        // Connection handling uses a persistent LineReader instead.
-        return new LineReader(in).readLineCapped(maxChars);
+        // Char-by-char one-shot helper (tests): reads exactly to the
+        // newline, preserving any pipelined remainder in the caller's
+        // reader. Connection handling uses the persistent LineReader.
+        StringBuilder line = new StringBuilder();
+        boolean overflow = false;
+        int c;
+        while ((c = in.read()) != -1) {
+            if (c == '\n') {
+                break;
+            }
+            if (c == '\r') {
+                continue;
+            }
+            if (line.length() < maxChars) {
+                line.append((char) c);
+            } else {
+                overflow = true;
+            }
+        }
+        if (c == -1 && line.isEmpty() && !overflow) {
+            return null;
+        }
+        if (overflow) {
+            throw new IOException("Centralized request line exceeds " + maxChars + " characters");
+        }
+        return line.toString();
     }
 
     /**
