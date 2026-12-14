@@ -286,7 +286,11 @@ public final class FailoverService implements AutoCloseable {
      * (epoch >= minEpoch) or null to proceed; null+!running means closed.
      */
     private PeerState staggerAndRecheck(long minEpoch) {
-        long window = Math.max(1, timeoutMillis / 4);
+        // Two slices of up to timeout/2 each (G6c tuning): wider separation
+        // between simultaneous claimants so the second re-probe reliably
+        // observes the first flip; cost is up to one extra timeout of
+        // promotion latency in the worst case.
+        long window = Math.max(1, timeoutMillis / 2);
         String hash = RemoteRecordStore.sha256Hex(nodeId + "|" + endpointKey(bind, port));
         long[] slices = {
                 Math.floorMod(Integer.parseUnsignedInt(hash.substring(0, 8), 16), window),

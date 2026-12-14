@@ -50,7 +50,11 @@ chat context may be compacted at any time; md files are the durable memory.**
 - **G6b multi-process failover script** — DONE: `scripts/failover_smoke.py`
   spawns real jar master/standby processes, kills master, asserts standby
   promotion + returning ex-master rejoin without audit duplicates
-  (14/14 steps, manual run 2026-12-14; not in Maven CI). Next: G6c.
+  (14/14 steps, manual run 2026-12-14; not in Maven CI).
+- **G6c promotion tuning** — DONE: stagger slices widened to `timeout/2`
+  each (two rounds + re-probes; worst-case added latency one timeout).
+  Next: G6d optimization pass (benchmark-first, target ≥100ms saved on a
+  named bench; keep semantics — fsync/stamps/locks are load-bearing).
 - **Owner order decision (2026-12-14):** optimization goes **LAST**, after
   items 1–4 below, because it rewrites the same hot code they touch and
   benchmarks only mean something on final code shape. Tag is final.
