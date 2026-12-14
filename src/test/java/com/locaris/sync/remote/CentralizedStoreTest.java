@@ -382,6 +382,127 @@ class CentralizedStoreTest {
     }
 
     @Test
+    void auditTailDoesNotConsumeUnterminatedTail() throws Exception {
+        Path masterDir = root.resolve("master-audit-tail");
+        Storage masterStorage = new Storage(masterDir);
+        masterStorage.initialize();
+        CentralServer server = new CentralServer(masterStorage, InetAddress.getLoopbackAddress(), 0);
+        server.start();
+        RemoteRecordStore client = null;
+        try {
+            client = new RemoteRecordStore("127.0.0.1", server.port(), "tail-test");
+            client.appendEvent(Map.of("action", "AUDIT_ONE", "actor", "tail-test",
+                    "timestamp", Instant.now().toString()));
+            var first = client.readAuditTail(0, null);
+            assertEquals(1, first.path("lines").size());
+            String fileId = first.path("fileId").asText();
+            long completeEnd = first.path("nextOffset").asLong();
+            assertTrue(completeEnd > 0);
+
+            Path auditFile = masterDir.resolve("events/audit.jsonl");
+            Files.writeString(auditFile, "{\"action\":\"LATE\"", java.nio.file.StandardOpenOption.APPEND);
+            var partial = client.readAuditTail(completeEnd, fileId);
+            assertEquals(0, partial.path("lines").size(),
+                    "unterminated tail must not be consumed: " + partial);
+            assertEquals(completeEnd, partial.path("nextOffset").asLong());
+
+            Files.writeString(auditFile, ",\"actor\":\"tail-test\"}\n", java.nio.file.StandardOpenOption.APPEND);
+            var completed = client.readAuditTail(completeEnd, fileId);
+            assertEquals(1, completed.path("lines").size());
+            assertTrue(completed.path("lines").get(0).path("t").asText().contains("LATE"),
+                    completed.toString());
+            assertEquals(Files.size(auditFile), completed.path("nextOffset").asLong());
+        } finally {
+            if (client != null) {
+                client.close();
+            }
+            server.close();
+        }
+    }
+
+    @Test
+    void auditTailOversizedLineDoesNotWedge() throws Exception {
+        Path masterDir = root.resolve("master-audit-big");
+        Storage masterStorage = new Storage(masterDir);
+        masterStorage.initialize();
+        CentralServer server = new CentralServer(masterStorage, InetAddress.getLoopbackAddress(), 0);
+        server.start();
+        RemoteRecordStore client = null;
+        try {
+            client = new RemoteRecordStore("127.0.0.1", server.port(), "big-tail-test");
+            client.appendEvent(Map.of("action", "GOOD_BEFORE", "actor", "tail-test",
+                    "timestamp", Instant.now().toString()));
+            Path auditFile = masterDir.resolve("events/audit.jsonl");
+            String huge = "x".repeat(4 * 1024 * 1024 + 100);
+            Files.writeString(auditFile,
+                    huge + "\n{\"action\":\"AFTER\"}\n", java.nio.file.StandardOpenOption.APPEND);
+
+            long offset = 0;
+            String fileId = null;
+            boolean sawAfter = false;
+            for (int i = 0; i < 6 && !sawAfter; i++) {
+                var tail = client.readAuditTail(offset, fileId);
+                fileId = tail.path("fileId").asText(fileId);
+                offset = tail.path("nextOffset").asLong(offset);
+                for (var entry : tail.path("lines")) {
+                    String text = entry.isTextual() ? entry.asText() : entry.path("t").asText("");
+                    if (text.contains("AFTER")) {
+                        sawAfter = true;
+                    }
+                }
+            }
+            assertTrue(sawAfter, "valid line after a >4MB line must eventually be delivered");
+            assertEquals(Files.size(auditFile), offset);
+        } finally {
+            if (client != null) {
+                client.close();
+            }
+            server.close();
+        }
+    }
+
+    @Test
+    void auditTailLegacyShapeForOldFollowers() throws Exception {
+        Path masterDir = root.resolve("master-audit-legacy");
+        Storage masterStorage = new Storage(masterDir);
+        masterStorage.initialize();
+        CentralServer server = new CentralServer(masterStorage, InetAddress.getLoopbackAddress(), 0);
+        server.start();
+        RemoteRecordStore client = null;
+        try {
+            client = new RemoteRecordStore("127.0.0.1", server.port(), "legacy-test");
+            client.appendEvent(Map.of("action", "LEGACY_ONE", "actor", "legacy-test",
+                    "timestamp", Instant.now().toString()));
+            client.close();
+            client = null;
+
+            try (var socket = new java.net.Socket("127.0.0.1", server.port());
+                 var out = new java.io.BufferedWriter(new java.io.OutputStreamWriter(
+                         socket.getOutputStream(), java.nio.charset.StandardCharsets.UTF_8));
+                 var in = new java.io.BufferedReader(new java.io.InputStreamReader(
+                         socket.getInputStream(), java.nio.charset.StandardCharsets.UTF_8))) {
+                out.write("{\"v\":1,\"op\":\"hello\",\"nodeId\":\"raw-test\",\"tokenHash\":\"\"}\n");
+                out.flush();
+                assertTrue(in.readLine().contains("\"ok\":true"));
+                // No fileId field: pre-G5c follower shape -> plain string lines.
+                out.write("{\"v\":1,\"op\":\"auditTail\",\"offset\":0}\n");
+                out.flush();
+                String response = in.readLine();
+                var body = new com.fasterxml.jackson.databind.ObjectMapper().readTree(response).path("body");
+                assertTrue(body.path("lines").size() >= 1, response);
+                assertTrue(body.path("lines").get(0).isTextual(),
+                        "legacy followers must receive plain string lines: " + response);
+                assertTrue(body.path("lines").get(0).asText().contains("LEGACY_ONE"), response);
+            }
+        } finally {
+            if (client != null) {
+                client.close();
+            }
+            server.close();
+        }
+    }
+
+    @Test
     void nonLoopbackMasterWithoutTokenIsRefused() throws Exception {
         Storage storage = new Storage(root.resolve("master-notoken"));
         storage.initialize();

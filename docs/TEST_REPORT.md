@@ -6,7 +6,7 @@
 
 ## Result
 
-`BUILD SUCCESS` — **187 tests run, 0 failures, 0 errors, 0 skipped**. The shaded
+`BUILD SUCCESS` — **190 tests run, 0 failures, 0 errors, 0 skipped**. The shaded
 package `target/locaris-1.0-SNAPSHOT.jar` is produced with
 `com.locaris.Main` as the manifest main class.
 
@@ -35,13 +35,13 @@ package `target/locaris-1.0-SNAPSHOT.jar` is produced with
 | `LocarisTuiSmokeTest` | 30 | Login frame, sign-in/navigation, patient rollback on bad folder, delete confirmation, employee creation, policy form shortcut (`Alt+P`), missing dashboard/inbox shortcuts, request queue + label export (`b`, `q`), archive candidates approval (`Alt+A`, Space-select, approve selected/all), future-date-of-birth patient-edit rejection, scanned-number search, per-role workspaces (Doctor/Clerk/Admin menus, cards, shortcuts), sync status slot, rendering at 80×24 and 120×34 with no line wider than the terminal |
 | `SingleInstanceLockTest` | 2 | Single-instance lock per data directory (second acquire fails clearly; reacquire after release works) |
 | `ShutdownRaceGuardTest` | 5 | tui4j command-executor shutdown race guard: only the late-resize `RejectedExecutionException` from `CommandExecutor` on exit is suppressed |
-| `CentralizedStoreTest` | 11 | Centralized Phase 7 loopback: client writes/reads/config JSON/audit/stamps over a real socket against the master's authoritative Storage |
+| `CentralizedStoreTest` | 14 | Centralized Phase 7 loopback: client writes/reads/config JSON/audit/stamps over a real socket against the master's authoritative Storage |
 | `CentralizedFailoverTest` | 11 | Automatic failover: candidate fallback, stale-epoch fencing, standby replication + promotion on leader loss, returning ex-master rejoins as replica, failover env parsing |
 | `SharedInstanceTest` | 6 | Concurrent instances on one data directory (shared owner): attached starter shares the owner's store, survives owner restart via endpoint re-read, same-JVM lock probing |
 | `JGitDecentralizedTest` | 6 | Decentralized JGit mode (Phase 6): two nodes sync whole-list JSON through a bare file remote, same-file edits surface as conflicts, local-only commit |
 | `JGitRemoteTransportTest` | 2 | Real-remote transports (C3 follow-through): clone+push over embedded SSH (public-key auth via ~/.ssh/config, git upload/receive-pack subprocess) and HTTPS (TLS + Basic auth via git http-backend, gzip request bodies handled); wrong-key and wrong-password clones refused. Live public HTTPS clone additionally verified manually 2026-12-14 against github.com (anonymous push correctly demanded credentials) |
 | `ConfigDataModeTest` | 15 | `LOCARIS_DATA_MODE` parsing: production default, demo accepted case-insensitively, unknown values rejected, plus env parsing for blank mode (`single`), trimmed/blank data dir, debug truthy spellings, blank/trimmed port (default 6403), sync interval/git-remote/peers/centralized-role parsing, ModeStores single composition |
-| **Total** | **187** | |
+| **Total** | **190** | |
 
 ## Manual acceptance script mapping
 

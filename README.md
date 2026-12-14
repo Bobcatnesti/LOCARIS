@@ -313,7 +313,7 @@ data/
 └── logs/
 ```
 
-Writes use temporary files and atomic replacement where supported. A shutdown backup copies the record files into `backups/`; the audit stream is append-only JSONL. The storage class also accepts the original keyed-object record format so an existing scaffold data directory can be migrated by the next write.
+Writes use temporary files and atomic replacement where supported. A shutdown backup copies the record files into `backups/`; the audit stream is append-only JSONL. **Restore runbook:** stop every LOCARIS instance for the data directory, pick the newest `backups/<stamp>.complete` snapshot folder, and copy its `records/*.json`, `config/*.json`, and `events/audit.jsonl` back over the live files (same names), then start LOCARIS normally — startup validates every record file before serving. (In decentralized mode the git history is the restore point instead; in centralized mode restore the master's data directory the same way.) The storage class also accepts the original keyed-object record format so an existing scaffold data directory can be migrated by the next write.
 
 ### Architecture and future modes
 
@@ -323,7 +323,7 @@ Decentralized mode (`LOCARIS_MODE=decentralized`) is implemented with JGit (Java
 
 ### Verification
 
-The test suite (187 tests) covers JSON persistence after reopening storage, identity/roles and doctor verification, role capabilities and scoped reads, clinical own-scope circulation, policy configuration, the missing-folder lifecycle and reminders, the request queue and reservations, Code 128 barcode labels, the six-month archive schedule, shelf capacity boundaries and dashboard counts, authorization, legacy migration, and TUI model interaction. `mvn clean verify` passes on Java 21 (see [docs/TEST_REPORT.md](docs/TEST_REPORT.md)).
+The test suite (190 tests) covers JSON persistence after reopening storage, identity/roles and doctor verification, role capabilities and scoped reads, clinical own-scope circulation, policy configuration, the missing-folder lifecycle and reminders, the request queue and reservations, Code 128 barcode labels, the six-month archive schedule, shelf capacity boundaries and dashboard counts, authorization, legacy migration, and TUI model interaction. `mvn clean verify` passes on Java 21 (see [docs/TEST_REPORT.md](docs/TEST_REPORT.md)).
 
 ## Documentation
 
