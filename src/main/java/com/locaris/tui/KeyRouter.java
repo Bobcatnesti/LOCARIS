@@ -301,7 +301,7 @@ final class KeyRouter {
         return shell.forms.isDirty();
     }
 
-    /** Runs an Alt shortcut, containing failures as an error shell.notice instead of escaping update(). */
+    /** Runs an Alt shortcut, containing failures as an error notice instead of escaping update(). */
     private void runAltShortcut(String key) {
         try {
             handleAltShortcut(key);
