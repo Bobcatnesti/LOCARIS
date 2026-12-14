@@ -597,6 +597,7 @@ public final class FailoverService implements AutoCloseable {
             long appliedOffset = java.util.Objects.equals(fileId, auditFileId)
                     && tail.path("totalBytes").asLong(0) >= auditOffset ? auditOffset : 0;
             boolean changed = false;
+            int appliedSinceSave = 0;
             JsonNode linesNode = tail.path("lines");
             if (linesNode.size() > 0 && linesNode.get(0).isTextual()) {
                 // Pre-G5c master (plain string lines, batch offset only):
@@ -639,11 +640,14 @@ public final class FailoverService implements AutoCloseable {
                 }
                 appliedOffset = end;
                 changed = true;
-                // Persist per applied line: a crash mid-batch replays at
-                // most the last line, never the whole batch.
-                auditFileId = fileId;
-                auditOffset = appliedOffset;
-                saveAuditState();
+                // Persist periodically while applying (each save fsyncs):
+                // a crash replays at most one save window of lines.
+                if (++appliedSinceSave >= 64) {
+                    appliedSinceSave = 0;
+                    auditFileId = fileId;
+                    auditOffset = appliedOffset;
+                    saveAuditState();
+                }
             }
             long next = tail.path("nextOffset").asLong(appliedOffset);
             if (!java.util.Objects.equals(fileId, auditFileId)) {
@@ -688,6 +692,14 @@ public final class FailoverService implements AutoCloseable {
      */
     private void syncAuditStateFromLocal() {
         loadAuditState();
+        // Hold the Storage monitor so size/head snapshot cannot straddle
+        // an appendEvent (which synchronizes on the same instance).
+        synchronized (local) {
+            syncAuditStateFromLocalLocked();
+        }
+    }
+
+    private void syncAuditStateFromLocalLocked() {
         try {
             Path auditPath = local.resolvePath("events", Storage.AUDIT);
             if (!java.nio.file.Files.isRegularFile(auditPath)) {
@@ -784,23 +796,26 @@ public final class FailoverService implements AutoCloseable {
         }
     }
 
-    /** File size just past the last complete newline (0 when none). */
+    /** File size just past the last complete newline (0 when none), scanning backwards in blocks. */
     private static long effectiveAuditSize(Path auditPath) throws IOException {
         long size = java.nio.file.Files.size(auditPath);
         if (size == 0) {
             return 0;
         }
         try (var raf = new java.io.RandomAccessFile(auditPath.toFile(), "r")) {
-            long tailStart = Math.max(0, size - 8192);
-            byte[] tail = new byte[(int) (size - tailStart)];
-            raf.seek(tailStart);
-            raf.readFully(tail);
-            for (int i = tail.length - 1; i >= 0; i--) {
-                if (tail[i] == '\n') {
-                    return tailStart + i + 1;
+            for (long pos = size; pos > 0; ) {
+                long chunkStart = Math.max(0, pos - 8192);
+                byte[] chunk = new byte[(int) (pos - chunkStart)];
+                raf.seek(chunkStart);
+                raf.readFully(chunk);
+                for (int i = chunk.length - 1; i >= 0; i--) {
+                    if (chunk[i] == '\n') {
+                        return chunkStart + i + 1;
+                    }
                 }
+                pos = chunkStart;
             }
-            return tailStart == 0 ? 0 : size;
+            return 0;
         }
     }
 
