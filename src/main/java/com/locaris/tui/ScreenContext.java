@@ -1,6 +1,7 @@
 package com.locaris.tui;
 
 import com.locaris.models.Employee;
+import com.locaris.models.FolderRecord;
 import com.locaris.models.Patient;
 import com.locaris.models.Shelf;
 import com.locaris.modules.NodeBackend;
@@ -103,5 +104,68 @@ public final class ScreenContext {
 
     public void printSelectedLabel() throws IOException {
         shell.printSelectedLabel();
+    }
+
+    // --- Find/Requests/Missing delegates (shell-owned search cache,
+    // form starters, and folder actions until the A5b form extraction).
+
+    public String queryView() {
+        return shell.queryView();
+    }
+
+    public java.util.List<FolderRecord> findFolders() throws IOException {
+        return shell.findFolders();
+    }
+
+    public FolderRecord selectedFolderForFind() throws IOException {
+        return shell.selectedFolderForFind();
+    }
+
+    public String folderDetails(FolderRecord folder) throws IOException {
+        return shell.folderDetails(folder);
+    }
+
+    public void enterFindQuery() {
+        shell.enterFindQuery();
+    }
+
+    public void startFromSelected(LocarisTui.FormKind kind) throws IOException {
+        shell.startFromSelected(kind);
+    }
+
+    public void toggleArchiveSelected() throws IOException {
+        shell.toggleArchiveSelected();
+    }
+
+    public void markMissingSelected() throws IOException {
+        shell.markMissingSelected();
+    }
+
+    public void requestDeleteFolder() throws IOException {
+        shell.requestDeleteFolder();
+    }
+
+    public void startRequestForm() throws IOException {
+        shell.startRequestForm();
+    }
+
+    public void fulfillSelectedRequest() throws IOException {
+        shell.fulfillSelectedRequest();
+    }
+
+    public void cancelSelectedRequest() throws IOException {
+        shell.cancelSelectedRequest();
+    }
+
+    public void startReleaseForm() throws IOException {
+        shell.startReleaseForm();
+    }
+
+    public int missingTab() {
+        return shell.missingTab;
+    }
+
+    public void setMissingTab(int tab) {
+        shell.missingTab = tab;
     }
 }

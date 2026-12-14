@@ -26,9 +26,12 @@ import com.locaris.modules.NodeBackend;
 import com.locaris.tui.screens.ArchiveScreen;
 import com.locaris.tui.screens.CandidatesScreen;
 import com.locaris.tui.screens.EmployeesScreen;
+import com.locaris.tui.screens.FindScreen;
 import com.locaris.tui.screens.InboxScreen;
 import com.locaris.tui.screens.LogsScreen;
+import com.locaris.tui.screens.MissingScreen;
 import com.locaris.tui.screens.PatientsScreen;
+import com.locaris.tui.screens.RequestsScreen;
 import com.locaris.tui.screens.ShelvesScreen;
 import com.locaris.tui.screens.SyncScreen;
 import com.locaris.services.ArchiveService;
@@ -100,7 +103,7 @@ public final class LocarisTui implements Model {
             new ScreenDef(ScreenId.SYNC, "Sync status"));
 
     private enum AuthView { LOGIN, REGISTER, RECOVER }
-    private enum FormKind { NONE, PATIENT, SHELF, CHECKOUT, RETURN, TRANSFER, EMPLOYEE, POLICY, REQUEST, RELEASE }
+    public enum FormKind { NONE, PATIENT, SHELF, CHECKOUT, RETURN, TRANSFER, EMPLOYEE, POLICY, REQUEST, RELEASE }
     private enum Overlay { NONE, MISSING, INBOX, REQUESTS, CANDIDATES }
     private enum PendingAction { NONE, DELETE_PATIENT, DELETE_SHELF, DELETE_FOLDER, DISCARD_FORM }
 
@@ -148,7 +151,7 @@ public final class LocarisTui implements Model {
     private String notice = "";
     private Style noticeStyle = TuiStyles.HELP;
     private Overlay overlay = Overlay.NONE;
-    private int missingTab;
+    int missingTab;
     private boolean startupKeySeen;
     final Set<String> candidateSelection = new LinkedHashSet<>();
     private int extraTableRows;
@@ -691,31 +694,10 @@ public final class LocarisTui implements Model {
     private void handleScreenKey(String key) {
         try {
             switch (currentScreenId()) {
-                case FIND -> {
-                    if ("enter".equals(key)) {
-                        contentZone = true;
-                        queryFocused = true;
-                        tableFocused = false;
-                        queryInput.focus();
-                    } else if ("c".equals(key) && Capability.CHECKOUT.allows(user)) {
-                        startFromSelected(FormKind.CHECKOUT);
-                    } else if ("r".equals(key)) {
-                        startFromSelected(FormKind.RETURN);
-                    } else if ("t".equals(key)) {
-                        startFromSelected(FormKind.TRANSFER);
-                    } else if ("a".equals(key) && Capability.ARCHIVE.allows(user)) {
-                        toggleArchiveSelected();
-                    } else if ("m".equals(key) && Capability.HANDLE_MISSING.allows(user)) {
-                        markMissingSelected();
-                    } else if ("b".equals(key)) {
-                        printSelectedLabel();
-                    } else if ("d".equals(key) && Capability.MANAGE_FOLDERS.allows(user)) {
-                        requestDeleteFolder();
-                    }
-                }
+                case FIND -> FindScreen.handleKey(screenContext, key);
                 case SHELVES -> ShelvesScreen.handleKey(screenContext, key);
                 case ARCHIVE -> ArchiveScreen.handleKey(screenContext, key);
-                case REQUESTS -> handleRequestKey(key);
+                case REQUESTS -> RequestsScreen.handleKey(screenContext, key);
                 case LOGS -> LogsScreen.handleKey(screenContext, key);
                 case PATIENTS -> PatientsScreen.handleKey(screenContext, key);
                 case EMPLOYEES -> EmployeesScreen.handleKey(screenContext, key);
@@ -751,8 +733,8 @@ public final class LocarisTui implements Model {
             return UpdateResult.from(this);
         }
         try {
-            if (overlay == Overlay.MISSING) handleMissingKey(key);
-            else if (overlay == Overlay.REQUESTS) handleRequestKey(key);
+            if (overlay == Overlay.MISSING) MissingScreen.handleKey(screenContext, key);
+            else if (overlay == Overlay.REQUESTS) RequestsScreen.handleKey(screenContext, key);
             else if (overlay == Overlay.CANDIDATES) CandidatesScreen.handleKey(screenContext, key);
             else InboxScreen.handleKey(screenContext, key);
         } catch (Exception error) {
@@ -838,16 +820,7 @@ public final class LocarisTui implements Model {
         return archive.candidates();
     }
 
-    private void handleRequestKey(String key) throws IOException {
-        switch (key) {
-            case "n" -> startRequestForm();
-            case "f" -> fulfillSelectedRequest();
-            case "c" -> cancelSelectedRequest();
-            case "x" -> startReleaseForm();
-            default -> {
-            }
-        }
-    }
+
 
     private FolderRequest selectedRequest() throws IOException {
         List<FolderRequest> rows = requestRows();
@@ -858,7 +831,7 @@ public final class LocarisTui implements Model {
         return requests.queueFor(user);
     }
 
-    private void startRequestForm() throws IOException {
+    void startRequestForm() throws IOException {
         FolderRequest selected = selectedRequest();
         formKind = FormKind.REQUEST;
         editingId = "";
@@ -881,7 +854,7 @@ public final class LocarisTui implements Model {
         focusOverlayTable();
     }
 
-    private void fulfillSelectedRequest() throws IOException {
+    void fulfillSelectedRequest() throws IOException {
         FolderRequest selected = selectedRequest();
         if (selected == null) {
             showError("Select a request first.");
@@ -896,7 +869,7 @@ public final class LocarisTui implements Model {
         tableCursor = 0;
     }
 
-    private void cancelSelectedRequest() throws IOException {
+    void cancelSelectedRequest() throws IOException {
         FolderRequest selected = selectedRequest();
         if (selected == null) {
             showError("Select a request first.");
@@ -911,7 +884,7 @@ public final class LocarisTui implements Model {
         tableCursor = 0;
     }
 
-    private void startReleaseForm() throws IOException {
+    void startReleaseForm() throws IOException {
         FolderRequest selected = selectedRequest();
         if (selected == null) {
             showError("Select a request first.");
@@ -973,80 +946,17 @@ public final class LocarisTui implements Model {
         blurContentInputs();
     }
 
-    private void handleMissingKey(String key) throws IOException {
-        // Tab switching must work even when the current tab is empty.
-        if ("1".equals(key)) {
-            missingTab = 0;
-            tableCursor = 0;
-            return;
-        }
-        if ("2".equals(key)) {
-            missingTab = 1;
-            tableCursor = 0;
-            return;
-        }
-        MissingService.MissingView selected = selectedMissing();
-        if (selected == null) {
-            showError("Select an overdue or missing folder first.");
-            return;
-        }
-        switch (key) {
-            case "b" -> remindSelected(selected, false);
-            case "r" -> remindSelected(selected, true);
-            case "c" -> claimSelected(selected);
-            case "f" -> {
-                missing.markFound(user, selected.folder().folderNumber());
-                showSuccess("Folder " + selected.folder().folderNumber() + " marked found and returned.");
-                tableCursor = 0;
-            }
-            case "m" -> {
-                missing.markMissing(user, selected.folder().folderNumber());
-                showSuccess("Folder " + selected.folder().folderNumber() + " marked missing.");
-                tableCursor = 0;
-            }
-            default -> {
-            }
-        }
-    }
-
-    private void remindSelected(MissingService.MissingView selected, boolean runner) throws IOException {
-        Employee recipient = missing.recipientFor(selected.folder(), runner).orElse(null);
-        if (recipient == null) {
-            showError("No linked employee account for the " + (runner ? "runner" : "borrower")
-                    + ". Choose a different folder or update the employee name.");
-            return;
-        }
-        missing.remind(user, selected.folder().folderNumber(), recipient.id());
-        showSuccess("Reminder sent to " + recipient.displayName() + ".");
-    }
-
-    private void claimSelected(MissingService.MissingView selected) throws IOException {
-        Employee claimant = missing.recipientFor(selected.folder(), false).orElse(null);
-        if (claimant == null) {
-            showError("No linked borrower account. Record the claim from the employee's own account.");
-            return;
-        }
-        missing.claim(user, selected.folder().folderNumber(), claimant.id());
-        showSuccess("Claim recorded for " + claimant.displayName() + ".");
-    }
 
 
 
-    private MissingService.MissingView selectedMissing() throws IOException {
-        List<MissingService.MissingView> rows = missingRows();
-        return rows.isEmpty() ? null : rows.get(Math.min(tableCursor, rows.size() - 1));
-    }
 
-    /** Scoped in service (D10): handlers see all, others only held/run folders. */
-    private List<MissingService.MissingView> missingRows() throws IOException {
-        return missing.viewsFor(user).stream()
-                .filter(view -> missingTab == 0
-                        ? view.folder().status() == FolderStatus.BORROWED
-                                && (view.stage() == MissingService.Stage.AWAITING_CONFIRMATION
-                                || view.stage() == MissingService.Stage.CLAIMED)
-                        : view.folder().status() == FolderStatus.MISSING)
-                .toList();
-    }
+
+
+
+
+
+
+
 
 
 
@@ -1212,7 +1122,7 @@ public final class LocarisTui implements Model {
         showSuccess("Label for " + folder.folderNumber() + " saved to " + label + ".");
     }
 
-    private void startFromSelected(FormKind kind) throws IOException {
+    void startFromSelected(FormKind kind) throws IOException {
         FolderRecord folder = selectedFolderForFind();
         if (folder == null) {
             showError("Select a folder first.");
@@ -1583,7 +1493,7 @@ public final class LocarisTui implements Model {
 
     private List<?> currentRows() throws IOException {
         if (overlay == Overlay.MISSING) {
-            return missingRows();
+            return MissingScreen.rows(screenContext);
         }
         if (overlay == Overlay.INBOX) {
             return notifications.inbox(user);
@@ -1626,7 +1536,7 @@ public final class LocarisTui implements Model {
             return;
         }
         if (overlay == Overlay.MISSING) {
-            List<MissingService.MissingView> viewList = missingRows();
+            List<MissingService.MissingView> viewList = MissingScreen.rows(screenContext);
             List<Row> tableRows = viewList.stream().map(this::missingRow).toList();
             columns = fitColumns(List.of("FOLDER", " PATIENT", " SHELF", " HOLDER", " RUNNER", " DUE", " AGE", " CLAIM", " REMINDED"),
                     tableRows, new int[]{10, 11, 7, 10, 9, 9, 9, 10, 13});
@@ -1829,7 +1739,18 @@ public final class LocarisTui implements Model {
         if (queryInput != null) queryInput.setWidth(Math.min(44, Math.max(24, width / 3)));
     }
 
-    private List<FolderRecord> findFolders() throws IOException {
+    String queryView() {
+        return queryInput.view();
+    }
+
+    void enterFindQuery() {
+        contentZone = true;
+        queryFocused = true;
+        tableFocused = false;
+        queryInput.focus();
+    }
+
+    List<FolderRecord> findFolders() throws IOException {
         if (findFoldersCache != null) {
             return findFoldersCache;
         }
@@ -1964,20 +1885,20 @@ public final class LocarisTui implements Model {
         if (formKind != FormKind.NONE) {
             body = formBody();
         } else if (overlay == Overlay.MISSING) {
-            body = missingBody();
+            body = MissingScreen.view(screenContext);
         } else if (overlay == Overlay.INBOX) {
             body = InboxScreen.view(screenContext);
         } else if (overlay == Overlay.REQUESTS) {
-            body = requestsBody();
+            body = RequestsScreen.view(screenContext);
         } else if (overlay == Overlay.CANDIDATES) {
             body = CandidatesScreen.view(screenContext);
         } else {
             body = switch (currentScreenId()) {
-            case FIND -> findBody();
+            case FIND -> FindScreen.view(screenContext);
             case CHECKOUT, RETURN, TRANSFER -> formBody();
             case SHELVES -> ShelvesScreen.view(screenContext);
             case ARCHIVE -> ArchiveScreen.view(screenContext);
-            case REQUESTS -> requestsBody();
+            case REQUESTS -> RequestsScreen.view(screenContext);
             case LOGS -> LogsScreen.view(screenContext);
             case PATIENTS -> PatientsScreen.view(screenContext);
             case EMPLOYEES -> EmployeesScreen.view(screenContext);
@@ -2121,79 +2042,17 @@ public final class LocarisTui implements Model {
         return line;
     }
 
-    private String findBody() throws IOException {
-        refreshTable();
-        StringBuilder body = new StringBuilder();
-        body.append(TuiStyles.tintPlaceholder(queryInput.view())).append("\n");
-        List<FolderRecord> rows = findFolders();
-        body.append(rows.isEmpty() ? TuiStyles.HELP.render("No folders to display.") : tableView()).append("\n\n");
-        FolderRecord selected = selectedFolderForFind();
-        if (selected != null) {
-            body.append(TuiStyles.LABEL.render("Selected")).append("  ").append(folderDetails(selected));
-        }
-        if (user != null && Roles.requiresVerification(user.role()) && !user.verified()) {
-            body.append("\n").append(TuiStyles.WARN_STYLE.render(
-                    "Account pending verification — ask an administrator to verify your "
-                            + "hospital ID before checking out folders. You can still queue a request."));
-        }
-        // Only actions this role holds (§5.2); services re-check regardless.
-        List<String> hints = new ArrayList<>(List.of("type/scan search", "↑↓ select", "Enter"));
-        if (Capability.CHECKOUT.allows(user)) {
-            hints.add("c check out");
-        }
-        hints.add("r return");
-        hints.add("t transfer");
-        if (Capability.ARCHIVE.allows(user)) {
-            hints.add("a archive");
-        }
-        if (Capability.HANDLE_MISSING.allows(user)) {
-            hints.add("m missing");
-        }
-        hints.add("b label");
-        if (Capability.MANAGE_FOLDERS.allows(user)) {
-            hints.add("d delete");
-        }
-        hints.add("q queue");
-        hints.add("Esc menu");
-        body.append("\n\n").append(TuiStyles.keyHints(String.join("  ", hints)));
-        return body.toString();
-    }
 
 
 
 
 
-    private String missingBody() throws IOException {
-        refreshTable();
-        List<MissingService.MissingView> rows = missingRows();
-        String tabs = (missingTab == 0 ? TuiStyles.SELECTED.render(" Awaiting confirmation ")
-                : TuiStyles.NORMAL.render(" Awaiting confirmation "))
-                + "  "
-                + (missingTab == 1 ? TuiStyles.SELECTED.render(" Missing ")
-                : TuiStyles.NORMAL.render(" Missing "));
-        String tableText = rows.isEmpty()
-                ? TuiStyles.HELP.render(missingTab == 0
-                        ? "No folders are awaiting confirmation."
-                        : "No folders are marked missing.")
-                : tableView();
-        return tabs + "\n\n" + tableText + "\n\n" + TuiStyles.keyHints(
-                "←→ or 1/2 tab  b remind borrower  r remind runner  c record claim  m mark missing  f mark found  Esc back");
-    }
 
 
 
-    private String requestsBody() throws IOException {
-        refreshTable();
-        List<FolderRequest> rows = requestRows();
-        String heading = TuiStyles.HEADING.render("Active requests: " + rows.size());
-        String tableText = rows.isEmpty()
-                ? TuiStyles.HELP.render("No active requests. Press n to request a folder.")
-                : tableView();
-        String hints = Capability.RELEASE_HOLD.allows(user)
-                ? "↑↓ select  n new  f fulfill  c cancel  x release hold  Esc back"
-                : "↑↓ select  n new  f fulfill  c cancel  Esc back";
-        return heading + "\n\n" + tableText + "\n\n" + TuiStyles.keyHints(hints);
-    }
+
+
+
 
 
 
@@ -2230,7 +2089,7 @@ public final class LocarisTui implements Model {
         };
     }
 
-    private String folderDetails(FolderRecord folder) throws IOException {
+    String folderDetails(FolderRecord folder) throws IOException {
         String detail = folder.folderNumber() + " · " + patientName(folder) + " · " + CirculationService.location(folder)
                 + " · " + statusLabel(folder);
         if (folder.status() == FolderStatus.BORROWED) {
@@ -2491,7 +2350,7 @@ public final class LocarisTui implements Model {
         return renderFullWidth(style, body.toString(), width);
     }
 
-    private FolderRecord selectedFolderForFind() throws IOException {
+    FolderRecord selectedFolderForFind() throws IOException {
         List<FolderRecord> rows = findFolders();
         return rows.isEmpty() ? null : rows.get(Math.min(tableCursor, rows.size() - 1));
     }
@@ -2530,7 +2389,7 @@ public final class LocarisTui implements Model {
         return rows.isEmpty() ? null : rows.get(Math.min(tableCursor, rows.size() - 1));
     }
 
-    private void toggleArchiveSelected() throws IOException {
+    void toggleArchiveSelected() throws IOException {
         FolderRecord folder = selectedFolderForFind();
         if (folder == null) return;
         if (folder.archived()) restoreSelected(folder); else archiveSelected(folder);
@@ -2553,7 +2412,7 @@ public final class LocarisTui implements Model {
         showSuccess(folder.folderNumber() + " restored to shelf " + folder.shelfCode() + ".");
     }
 
-    private void markMissingSelected() throws IOException {
+    void markMissingSelected() throws IOException {
         FolderRecord folder = selectedFolderForFind();
         if (folder == null) {
             showError("Select a folder first.");
@@ -2581,7 +2440,7 @@ public final class LocarisTui implements Model {
         showSuccess("Folder " + folder.folderNumber() + " deleted.");
     }
 
-    private void requestDeleteFolder() throws IOException {
+    void requestDeleteFolder() throws IOException {
         if (selectedFolderForFind() == null) { showError("Select a folder first."); return; }
         pendingAction = PendingAction.DELETE_FOLDER;
         notice = "Press y to delete the selected folder or n to cancel.";
