@@ -43,14 +43,23 @@ public final class JGitSyncService implements SyncStatusProvider, AutoCloseable 
     private final Git git;
     private final String nodeId;
     private final String remoteUri;
+    private final String gitUsername;
+    private final String gitPassword;
     private volatile SyncStatus status;
     private ScheduledExecutorService scheduler;
 
     JGitSyncService(JGitRecordStore store, Git git, String nodeId, String remoteUri) {
+        this(store, git, nodeId, remoteUri, "", "");
+    }
+
+    JGitSyncService(JGitRecordStore store, Git git, String nodeId, String remoteUri,
+                    String gitUsername, String gitPassword) {
         this.store = store;
         this.git = git;
         this.nodeId = nodeId;
         this.remoteUri = remoteUri == null ? "" : remoteUri.trim();
+        this.gitUsername = gitUsername == null ? "" : gitUsername.trim();
+        this.gitPassword = gitPassword == null ? "" : gitPassword;
         this.status = new SyncStatus("decentralized", nodeId, !this.remoteUri.isBlank(),
                 this.remoteUri.isBlank() ? "(local only)" : this.remoteUri,
                 "not synced yet", null, false, "", List.of());
@@ -122,7 +131,7 @@ public final class JGitSyncService implements SyncStatusProvider, AutoCloseable 
                     return;
                 }
                 ensureOrigin();
-                FetchResult fetch = git.fetch().setRemote("origin").call();
+                FetchResult fetch = applyRemoteAuth(git.fetch().setRemote("origin")).call();
                 ObjectId remoteHead = fetch.getAdvertisedRef("HEAD") != null
                         ? fetch.getAdvertisedRef("HEAD").getObjectId()
                         : store.repository().resolve("FETCH_HEAD");
@@ -136,7 +145,7 @@ public final class JGitSyncService implements SyncStatusProvider, AutoCloseable 
                         return;
                     }
                 }
-                var pushResults = git.push().setRemote("origin").call();
+                var pushResults = applyRemoteAuth(git.push().setRemote("origin")).call();
                 for (var result : pushResults) {
                     for (var updateEntry : result.getRemoteUpdates()) {
                         var refStatus = updateEntry.getStatus();
@@ -309,6 +318,33 @@ public final class JGitSyncService implements SyncStatusProvider, AutoCloseable 
         status = new SyncStatus("decentralized", nodeId, !remoteUri.isBlank(),
                 remoteUri.isBlank() ? "(local only)" : remoteUri,
                 result, Instant.now(), conflict, detail, files);
+    }
+
+    private <C extends org.eclipse.jgit.api.TransportCommand<C, ?>> C applyRemoteAuth(C command) {
+        return applyRemoteAuth(command, gitUsername, gitPassword);
+    }
+
+    /**
+     * Applies env-configured remote authentication (C3): HTTPS username/
+     * password credentials. Blank settings leave the command anonymous
+     * (file:// remotes need neither; SSH remotes authenticate via the
+     * bundled Apache SSHD transport using standard OpenSSH config).
+     * Credentials come from the environment only — never persisted in
+     * the synced repo (generated `.gitignore` also excludes `.env*`).
+     */
+    static <C extends org.eclipse.jgit.api.TransportCommand<C, ?>> C applyRemoteAuth(
+            C command, String username, String password) {
+        if (username != null && !username.isBlank()) {
+            command.setCredentialsProvider(
+                    new org.eclipse.jgit.transport.UsernamePasswordCredentialsProvider(
+                            username, password == null ? "" : password));
+        }
+        // SSH remotes: the ssh.apache SshSessionFactory is picked up via
+        // ServiceLoader; identity/agent come from the user's standard
+        // OpenSSH config (~/.ssh/config IdentityFile entries). There is
+        // no supported public set-identity API in JGit 7's sshd stack,
+        // so no custom env var is offered for key selection.
+        return command;
     }
 
     private void ensureOrigin() throws Exception {

@@ -138,8 +138,12 @@ class ConfigDataModeTest {
                 "LOCARIS_MODE", "decentralized",
                 "LOCARIS_DATA_DIR", dataDir.toString(),
                 "LOCARIS_GIT_REMOTE", " file:///srv/bare.git ",
+                "LOCARIS_GIT_USERNAME", " node-user ",
+                "LOCARIS_GIT_PASSWORD", "token-123",
                 "LOCARIS_SYNC_INTERVAL_MINUTES", "15")::get);
         assertEquals("file:///srv/bare.git", decentralized.gitRemote);
+        assertEquals("node-user", decentralized.gitUsername);
+        assertEquals("token-123", decentralized.gitPassword);
         assertEquals(15, decentralized.syncIntervalMinutes);
         assertTrue(decentralized.isDecentralizedMode());
     }

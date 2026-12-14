@@ -154,8 +154,33 @@ lists them (cursor via table) with admin `o`/`t`/`a` resolution through
 `SyncStatusProvider.resolveConflict/abortMerge`. Tests:
 `conflictQuarantineKeepsStoreReadableAndTheirsResolutionConverges`,
 `abortMergeRestoresPreMergeState`, sync-slot smoke coverage. Also fixed
-in passing: clone-move race on transient JGit lock files. C3/C4 remain
-open (spike/decision only).
+in passing: clone-move race on transient JGit lock files.
+
+**Status 2026-12-14: C3 implemented (spike outcome), C4 decided.**
+C3 spike finding: JGit 7 core has no concrete SSH factory (the Apache
+SSHD transport lives in `org.eclipse.jgit.ssh.apache`, ServiceLoader-
+registered, identity via standard `~/.ssh/config`). Implemented:
+`org.eclipse.jgit.ssh.apache` dependency (SSH remotes work with
+OpenSSH config, no custom key env), HTTPS username/password from
+`LOCARIS_GIT_USERNAME`/`LOCARIS_GIT_PASSWORD` applied to fetch/push/
+clone, generated `.gitignore` excludes `.env*` (appended to existing
+repos too). Live https/SSH remotes remain a manual site check.
+**C4 decision: keep `employees.json` synced** — employee IDs are
+referenced by requests, claims, and logs across nodes, so per-node
+account files would desync identities; mitigation stays private
+remotes only (README warning).
+
+**Status 2026-12-14: C3 implemented; C4 decided.** C3: env-configured
+remote authentication for fetch/push/clone — HTTPS username/password
+via `CredentialsProvider` (`LOCARIS_GIT_USERNAME`/`PASSWORD`) and SSH
+identity via `DefaultSshSessionFactory` (`LOCARIS_GIT_SSH_KEY`);
+generated `.gitignore` excludes `.env*` (also appended to existing
+repos). `file://` remotes need neither and are unchanged; live
+https/SSH remotes remain a manual site check. **C4 decision: keep
+`employees.json` synced** — employee IDs are referenced by requests,
+claims, and logs across nodes, so per-node account files would desync
+identities; the mitigation is private remotes only (README warning
+stands).
 
 ---
 

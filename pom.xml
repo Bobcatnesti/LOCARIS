@@ -40,6 +40,14 @@
             <version>7.8.1.202611041320-r</version>
         </dependency>
 
+        <!-- SSH transport for decentralized remotes (ServiceLoader-registered
+             SshSessionFactory; identity via standard OpenSSH config). -->
+        <dependency>
+            <groupId>org.eclipse.jgit</groupId>
+            <artifactId>org.eclipse.jgit.ssh.apache</artifactId>
+            <version>7.8.1.202611041320-r</version>
+        </dependency>
+
         <dependency>
             <groupId>org.junit.jupiter</groupId>
             <artifactId>junit-jupiter</artifactId>

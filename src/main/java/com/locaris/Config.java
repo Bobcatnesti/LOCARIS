@@ -31,6 +31,10 @@ public final class Config {
     public final String gitRemote;
     /** Extra sync peers for decentralized mode (comma-separated env); unused in single mode. */
     public final List<String> syncPeers;
+    /** HTTPS username for the JGit remote (blank = anonymous/file remotes). */
+    public final String gitUsername;
+    /** HTTPS password/token for the JGit remote (never persisted in the repo). */
+    public final String gitPassword;
     /** Minutes between background syncs in network modes; single mode never syncs. */
     public final int syncIntervalMinutes;
     /** Centralized role: {@code master} (default, serves) or {@code client} (connects to a master). */
@@ -86,6 +90,8 @@ public final class Config {
         this.debug = parseDebug(envTrimmed("LOCARIS_DEBUG"));
         this.gitRemote = parseGitRemote(envTrimmed("LOCARIS_GIT_REMOTE"));
         this.syncPeers = parseSyncPeers(envTrimmed("LOCARIS_SYNC_PEERS"));
+        this.gitUsername = parseMasterToken(envTrimmed("LOCARIS_GIT_USERNAME"));
+        this.gitPassword = parseMasterToken(envTrimmed("LOCARIS_GIT_PASSWORD"));
         this.syncIntervalMinutes = parseSyncIntervalMinutes(
                 envTrimmed("LOCARIS_SYNC_INTERVAL_MINUTES"), isSingleMode());
         this.centralizedRole = parseCentralizedRole(envTrimmed("LOCARIS_CENTRALIZED_ROLE"));

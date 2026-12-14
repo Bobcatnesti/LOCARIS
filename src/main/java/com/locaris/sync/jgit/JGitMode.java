@@ -11,6 +11,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.Comparator;
+import java.util.List;
 import java.util.stream.Stream;
 
 /**
@@ -27,12 +28,13 @@ public final class JGitMode {
     public static ModeStores.Composed create(Config config) throws IOException {
         Path dataDir = config.dataDirectory();
         Files.createDirectories(dataDir);
-        Git git = openOrCreateRepository(dataDir, config.gitRemote);
+        Git git = openOrCreateRepository(dataDir, config);
         try {
             writeGitignore(dataDir);
             Storage delegate = new Storage(dataDir);
             JGitRecordStore store = new JGitRecordStore(delegate, git, config.nodeId);
-            JGitSyncService service = new JGitSyncService(store, git, config.nodeId, config.gitRemote);
+            JGitSyncService service = new JGitSyncService(store, git, config.nodeId, config.gitRemote,
+                    config.gitUsername, config.gitPassword);
             // Quarantine any leftover merge conflict (ours to the tree,
             // theirs to sidecars) before storage validation runs (C1).
             service.recoverOnStartup();
@@ -45,7 +47,8 @@ public final class JGitMode {
         }
     }
 
-    private static Git openOrCreateRepository(Path dataDir, String remoteUri) throws IOException {
+    private static Git openOrCreateRepository(Path dataDir, Config config) throws IOException {
+        String remoteUri = config.gitRemote;
         if (Files.exists(dataDir.resolve(".git"))) {
             return Git.open(dataDir.toFile());
         }
@@ -62,7 +65,9 @@ public final class JGitMode {
             // dir may already hold the single-instance lock file.
             Path cloneTarget = dataDir.resolveSibling(dataDir.getFileName() + ".clone-tmp");
             deleteRecursively(cloneTarget);
-            Git cloned = Git.cloneRepository().setURI(remoteUri)
+            Git cloned = JGitSyncService.applyRemoteAuth(
+                    Git.cloneRepository().setURI(remoteUri),
+                    config.gitUsername, config.gitPassword)
                     .setDirectory(cloneTarget.toFile()).call();
             cloned.close();
             try (Stream<Path> entries = Files.list(cloneTarget)) {
@@ -113,14 +118,21 @@ public final class JGitMode {
 
     private static void writeGitignore(Path dataDir) throws IOException {
         Path gitignore = dataDir.resolve(".gitignore");
+        List<String> required = List.of(
+                "locaris.lock", "logs/", "labels/", "backups/", "*.migrated", ".env", ".env.*");
         if (Files.notExists(gitignore)) {
-            Files.writeString(gitignore, """
-                    locaris.lock
-                    logs/
-                    labels/
-                    backups/
-                    *.migrated
-                    """);
+            Files.writeString(gitignore, String.join("\n", required) + "\n");
+            return;
+        }
+        // Existing repos: append any missing patterns (notably .env*,
+        // so env credentials can never be committed by a later sync).
+        String existing = Files.readString(gitignore);
+        List<String> present = existing.lines().map(String::trim).toList();
+        List<String> missing = required.stream().filter(line -> !present.contains(line)).toList();
+        if (!missing.isEmpty()) {
+            String separator = existing.isEmpty() || existing.endsWith("\n") ? "" : "\n";
+            Files.writeString(gitignore, separator + String.join("\n", missing) + "\n",
+                    java.nio.file.StandardOpenOption.APPEND);
         }
     }
 
