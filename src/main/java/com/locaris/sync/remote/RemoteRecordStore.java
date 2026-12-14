@@ -436,6 +436,10 @@ public final class RemoteRecordStore implements RecordStore, SyncStatusProvider,
             String current = pathStamp(path);
             if (current != null) {
                 trackedPathStamps.put(pathKey(path), current);
+            } else {
+                // Stamp op failed: forget the stale stamp rather than let a
+                // repair write be rejected against a stamp we could not refresh.
+                trackedPathStamps.remove(pathKey(path));
             }
         }
         ObjectNode request = baseRequest("readJson");

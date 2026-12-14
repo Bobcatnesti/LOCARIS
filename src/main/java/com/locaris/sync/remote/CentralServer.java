@@ -499,6 +499,7 @@ public final class CentralServer implements AutoCloseable {
                             long start = offset;
                             if (total == 0) {
                                 fileId = "empty";
+                                next = 0;
                             } else {
                                 byte[] head = new byte[(int) Math.min(8192, total)];
                                 raf.seek(0);
@@ -534,13 +535,19 @@ public final class CentralServer implements AutoCloseable {
                                         break;
                                     }
                                 }
+                                // Unterminated tail at EOF (torn/concurrent
+                                // append): return nothing and do not advance —
+                                // the completed line arrives in a later poll
+                                // (or the leader truncates the fragment and
+                                // rewrites it whole). A >4MB single line WITH
+                                // more data beyond the window is returned
+                                // whole-chunk (parse will skip it downstream)
+                                // rather than wedging forever.
+                                boolean unterminatedTailAtEof =
+                                        lastNewline < 0 && windowEnd == total;
                                 long segmentEnd = lastNewline >= 0
                                         ? start + lastNewline
-                                        : windowEnd;
-                                // Lines within [start, segmentEnd): complete
-                                // lines only, except a >4MB single line which
-                                // is returned whole-chunk (parse will skip it
-                                // downstream) rather than wedging forever.
+                                        : (unterminatedTailAtEof ? start : windowEnd);
                                 long lineStart = start;
                                 for (long i = start; i < segmentEnd; i++) {
                                     if (window[(int) (i - start)] == '\n') {
@@ -570,7 +577,8 @@ public final class CentralServer implements AutoCloseable {
                                     entry.put("e", segmentEnd);
                                     lines.add(entry);
                                 }
-                                next = lastNewline >= 0 ? segmentEnd + 1 : segmentEnd;
+                                next = lastNewline >= 0 ? segmentEnd + 1
+                                        : (unterminatedTailAtEof ? start : segmentEnd);
                             } else {
                                 next = start;
                             }

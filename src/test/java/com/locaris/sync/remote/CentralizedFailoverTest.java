@@ -528,6 +528,28 @@ class CentralizedFailoverTest {
                     .map(event -> event.path("action").asText()).filter(a -> a.startsWith("AUDIT_"))
                     .toList();
             assertEquals(List.of("AUDIT_ONE", "AUDIT_TWO", "AUDIT_THREE"), actions);
+
+            // Returning ex-master: A rejoins as a follower of B and must NOT
+            // replay B's file onto its own prefix (its leader-era offset was
+            // synced while serving, so it resumes at AUDIT_THREE only).
+            FailoverService returningA = new FailoverService(storageA, List.of(endpoint(portB)),
+                    InetAddress.getLoopbackAddress(), portA, "", "node-a", null, null, true,
+                    1_200, 150, true);
+            returningA.startAsync();
+            try {
+                await("returning ex-master caught up without duplicates", 20_000, () -> {
+                    try {
+                        var acts = storageA.readEvents().stream()
+                                .map(event -> event.path("action").asText())
+                                .filter(x -> x.startsWith("AUDIT_")).toList();
+                        return acts.equals(List.of("AUDIT_ONE", "AUDIT_TWO", "AUDIT_THREE"));
+                    } catch (Exception unreadable) {
+                        return false;
+                    }
+                });
+            } finally {
+                returningA.close();
+            }
         } finally {
             if (client != null) {
                 client.close();

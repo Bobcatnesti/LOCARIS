@@ -266,6 +266,12 @@ public class Storage implements RecordStore {
     public synchronized <T> List<T> readList(String filename, Class<T> type) throws IOException {
         Path path = recordPath(filename);
         String stamp = cacheStamp(path);
+        // Track before reading/parsing: a failed read (corrupt copy) still
+        // records the observed stamp, so an authoritative repair overwrite
+        // (e.g. failover replication) is not wedged by its own OCC check.
+        if (stamp != null) {
+            lastReadStamps.put(filename, stamp);
+        }
         String key = filename + "|" + type.getName();
         if (stamp != null) {
             CachedList cached = readCache.get(key);

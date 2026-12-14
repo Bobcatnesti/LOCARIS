@@ -274,7 +274,12 @@ public final class FailoverService implements AutoCloseable {
      */
     private boolean staggerBeforeClaim() {
         long window = Math.max(1, timeoutMillis / 4);
-        long stagger = Math.floorMod(endpointKey(bind, port).hashCode(), window);
+        // SHA-256 spread (not String.hashCode, which is linear in the last
+        // characters and collapses consecutive ports like 6403/6404/6405
+        // to near-identical staggers).
+        String seed = nodeId + "|" + endpointKey(bind, port);
+        String hash = RemoteRecordStore.sha256Hex(seed);
+        long stagger = Math.floorMod(Integer.parseUnsignedInt(hash.substring(0, 8), 16), window);
         if (stagger <= 0) {
             return running;
         }
@@ -340,14 +345,14 @@ public final class FailoverService implements AutoCloseable {
                 if (!staggerBeforeClaim()) {
                     return;
                 }
-                if (voterCount() >= 3) {
-                    PeerState appeared = highestLeader(probePeers());
-                    if (appeared != null && appeared.epoch() >= lastKnownEpoch) {
-                        lastKnownEpoch = Math.max(lastKnownEpoch, appeared.epoch());
-                        closeSource();
-                        lastContact = System.currentTimeMillis();
-                        continue;
-                    }
+                // Re-probe for every voter count: a claimant that flipped
+                // during the stagger must be adopted, not raced.
+                PeerState appeared = highestLeader(probePeers());
+                if (appeared != null && appeared.epoch() >= lastKnownEpoch) {
+                    lastKnownEpoch = Math.max(lastKnownEpoch, appeared.epoch());
+                    closeSource();
+                    lastContact = System.currentTimeMillis();
+                    continue;
                 }
                 long claim = Math.max(lastKnownEpoch, epoch) + 1;
                 Logs.log("Centralized standby promoting itself (epoch " + claim
@@ -385,6 +390,7 @@ public final class FailoverService implements AutoCloseable {
         server = candidate;
         epoch = claimEpoch;
         role = "leader";
+        syncAuditStateFromLocal();
         Logs.log("Centralized node serving as leader (epoch " + claimEpoch + ") on "
                 + bind.getHostAddress() + ":" + candidate.port());
         try {
@@ -393,6 +399,7 @@ public final class FailoverService implements AutoCloseable {
             long quorumLostSince = 0;
             while (running) {
                 sleepInterval();
+                syncAuditStateFromLocal();
                 // Compare against ALL peer leaders: with >=3 equal-epoch
                 // claimants, comparing only the first-listed peer can leave
                 // two leaders standing forever.
@@ -444,6 +451,7 @@ public final class FailoverService implements AutoCloseable {
                 }
             }
         } finally {
+            syncAuditStateFromLocal();
             candidate.close();
             if (server == candidate) {
                 server = null;
@@ -550,8 +558,22 @@ public final class FailoverService implements AutoCloseable {
                 return;
             }
             String fileId = tail.path("fileId").asText(auditFileId);
-            long appliedOffset = auditOffset;
+            // New leader file identity: resume from ITS start, not the old
+            // file's offset (append-failure batches then persist (fid, 0)).
+            long appliedOffset = java.util.Objects.equals(fileId, auditFileId) ? auditOffset : 0;
             boolean changed = false;
+            JsonNode linesNode = tail.path("lines");
+            if (linesNode.size() > 0 && linesNode.get(0).isTextual()) {
+                // Pre-G5c master (plain string lines, batch offset only):
+                // append what parses; advance only on full success.
+                for (JsonNode entry : linesNode) {
+                    appendAuditText(entry.asText(""));
+                }
+                auditFileId = fileId;
+                auditOffset = tail.path("nextOffset").asLong(appliedOffset);
+                saveAuditState();
+                return;
+            }
             for (JsonNode entry : tail.path("lines")) {
                 String line = entry.path("t").asText("");
                 long end = entry.path("e").asLong(appliedOffset);
@@ -600,19 +622,84 @@ public final class FailoverService implements AutoCloseable {
         }
     }
 
+    private void appendAuditText(String line) throws IOException {
+        if (line.isBlank()) {
+            return;
+        }
+        JsonNode event;
+        try {
+            event = local.mapper().readTree(line);
+        } catch (IOException | RuntimeException unparsable) {
+            return;
+        }
+        if (event != null && event.isObject()) {
+            java.util.Map<String, String> map = new java.util.LinkedHashMap<>();
+            event.properties().forEach(field -> map.put(field.getKey(),
+                    field.getValue() == null ? "" : field.getValue().asText("")));
+            local.appendEvent(map);
+        }
+    }
+
+    /**
+     * While serving as leader, keep the persisted audit pair tracking the
+     * local audit file (services append directly via Storage, bypassing
+     * this service). Without this, a returning ex-leader resumes from a
+     * stale offset and replays its own leader-era tail.
+     */
+    private void syncAuditStateFromLocal() {
+        loadAuditState();
+        try {
+            Path auditPath = local.resolvePath("events", Storage.AUDIT);
+            if (!java.nio.file.Files.isRegularFile(auditPath)) {
+                return;
+            }
+            long size = java.nio.file.Files.size(auditPath);
+            String fid;
+            if (size == 0) {
+                fid = "empty";
+            } else {
+                byte[] head = new byte[(int) Math.min(8192, size)];
+                try (var raf = new java.io.RandomAccessFile(auditPath.toFile(), "r")) {
+                    int read = raf.read(head);
+                    int nl = -1;
+                    for (int i = 0; i < read; i++) {
+                        if (head[i] == '\n') {
+                            nl = i;
+                            break;
+                        }
+                    }
+                    String firstLine = new String(head, 0, nl >= 0 ? nl : read,
+                            java.nio.charset.StandardCharsets.UTF_8);
+                    if (firstLine.endsWith("\r")) {
+                        firstLine = firstLine.substring(0, firstLine.length() - 1);
+                    }
+                    fid = RemoteRecordStore.sha256Hex(firstLine);
+                }
+            }
+            if (!java.util.Objects.equals(fid, auditFileId) || size != auditOffset) {
+                auditFileId = fid;
+                auditOffset = size;
+                saveAuditState();
+            }
+        } catch (IOException | RuntimeException failure) {
+            Logs.error("Centralized leader audit state sync failed", failure);
+        }
+    }
+
     private void loadAuditState() {
         if (auditStateLoaded) {
             return;
         }
-        auditStateLoaded = true;
         try {
             JsonNode node = local.readJson(local.resolvePath("config", "audit-offsets.json"));
+            auditStateLoaded = true;
             if (node != null) {
                 auditFileId = node.path("fileId").asText(null);
                 auditOffset = node.path("offset").asLong(0);
             }
-        } catch (IOException | RuntimeException absent) {
-            // First run (or unreadable state): start at offset 0 of the leader file.
+        } catch (IOException | RuntimeException transientFailure) {
+            // Leave loaded=false: retry next pass instead of permanently
+            // discarding persisted offsets after one transient read failure.
         }
     }
 
