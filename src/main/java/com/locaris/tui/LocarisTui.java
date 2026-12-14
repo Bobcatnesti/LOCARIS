@@ -23,6 +23,9 @@ import com.locaris.sync.SyncStatusProvider;
 import com.locaris.modules.auth.AuthenticationService;
 import com.locaris.modules.LocarisApplication;
 import com.locaris.modules.NodeBackend;
+import com.locaris.tui.screens.InboxScreen;
+import com.locaris.tui.screens.LogsScreen;
+import com.locaris.tui.screens.SyncScreen;
 import com.locaris.services.ArchiveService;
 import com.locaris.services.BarcodeService;
 import com.locaris.services.CirculationService;
@@ -111,12 +114,14 @@ public final class LocarisTui implements Model {
     private final RequestService requests;
     private final BarcodeService barcodes;
     private final DashboardCards dashboardCards;
-    private SyncStatusProvider syncProvider;
+    private final NodeBackend backend;
+    private final ScreenContext screenContext;
+    SyncStatusProvider syncProvider;
 
     private AuthView authView = AuthView.LOGIN;
     private TextInput[] authInputs = new TextInput[0];
     private int authFocus;
-    private Employee user;
+    Employee user;
 
     private int width = 120;
     private int height = 34;
@@ -133,7 +138,7 @@ public final class LocarisTui implements Model {
     private String pendingShortcut;
     private List<String> fieldInitialValues = new ArrayList<>();
     private String editingId = "";
-    private int tableCursor;
+    int tableCursor;
     private Table table;
     private String notice = "";
     private Style noticeStyle = TuiStyles.HELP;
@@ -176,6 +181,8 @@ public final class LocarisTui implements Model {
         this.requests = backend.requests();
         this.barcodes = backend.barcodes();
         this.syncProvider = backend.syncProvider();
+        this.backend = backend;
+        this.screenContext = new ScreenContext(this);
         this.dashboardCards = new DashboardCards(backend.dashboard(), backend.notifications());
         setupAuth(AuthView.LOGIN);
         setupQueryInput();
@@ -225,6 +232,11 @@ public final class LocarisTui implements Model {
         List<ScreenDef> visible = visibleScreens();
         int index = Math.max(0, Math.min(visible.size() - 1, screen));
         return visible.get(index).id();
+    }
+
+    /** The running node's backend (visible to same-package screens via ScreenContext). */
+    NodeBackend backend() {
+        return backend;
     }
 
     /** Installs the mode's sync provider (null in Single Mode hides the Sync screen). */
@@ -706,9 +718,7 @@ public final class LocarisTui implements Model {
                     else if ("b".equals(key)) printSelectedLabel();
                 }
                 case REQUESTS -> handleRequestKey(key);
-                case LOGS -> {
-                    if ("l".equals(key)) logout();
-                }
+                case LOGS -> LogsScreen.handleKey(screenContext, key);
                 case PATIENTS -> {
                     if ("n".equals(key)) startPatientForm(null);
                     else if ("enter".equals(key) || "e".equals(key)) startPatientForm(selectedPatient());
@@ -719,31 +729,7 @@ public final class LocarisTui implements Model {
                     else if ("enter".equals(key) || "e".equals(key)) startEmployeeForm(selectedEmployee());
                     else if ("a".equals(key)) toggleSelectedEmployee();
                 }
-                case SYNC -> {
-                    if (syncProvider == null) {
-                        // No provider: nothing to do (screen is unreachable in that state).
-                    } else if ("s".equals(key) && Roles.isAdmin(user)) {
-                        syncProvider.syncNow();
-                        showSuccess(("centralized".equals(syncProvider.status().mode())
-                                ? "Master reachable: " : "Sync completed: ")
-                                + syncProvider.status().lastResult());
-                    } else if (Roles.isAdmin(user)) {
-                        var files = syncProvider.conflictedFiles();
-                        String selected = files.isEmpty() ? null
-                                : files.get(Math.min(tableCursor, files.size() - 1));
-                        if ("o".equals(key) && selected != null) {
-                            syncProvider.resolveConflict(selected, false);
-                            showSuccess("Kept ours for " + selected);
-                        } else if ("t".equals(key) && selected != null) {
-                            syncProvider.resolveConflict(selected, true);
-                            showSuccess("Took theirs for " + selected);
-                        } else if ("a".equals(key) && !files.isEmpty()) {
-                            syncProvider.abortMerge();
-                            tableCursor = 0;
-                            showSuccess("Merge aborted");
-                        }
-                    }
-                }
+                case SYNC -> SyncScreen.handleKey(screenContext, key);
                 default -> {
                 }
             }
@@ -778,7 +764,7 @@ public final class LocarisTui implements Model {
             if (overlay == Overlay.MISSING) handleMissingKey(key);
             else if (overlay == Overlay.REQUESTS) handleRequestKey(key);
             else if (overlay == Overlay.CANDIDATES) handleCandidateKey(key);
-            else handleInboxKey(key);
+            else InboxScreen.handleKey(screenContext, key);
         } catch (Exception error) {
             showError(error.getMessage());
             Logs.error("Overlay action failed", error);
@@ -1023,7 +1009,7 @@ public final class LocarisTui implements Model {
     }
 
     /** Returns to the sign-in screen instead of exiting the program. */
-    private void logout() {
+    void logout() {
         user = null;
         overlay = Overlay.NONE;
         pendingAction = PendingAction.NONE;
@@ -1103,22 +1089,7 @@ public final class LocarisTui implements Model {
         showSuccess("Claim recorded for " + claimant.displayName() + ".");
     }
 
-    private void handleInboxKey(String key) throws IOException {
-        if ("a".equals(key)) {
-            int changed = notifications.markAllRead(user);
-            showSuccess(changed + " notification" + (changed == 1 ? "" : "s") + " marked read.");
-            return;
-        }
-        if ("enter".equals(key) || "r".equals(key)) {
-            Notification selected = selectedNotification();
-            if (selected == null) {
-                showError("There are no notifications to read.");
-                return;
-            }
-            notifications.markRead(user, selected.id());
-            showSuccess("Notification marked read.");
-        }
-    }
+
 
     private MissingService.MissingView selectedMissing() throws IOException {
         List<MissingService.MissingView> rows = missingRows();
@@ -1136,10 +1107,7 @@ public final class LocarisTui implements Model {
                 .toList();
     }
 
-    private Notification selectedNotification() throws IOException {
-        List<Notification> rows = notifications.inbox(user);
-        return rows.isEmpty() ? null : rows.get(Math.min(tableCursor, rows.size() - 1));
-    }
+
 
     private void submitAuth() {
         try {
@@ -1698,7 +1666,7 @@ public final class LocarisTui implements Model {
         };
     }
 
-    private void refreshTable() throws IOException {
+    void refreshTable() throws IOException {
         tableBuiltThisPass = true;
         // Row/column building dominates rendering at large data volumes and
         // the tall-terminal two-pass view builds the table twice per frame.
@@ -2057,7 +2025,7 @@ public final class LocarisTui implements Model {
         } else if (overlay == Overlay.MISSING) {
             body = missingBody();
         } else if (overlay == Overlay.INBOX) {
-            body = inboxBody();
+            body = InboxScreen.view(screenContext);
         } else if (overlay == Overlay.REQUESTS) {
             body = requestsBody();
         } else if (overlay == Overlay.CANDIDATES) {
@@ -2069,10 +2037,10 @@ public final class LocarisTui implements Model {
             case SHELVES -> shelvesBody();
             case ARCHIVE -> archiveBody();
             case REQUESTS -> requestsBody();
-            case LOGS -> logsBody();
+            case LOGS -> LogsScreen.view(screenContext);
             case PATIENTS -> patientsBody();
             case EMPLOYEES -> employeesBody();
-            case SYNC -> syncBody();
+            case SYNC -> SyncScreen.view(screenContext);
             };
         }
         if (pendingAction != PendingAction.NONE) {
@@ -2094,7 +2062,7 @@ public final class LocarisTui implements Model {
     }
 
     /** Colors statuses after layout, so escape codes never affect column widths. */
-    private String tableView() {
+    String tableView() {
         String selected = TuiStyles.openingCode(TuiStyles.SELECTED);
         String[] lines = table.view().split("\n", -1);
         // Shelf rows: the first line carrying the fill bar ends the header,
@@ -2282,17 +2250,7 @@ public final class LocarisTui implements Model {
                 "←→ or 1/2 tab  b remind borrower  r remind runner  c record claim  m mark missing  f mark found  Esc back");
     }
 
-    private String inboxBody() throws IOException {
-        refreshTable();
-        int unread = notifications.unreadCount(user);
-        List<Notification> rows = notifications.inbox(user);
-        String heading = TuiStyles.HEADING.render("Unread: " + unread);
-        String tableText = rows.isEmpty()
-                ? TuiStyles.HELP.render("Your inbox is empty.")
-                : tableView();
-        return heading + "\n\n" + tableText + "\n\n"
-                + TuiStyles.keyHints("↑↓ select  r / Enter mark read  a mark all read  Esc back");
-    }
+
 
     private String requestsBody() throws IOException {
         refreshTable();
@@ -2336,53 +2294,9 @@ public final class LocarisTui implements Model {
                 + "\n" + TuiStyles.ARCHIVE_STYLE.render("* archived: searchable; restore before checkout");
     }
 
-    private String syncBody() {
-        if (syncProvider == null) {
-            return TuiStyles.HELP.render("Sync is not configured in this mode.")
-                    + "\n\n" + TuiStyles.keyHints("Esc menu");
-        }
-        var status = syncProvider.status();
-        StringBuilder body = new StringBuilder();
-        body.append("Mode          ").append(status.mode()).append("\n");
-        body.append("Node          ").append(status.nodeId()).append("\n");
-        body.append("Remote        ")
-                .append(status.remote().isBlank() ? "(local only)" : status.remote()).append("\n");
-        body.append("Last sync     ")
-                .append(status.lastSyncAt() == null ? "-" : status.lastSyncAt().toString()).append("\n");
-        body.append("Result        ").append(status.lastResult()).append("\n");
-        body.append("Conflict      ").append(status.conflict()
-                ? TuiStyles.CRIT_STYLE.render("YES — resolve before syncing again")
-                : "none").append("\n");
-        if (!status.detail().isBlank()) {
-            body.append("Detail        ").append(status.detail()).append("\n");
-        }
-        var files = status.conflictedFiles();
-        if (!files.isEmpty()) {
-            body.append("\nConflicts (yours is in the working tree; theirs is preserved):\n");
-            int cursor = Math.min(tableCursor, files.size() - 1);
-            for (int i = 0; i < files.size(); i++) {
-                body.append(i == cursor ? "> " : "  ").append(files.get(i)).append("\n");
-            }
-        }
-        boolean admin = Roles.isAdmin(user);
-        // B5 polish: for a centralized client the action is a ping, not a sync.
-        String syncAction = "centralized".equals(status.mode()) ? "s ping master" : "s sync now";
-        String hints = admin
-                ? (files.isEmpty() ? syncAction + "  Esc menu"
-                        : "↑↓ select  o keep ours  t take theirs  a abort merge  " + syncAction + "  Esc menu")
-                : (files.isEmpty() ? "Esc menu" : "↑↓ select  Esc menu");
-        body.append("\n").append(TuiStyles.keyHints(hints));
-        return body.toString();
-    }
 
-    private String logsBody() throws IOException {
-        refreshTable();
-        List<LogEntry> rows = logEntries();
-        String scope = user != null && Roles.requiresVerification(user.role())
-                ? TuiStyles.HELP.render("Your activity only") + "\n\n" : "";
-        return scope + (rows.isEmpty() ? TuiStyles.HELP.render("No logs recorded yet.") : tableView())
-                + "\n\n" + TuiStyles.keyHints("↑↓ scroll  l logout  Esc menu");
-    }
+
+
 
     private String formBody() {
         String title = formTitle();
@@ -2859,12 +2773,12 @@ public final class LocarisTui implements Model {
         };
     }
 
-    private void showSuccess(String message) {
+    void showSuccess(String message) {
         notice = message == null ? "" : message;
         noticeStyle = TuiStyles.OK_STYLE;
     }
 
-    private void showError(String message) {
+    void showError(String message) {
         notice = message == null || message.isBlank() ? "Operation failed." : message;
         noticeStyle = TuiStyles.CRIT_STYLE;
     }
