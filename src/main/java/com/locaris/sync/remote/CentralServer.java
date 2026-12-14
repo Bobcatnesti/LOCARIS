@@ -486,6 +486,9 @@ public final class CentralServer implements AutoCloseable {
                     // instead of replaying the whole file.
                     long offset = Math.max(0, request.path("offset").asLong(0));
                     String requestedFileId = request.path("fileId").asText(null);
+                    // Legacy followers (pre-G5c) send no fileId field and
+                    // expect plain string lines; new clients always send it.
+                    boolean legacyShape = !request.has("fileId");
                     Path auditPath = store.resolvePath("events", com.locaris.modules.Storage.AUDIT);
                     ObjectNode body = mapper.createObjectNode();
                     ArrayNode lines = mapper.createArrayNode();
@@ -558,10 +561,14 @@ public final class CentralServer implements AutoCloseable {
                                         if (text.endsWith("\r")) {
                                             text = text.substring(0, text.length() - 1);
                                         }
-                                        ObjectNode entry = mapper.createObjectNode();
-                                        entry.put("t", text);
-                                        entry.put("e", lineEnd + 1);
-                                        lines.add(entry);
+                                        if (legacyShape) {
+                                            lines.add(text);
+                                        } else {
+                                            ObjectNode entry = mapper.createObjectNode();
+                                            entry.put("t", text);
+                                            entry.put("e", lineEnd + 1);
+                                            lines.add(entry);
+                                        }
                                         lineStart = lineEnd + 1;
                                     }
                                 }
@@ -572,15 +579,19 @@ public final class CentralServer implements AutoCloseable {
                                     if (text.endsWith("\r")) {
                                         text = text.substring(0, text.length() - 1);
                                     }
-                                    ObjectNode entry = mapper.createObjectNode();
-                                    entry.put("t", text);
-                                    entry.put("e", segmentEnd);
-                                    lines.add(entry);
+                                    if (legacyShape) {
+                                        lines.add(text);
+                                    } else {
+                                        ObjectNode entry = mapper.createObjectNode();
+                                        entry.put("t", text);
+                                        entry.put("e", segmentEnd);
+                                        lines.add(entry);
+                                    }
                                 }
                                 next = lastNewline >= 0 ? segmentEnd + 1
                                         : (unterminatedTailAtEof ? start : segmentEnd);
                             } else {
-                                next = start;
+                                next = total == 0 ? 0 : start;
                             }
                         }
                     }

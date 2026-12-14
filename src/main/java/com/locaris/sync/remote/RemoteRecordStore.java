@@ -235,6 +235,11 @@ public final class RemoteRecordStore implements RecordStore, SyncStatusProvider,
         return response.get("body");
     }
 
+    /** Epoch of the leader this store last helloed with (-1 before any connect). */
+    public long leaderEpoch() {
+        return leaderEpoch;
+    }
+
     /** Election state of the connected master ({@code role}/{@code epoch} body); used by failover probing. */
     public JsonNode election() throws IOException {
         return request(baseRequest("election")).get("body");
@@ -244,7 +249,11 @@ public final class RemoteRecordStore implements RecordStore, SyncStatusProvider,
     public JsonNode readAuditTail(long offset, String fileId) throws IOException {
         ObjectNode request = baseRequest("auditTail");
         request.put("offset", offset);
-        if (fileId != null) {
+        // Always send the field (null when unknown): its presence selects
+        // the {t,e} response shape; its absence is the legacy shape.
+        if (fileId == null) {
+            request.putNull("fileId");
+        } else {
             request.put("fileId", fileId);
         }
         return request(request).get("body");

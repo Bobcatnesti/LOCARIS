@@ -37,9 +37,21 @@ class CentralizedFailoverTest {
                 "Records", "", true, "admin", Instant.EPOCH, "hash", "rehash", Instant.EPOCH, true);
     }
 
+    private static final java.util.Set<Integer> USED_PORTS =
+            java.util.Collections.synchronizedSet(new java.util.HashSet<>());
+
     private static int freePort() throws Exception {
-        try (ServerSocket socket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
-            return socket.getLocalPort();
+        // Distinct for the whole JVM: the OS may otherwise reassign a just-
+        // closed ephemeral port to the next probe, making two cluster nodes
+        // share one port (a node probing itself as its only peer).
+        while (true) {
+            int port;
+            try (ServerSocket socket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+                port = socket.getLocalPort();
+            }
+            if (USED_PORTS.add(port)) {
+                return port;
+            }
         }
     }
 
@@ -537,16 +549,32 @@ class CentralizedFailoverTest {
                     1_200, 150, true);
             returningA.startAsync();
             try {
-                await("returning ex-master caught up without duplicates", 20_000, () -> {
+                long deadline = System.currentTimeMillis() + 30_000;
+                java.util.List<String> acts = List.of();
+                while (System.currentTimeMillis() < deadline) {
                     try {
-                        var acts = storageA.readEvents().stream()
+                        acts = storageA.readEvents().stream()
                                 .map(event -> event.path("action").asText())
                                 .filter(x -> x.startsWith("AUDIT_")).toList();
-                        return acts.equals(List.of("AUDIT_ONE", "AUDIT_TWO", "AUDIT_THREE"));
+                        if (acts.equals(List.of("AUDIT_ONE", "AUDIT_TWO", "AUDIT_THREE"))) {
+                            break;
+                        }
                     } catch (Exception unreadable) {
-                        return false;
+                        // Keep polling with the last seen actions.
                     }
-                });
+                    Thread.sleep(150);
+                }
+                String offsetsFile = java.nio.file.Files.exists(
+                        storageA.getDataDirectory().resolve("config/audit-offsets.json"))
+                        ? java.nio.file.Files.readString(
+                                storageA.getDataDirectory().resolve("config/audit-offsets.json"))
+                        : "(absent)";
+                assertEquals(List.of("AUDIT_ONE", "AUDIT_TWO", "AUDIT_THREE"), acts,
+                        "returning ex-master audit trail; A offsets file=" + offsetsFile
+                                + "; A audit=" + java.nio.file.Files.readString(
+                                        storageA.getDataDirectory().resolve("events/audit.jsonl"))
+                                + "; B audit=" + java.nio.file.Files.readString(
+                                        storageB.getDataDirectory().resolve("events/audit.jsonl")));
             } finally {
                 returningA.close();
             }

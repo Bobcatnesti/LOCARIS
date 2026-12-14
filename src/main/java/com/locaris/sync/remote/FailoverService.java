@@ -273,23 +273,43 @@ public final class FailoverService implements AutoCloseable {
      * re-probe and adopt it instead of also claiming.
      */
     private boolean staggerBeforeClaim() {
+        // Retained for compatibility with older call sites; see staggerAndRecheck.
+        return staggerAndRecheck(0) == null && running;
+    }
+
+    /**
+     * Two-round promotion stagger (G5 re-audit): sleep a SHA-derived slice,
+     * re-probe, sleep a second slice, re-probe again. A rival claimant that
+     * flips during either slice is seen by the next probe round and adopted
+     * instead of raced — a single stagger+probe still collides when probe
+     * duration exceeds the stagger separation. Returns the appeared leader
+     * (epoch >= minEpoch) or null to proceed; null+!running means closed.
+     */
+    private PeerState staggerAndRecheck(long minEpoch) {
         long window = Math.max(1, timeoutMillis / 4);
-        // SHA-256 spread (not String.hashCode, which is linear in the last
-        // characters and collapses consecutive ports like 6403/6404/6405
-        // to near-identical staggers).
-        String seed = nodeId + "|" + endpointKey(bind, port);
-        String hash = RemoteRecordStore.sha256Hex(seed);
-        long stagger = Math.floorMod(Integer.parseUnsignedInt(hash.substring(0, 8), 16), window);
-        if (stagger <= 0) {
-            return running;
+        String hash = RemoteRecordStore.sha256Hex(nodeId + "|" + endpointKey(bind, port));
+        long[] slices = {
+                Math.floorMod(Integer.parseUnsignedInt(hash.substring(0, 8), 16), window),
+                Math.floorMod(Integer.parseUnsignedInt(hash.substring(8, 16), 16), window)
+        };
+        for (long slice : slices) {
+            if (slice > 0) {
+                try {
+                    Thread.sleep(slice);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return null;
+                }
+            }
+            if (!running) {
+                return null;
+            }
+            PeerState appeared = highestLeader(probePeers());
+            if (appeared != null && appeared.epoch() >= minEpoch) {
+                return appeared;
+            }
         }
-        try {
-            Thread.sleep(stagger);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            return false;
-        }
-        return running;
+        return null;
     }
 
     private void standbyLoop(PeerState knownLeader) throws IOException {
@@ -302,6 +322,13 @@ public final class FailoverService implements AutoCloseable {
             if (contacted) {
                 lastContact = System.currentTimeMillis();
                 RemoteRecordStore currentSource = source;
+                if (currentSource != null) {
+                    // Hello epoch is known since connect time (before any
+                    // replication pass can be observed), closing the race
+                    // where the leader dies between a copied pass and the
+                    // election() refresh below.
+                    lastKnownEpoch = Math.max(lastKnownEpoch, currentSource.leaderEpoch());
+                }
                 if (currentSource != null) {
                     try {
                         JsonNode body = currentSource.election();
@@ -342,13 +369,11 @@ public final class FailoverService implements AutoCloseable {
                         continue;
                     }
                 }
-                if (!staggerBeforeClaim()) {
+                PeerState appeared = staggerAndRecheck(lastKnownEpoch);
+                if (!running) {
                     return;
                 }
-                // Re-probe for every voter count: a claimant that flipped
-                // during the stagger must be adopted, not raced.
-                PeerState appeared = highestLeader(probePeers());
-                if (appeared != null && appeared.epoch() >= lastKnownEpoch) {
+                if (appeared != null) {
                     lastKnownEpoch = Math.max(lastKnownEpoch, appeared.epoch());
                     closeSource();
                     lastContact = System.currentTimeMillis();
@@ -550,7 +575,16 @@ public final class FailoverService implements AutoCloseable {
      * replication (logged once per endpoint).
      */
     private void replicateAudit(RemoteRecordStore current) {
-        loadAuditState();
+        if (!loadAuditState()) {
+            return;
+        }
+        if (auditFileId == null) {
+            // No persisted state (e.g. this node served as leader before
+            // leader-sync existed, or the state file was lost): derive the
+            // resume point from the LOCAL audit file instead of replaying
+            // the leader's whole file onto our existing prefix.
+            deriveAuditStateFromLocal();
+        }
         String key = current.endpoint();
         try {
             JsonNode tail = current.readAuditTail(auditOffset, auditFileId);
@@ -558,9 +592,10 @@ public final class FailoverService implements AutoCloseable {
                 return;
             }
             String fileId = tail.path("fileId").asText(auditFileId);
-            // New leader file identity: resume from ITS start, not the old
-            // file's offset (append-failure batches then persist (fid, 0)).
-            long appliedOffset = java.util.Objects.equals(fileId, auditFileId) ? auditOffset : 0;
+            // New leader file identity (or leader file truncated below our
+            // offset): resume from ITS start, not the old file's offset.
+            long appliedOffset = java.util.Objects.equals(fileId, auditFileId)
+                    && tail.path("totalBytes").asLong(0) >= auditOffset ? auditOffset : 0;
             boolean changed = false;
             JsonNode linesNode = tail.path("lines");
             if (linesNode.size() > 0 && linesNode.get(0).isTextual()) {
@@ -604,6 +639,11 @@ public final class FailoverService implements AutoCloseable {
                 }
                 appliedOffset = end;
                 changed = true;
+                // Persist per applied line: a crash mid-batch replays at
+                // most the last line, never the whole batch.
+                auditFileId = fileId;
+                auditOffset = appliedOffset;
+                saveAuditState();
             }
             long next = tail.path("nextOffset").asLong(appliedOffset);
             if (!java.util.Objects.equals(fileId, auditFileId)) {
@@ -654,6 +694,29 @@ public final class FailoverService implements AutoCloseable {
                 return;
             }
             long size = java.nio.file.Files.size(auditPath);
+            // Never persist a mid-line offset: effective size is just past
+            // the last complete newline (a snapshot racing an append must
+            // not strand the follower mid-line).
+            if (size > 0) {
+                try (var raf = new java.io.RandomAccessFile(auditPath.toFile(), "r")) {
+                    long tailStart = Math.max(0, size - 8192);
+                    byte[] tail = new byte[(int) (size - tailStart)];
+                    raf.seek(tailStart);
+                    raf.readFully(tail);
+                    int lastNl = -1;
+                    for (int i = tail.length - 1; i >= 0; i--) {
+                        if (tail[i] == '\n') {
+                            lastNl = i;
+                            break;
+                        }
+                    }
+                    if (lastNl >= 0) {
+                        size = tailStart + lastNl + 1;
+                    } else if (tailStart == 0) {
+                        size = 0;
+                    }
+                }
+            }
             String fid;
             if (size == 0) {
                 fid = "empty";
@@ -686,9 +749,64 @@ public final class FailoverService implements AutoCloseable {
         }
     }
 
-    private void loadAuditState() {
+    private void deriveAuditStateFromLocal() {
+        try {
+            Path auditPath = local.resolvePath("events", Storage.AUDIT);
+            if (!java.nio.file.Files.isRegularFile(auditPath)) {
+                return;
+            }
+            long size = effectiveAuditSize(auditPath);
+            if (size == 0) {
+                return;
+            }
+            byte[] head = new byte[(int) Math.min(8192, java.nio.file.Files.size(auditPath))];
+            String fid;
+            try (var raf = new java.io.RandomAccessFile(auditPath.toFile(), "r")) {
+                int read = raf.read(head);
+                int nl = -1;
+                for (int i = 0; i < read; i++) {
+                    if (head[i] == '\n') {
+                        nl = i;
+                        break;
+                    }
+                }
+                String firstLine = new String(head, 0, nl >= 0 ? nl : read,
+                        java.nio.charset.StandardCharsets.UTF_8);
+                if (firstLine.endsWith("\r")) {
+                    firstLine = firstLine.substring(0, firstLine.length() - 1);
+                }
+                fid = RemoteRecordStore.sha256Hex(firstLine);
+            }
+            auditFileId = fid;
+            auditOffset = size;
+        } catch (IOException | RuntimeException ignored) {
+            // Derivation is best-effort; replication falls back to offset 0.
+        }
+    }
+
+    /** File size just past the last complete newline (0 when none). */
+    private static long effectiveAuditSize(Path auditPath) throws IOException {
+        long size = java.nio.file.Files.size(auditPath);
+        if (size == 0) {
+            return 0;
+        }
+        try (var raf = new java.io.RandomAccessFile(auditPath.toFile(), "r")) {
+            long tailStart = Math.max(0, size - 8192);
+            byte[] tail = new byte[(int) (size - tailStart)];
+            raf.seek(tailStart);
+            raf.readFully(tail);
+            for (int i = tail.length - 1; i >= 0; i--) {
+                if (tail[i] == '\n') {
+                    return tailStart + i + 1;
+                }
+            }
+            return tailStart == 0 ? 0 : size;
+        }
+    }
+
+    private boolean loadAuditState() {
         if (auditStateLoaded) {
-            return;
+            return true;
         }
         try {
             JsonNode node = local.readJson(local.resolvePath("config", "audit-offsets.json"));
@@ -697,9 +815,11 @@ public final class FailoverService implements AutoCloseable {
                 auditFileId = node.path("fileId").asText(null);
                 auditOffset = node.path("offset").asLong(0);
             }
+            return true;
         } catch (IOException | RuntimeException transientFailure) {
             // Leave loaded=false: retry next pass instead of permanently
             // discarding persisted offsets after one transient read failure.
+            return false;
         }
     }
 
