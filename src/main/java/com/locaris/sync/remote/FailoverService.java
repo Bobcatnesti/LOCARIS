@@ -117,9 +117,13 @@ public final class FailoverService implements AutoCloseable {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         } finally {
-            // Clear the interrupt flag so close()'s join can actually wait.
-            Thread.interrupted();
+            // Clear the interrupt flag so close()'s join can actually wait,
+            // then restore it for embedded callers.
+            boolean interrupted = Thread.interrupted();
             service.close();
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
 
@@ -254,12 +258,14 @@ public final class FailoverService implements AutoCloseable {
         }
         CentralServer candidate = new CentralServer(local, bind, port, token.isBlank() ? null : token,
                 serverTls, allowPlaintext);
-        candidate.setElection("leader", claimEpoch);
-        candidate.start();
-        // Persist only after a successful bind (failed binds must not burn
-        // epochs), and serve the monotonic persisted value, never a lower claim.
+        // Persist the effective (monotonic) epoch BEFORE binding: clients
+        // hello-ing the moment the socket accepts must fence at the served
+        // epoch, and the on-disk epoch must never lag writes accepted at
+        // that epoch. A failed bind burns one epoch number per retry cycle;
+        // that is harmless (epochs only need monotonicity).
         claimEpoch = persistEpoch(claimEpoch);
         candidate.setElection("leader", claimEpoch);
+        candidate.start();
         server = candidate;
         epoch = claimEpoch;
         role = "leader";
