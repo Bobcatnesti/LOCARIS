@@ -27,6 +27,7 @@ import com.locaris.tui.screens.ArchiveScreen;
 import com.locaris.tui.screens.CandidatesScreen;
 import com.locaris.tui.screens.EmployeesScreen;
 import com.locaris.tui.screens.FindScreen;
+import com.locaris.tui.forms.FormEngine;
 import com.locaris.tui.screens.InboxScreen;
 import com.locaris.tui.screens.LogsScreen;
 import com.locaris.tui.screens.MissingScreen;
@@ -138,14 +139,9 @@ public final class LocarisTui implements Model {
     private boolean queryFocused;
     private boolean tableFocused;
     private TextInput queryInput;
-    private List<TextInput> fields = new ArrayList<>();
-    private List<String> fieldLabels = new ArrayList<>();
-    private int fieldFocus;
-    private FormKind formKind = FormKind.NONE;
+    private final FormEngine forms = new FormEngine();
     private PendingAction pendingAction = PendingAction.NONE;
     private String pendingShortcut;
-    private List<String> fieldInitialValues = new ArrayList<>();
-    private String editingId = "";
     int tableCursor;
     private Table table;
     private String notice = "";
@@ -368,8 +364,8 @@ public final class LocarisTui implements Model {
         if (user == null) {
             return authInputs.length == 0 ? null : authInputs[authFocus];
         }
-        if (formKind != FormKind.NONE && !fields.isEmpty()) {
-            return fieldFocus >= 0 && fieldFocus < fields.size() ? fields.get(fieldFocus) : null;
+        if (forms.kind() != FormKind.NONE && !forms.fields().isEmpty()) {
+            return forms.focus() >= 0 && forms.focus() < forms.fields().size() ? forms.fields().get(forms.focus()) : null;
         }
         return queryFocused ? queryInput : null;
     }
@@ -485,7 +481,7 @@ public final class LocarisTui implements Model {
                 // (no discard prompt, no error) — as if it did not exist.
                 return UpdateResult.from(this);
             }
-            if (formKind != FormKind.NONE && isFormDirty()) {
+            if (forms.kind() != FormKind.NONE && isFormDirty()) {
                 pendingAction = PendingAction.DISCARD_FORM;
                 pendingShortcut = key;
                 notice = "Discard form changes? Press y to discard and continue, n to stay.";
@@ -495,20 +491,20 @@ public final class LocarisTui implements Model {
             runAltShortcut(key);
             return UpdateResult.from(this);
         }
-        if (overlay != Overlay.NONE && formKind == FormKind.NONE) {
+        if (overlay != Overlay.NONE && forms.kind() == FormKind.NONE) {
             return updateOverlay(message, key);
         }
-        if ("up".equals(key) && contentZone && formKind != FormKind.NONE) {
+        if ("up".equals(key) && contentZone && forms.kind() != FormKind.NONE) {
             // focusField wraps, so Up from the first field goes to the last
             // instead of exiting the content zone and stranding the form.
-            focusField(fieldFocus - 1);
+            focusField(forms.focus() - 1);
             return UpdateResult.from(this);
         }
-        if ("down".equals(key) && contentZone && formKind != FormKind.NONE) {
-            focusField(fieldFocus + 1);
+        if ("down".equals(key) && contentZone && forms.kind() != FormKind.NONE) {
+            focusField(forms.focus() + 1);
             return UpdateResult.from(this);
         }
-        if ("up".equals(key) && contentZone && formKind == FormKind.NONE && tableFocused) {
+        if ("up".equals(key) && contentZone && forms.kind() == FormKind.NONE && tableFocused) {
             if (tableCursor > 0) {
                 moveTable(-1);
                 return UpdateResult.from(this);
@@ -520,7 +516,7 @@ public final class LocarisTui implements Model {
             blurContentInputs();
             return UpdateResult.from(this);
         }
-        if ("down".equals(key) && contentZone && formKind == FormKind.NONE) {
+        if ("down".equals(key) && contentZone && forms.kind() == FormKind.NONE) {
             if (currentScreenId() == ScreenId.FIND && queryFocused) {
                 queryFocused = false;
                 queryInput.blur();
@@ -549,7 +545,7 @@ public final class LocarisTui implements Model {
             setScreen(Math.min(visibleScreens().size() - 1, screen + 1), false);
             return UpdateResult.from(this);
         }
-        if (contentZone && formKind != FormKind.NONE) {
+        if (contentZone && forms.kind() != FormKind.NONE) {
             return updateForm(message, key);
         }
         if (contentZone && currentScreenId() == ScreenId.FIND && queryFocused) {
@@ -580,7 +576,7 @@ public final class LocarisTui implements Model {
             moveTable(1);
             return UpdateResult.from(this);
         }
-        if (!contentZone && formKind != FormKind.NONE && "enter".equals(key)) {
+        if (!contentZone && forms.kind() != FormKind.NONE && "enter".equals(key)) {
             // Enter on a hovered folder form enters its fields.
             contentZone = true;
             focusContentInput();
@@ -595,15 +591,7 @@ public final class LocarisTui implements Model {
     }
 
     private boolean isFormDirty() {
-        if (fields.size() != fieldInitialValues.size()) {
-            return false;
-        }
-        for (int i = 0; i < fields.size(); i++) {
-            if (!fields.get(i).value().equals(fieldInitialValues.get(i))) {
-                return true;
-            }
-        }
-        return false;
+        return forms.isDirty();
     }
 
     /** Runs an Alt shortcut, containing failures as an error notice instead of escaping update(). */
@@ -654,12 +642,12 @@ public final class LocarisTui implements Model {
     }
 
     private UpdateResult<? extends Model> updateForm(KeyPressMessage message, String key) {
-        if (fields.isEmpty()) {
+        if (forms.fields().isEmpty()) {
             clearForm();
             return UpdateResult.from(this);
         }
         if ("esc".equals(key)) {
-            FormKind previous = formKind;
+            FormKind previous = forms.kind();
             if (previous == FormKind.CHECKOUT || previous == FormKind.RETURN || previous == FormKind.TRANSFER) {
                 exitFolderForm();
             } else {
@@ -671,19 +659,19 @@ public final class LocarisTui implements Model {
             return UpdateResult.from(this);
         }
         if ("tab".equals(key) || "shift+tab".equals(key)) {
-            focusField(fieldFocus + ("shift+tab".equals(key) ? -1 : 1));
+            focusField(forms.focus() + ("shift+tab".equals(key) ? -1 : 1));
             return UpdateResult.from(this);
         }
         if ("enter".equals(key)) {
-            if (fieldFocus < fields.size() - 1) {
-                focusField(fieldFocus + 1);
+            if (forms.focus() < forms.fields().size() - 1) {
+                focusField(forms.focus() + 1);
             } else {
                 submitForm();
             }
             return UpdateResult.from(this);
         }
         try {
-            return UpdateResult.from(this, fields.get(fieldFocus).update(message).command());
+            return UpdateResult.from(this, forms.fields().get(forms.focus()).update(message).command());
         } catch (Exception error) {
             showError(error.getMessage());
             Logs.error("Form input update failed", error);
@@ -833,8 +821,8 @@ public final class LocarisTui implements Model {
 
     void startRequestForm() throws IOException {
         FolderRequest selected = selectedRequest();
-        formKind = FormKind.REQUEST;
-        editingId = "";
+        forms.setKind(FormKind.REQUEST);
+        forms.setEditingId("");
         createFields(
                 List.of("Folder no.", "Requester username", "Priority", "Ward / department",
                         "Runner (optional)", "Reserve when returned"),
@@ -898,14 +886,14 @@ public final class LocarisTui implements Model {
             showError("Only Records or an administrator may release a reservation hold.");
             return;
         }
-        formKind = FormKind.RELEASE;
-        editingId = selected.id();
+        forms.setKind(FormKind.RELEASE);
+        forms.setEditingId(selected.id());
         createFields(List.of("Release reason"), List.of("required"),
                 List.of(""));
     }
 
     private void submitRelease(String[] values) throws IOException {
-        requests.release(user, editingId, values[0]);
+        requests.release(user, forms.editingId(), values[0]);
         showSuccess("Reservation hold released.");
         clearForm();
         focusOverlayTable();
@@ -995,8 +983,8 @@ public final class LocarisTui implements Model {
 
     private void submitForm() {
         try {
-            String[] values = values(fields);
-            switch (formKind) {
+            String[] values = values(forms.fields());
+            switch (forms.kind()) {
                 case PATIENT -> submitPatient(values);
                 case SHELF -> submitShelf(values);
                 case CHECKOUT -> submitCheckout(values);
@@ -1018,7 +1006,7 @@ public final class LocarisTui implements Model {
     private void submitPatient(String[] values) throws IOException {
         Patient patient;
         LocalDate dob = Validation.date(values[1], "Date of birth", false);
-        if (editingId.isBlank()) {
+        if (forms.editingId().isBlank()) {
             patient = patients.create(values[0], values[2], dob, values[3], values[4], user.username());
             try {
                 archive.create(patient.id(), values[5], values[6], values[7], user.username());
@@ -1032,7 +1020,7 @@ public final class LocarisTui implements Model {
             }
             showSuccess("Patient and folder " + values[5].toUpperCase(Locale.ROOT) + " added.");
         } else {
-            Patient existing = patients.findById(editingId)
+            Patient existing = patients.findById(forms.editingId())
                     .orElseThrow(() -> new IllegalArgumentException("Patient no longer exists."));
             Validation.required(values[0], "Patient number");
             Validation.required(values[2], "Full name");
@@ -1071,11 +1059,11 @@ public final class LocarisTui implements Model {
     private void submitShelf(String[] values) throws IOException {
         int cramped = Validation.positiveInt(values[1], "Cramped from");
         int full = Validation.positiveInt(values[2], "Full at");
-        if (editingId.isBlank()) {
+        if (forms.editingId().isBlank()) {
             shelves.create(values[0], cramped, full, user.username());
             showSuccess("Shelf " + values[0].toUpperCase(Locale.ROOT) + " added.");
         } else {
-            Shelf existing = shelves.list().stream().filter(s -> s.id().equals(editingId)).findFirst()
+            Shelf existing = shelves.list().stream().filter(s -> s.id().equals(forms.editingId())).findFirst()
                     .orElseThrow(() -> new IllegalArgumentException("Shelf no longer exists."));
             String code = Validation.required(values[0], "Shelf code").toUpperCase(Locale.ROOT);
             if (!existing.code().trim().equalsIgnoreCase(code)) {
@@ -1139,8 +1127,8 @@ public final class LocarisTui implements Model {
     }
 
     private void startFolderForm(FormKind kind, FolderRecord folder) {
-        formKind = kind;
-        editingId = "";
+        forms.setKind(kind);
+        forms.setEditingId("");
         List<String> labels;
         List<String> placeholders;
         List<String> values = new ArrayList<>();
@@ -1165,14 +1153,14 @@ public final class LocarisTui implements Model {
 
     void startEmployeeForm(Employee employee) {
         if (!Roles.canManageEmployees(user)) {
-            if (formKind != FormKind.NONE) {
+            if (forms.kind() != FormKind.NONE) {
                 clearForm();
             }
             showError("Administrator access is required to manage employee accounts.");
             return;
         }
-        formKind = FormKind.EMPLOYEE;
-        editingId = employee == null ? "" : employee.id();
+        forms.setKind(FormKind.EMPLOYEE);
+        forms.setEditingId(employee == null ? "" : employee.id());
         if (employee == null) {
             createFields(
                     List.of("Username", "Full name", "Role", "Hospital ID", "Department", "Schedule", "Password", "Recovery code"),
@@ -1190,12 +1178,12 @@ public final class LocarisTui implements Model {
     }
 
     private void submitEmployee(String[] values) throws IOException {
-        if (editingId.isBlank()) {
+        if (forms.editingId().isBlank()) {
             Employee created = employees.create(user, values[0], values[1], values[2], values[3],
                     values[4], values[5], values[6], values[7]);
             showSuccess("Employee " + created.username() + " created and verified.");
         } else {
-            Employee updated = employees.update(user, editingId, values[0], values[1], values[2],
+            Employee updated = employees.update(user, forms.editingId(), values[0], values[1], values[2],
                     values[3], values[4], activeValue(values[5]));
             showSuccess("Employee " + updated.username() + " updated.");
         }
@@ -1211,8 +1199,8 @@ public final class LocarisTui implements Model {
 
     private void startPolicyForm() {
         PolicyService.Policies current = policies.loadOrDefaults();
-        formKind = FormKind.POLICY;
-        editingId = "";
+        forms.setKind(FormKind.POLICY);
+        forms.setEditingId("");
         createFields(
                 List.of("Awaiting confirmation (days)", "Missing after (days)", "Claim validity (days)",
                         "Archive inactive (months)", "Reservation hold (hours)", "Reminder cooldown (hours)",
@@ -1245,7 +1233,7 @@ public final class LocarisTui implements Model {
 
     void startPatientForm(Patient patient) throws IOException {
         if (!Roles.canManageFolders(user)) {
-            if (formKind != FormKind.NONE) {
+            if (forms.kind() != FormKind.NONE) {
                 clearForm();
             }
             showError("Administrator, Records Officer, or Clerk access is required "
@@ -1270,22 +1258,22 @@ public final class LocarisTui implements Model {
         }
         // Publish form state only after the folder lookup above succeeded,
         // so a failed read cannot strand a half-open form with no fields.
-        formKind = FormKind.PATIENT;
-        editingId = patient == null ? "" : patient.id();
+        forms.setKind(FormKind.PATIENT);
+        forms.setEditingId(patient == null ? "" : patient.id());
         createFields(labels, placeholders, values);
     }
 
     void startShelfForm(Shelf shelf) {
         if (!Roles.canManageFolders(user)) {
-            if (formKind != FormKind.NONE) {
+            if (forms.kind() != FormKind.NONE) {
                 clearForm();
             }
             showError("Administrator, Records Officer, or Clerk access is required "
                     + "to manage patients, folders, and shelves.");
             return;
         }
-        formKind = FormKind.SHELF;
-        editingId = shelf == null ? "" : shelf.id();
+        forms.setKind(FormKind.SHELF);
+        forms.setEditingId(shelf == null ? "" : shelf.id());
         PolicyService.Policies current = policies.loadOrDefaults();
         List<String> labels = List.of("Shelf code", "Cramped from", "Full at");
         List<String> placeholders = List.of("e.g. A-01", String.valueOf(current.defaultCrampedAt()),
@@ -1300,27 +1288,11 @@ public final class LocarisTui implements Model {
         queryFocused = false;
         queryInput.blur();
         tableFocused = false;
-        fields = new ArrayList<>();
-        fieldLabels = new ArrayList<>(labels);
-        for (int i = 0; i < labels.size(); i++) {
-            TextInput input = makeInput(placeholders.get(i));
-            input.setValue(values.get(i));
-            if ((formKind == FormKind.CHECKOUT && i == 4) || (formKind == FormKind.PATIENT && i == 1)) {
-                input.setCharLimit(10);
-            }
-            fields.add(input);
-        }
-        fieldFocus = 0;
-        fieldInitialValues = new ArrayList<>(values);
-        focusField(0);
+        forms.open(forms.kind(), labels, placeholders, values, width);
     }
 
     private void clearForm() {
-        formKind = FormKind.NONE;
-        editingId = "";
-        fields.clear();
-        fieldLabels.clear();
-        fieldInitialValues.clear();
+        forms.clear();
         pendingShortcut = null;
         tableCursor = 0;
         queryFocused = currentScreenId() == ScreenId.FIND;
@@ -1359,17 +1331,7 @@ public final class LocarisTui implements Model {
     }
 
     private TextInput makeInput(String placeholder) {
-        TextInput input = new TextInput();
-        input.setPrompt("› ");
-        input.setPlaceholder(placeholder);
-        input.setWidth(Math.min(44, Math.max(24, width / 3)));
-        input.setCharLimit(120);
-        input.setPromptStyle(Style.newStyle().foreground(TuiStyles.ACCENT));
-        input.setTextStyle(TuiStyles.NORMAL.copy());
-        input.cursor().setStyle(TuiStyles.TITLE.copy());
-        // Default blinking block cursor (Bubbles default): blink ticks are
-        // forwarded to the focused input in update().
-        return input;
+        return FormEngine.newInput(placeholder, width);
     }
 
     private void setupQueryInput() {
@@ -1385,7 +1347,7 @@ public final class LocarisTui implements Model {
         if (queryInput != null) queryInput.blur();
         // Clear the focused-field styling too, not just the widget focus, so a
         // field does not stay highlighted after returning to the menu.
-        for (TextInput field : fields) {
+        for (TextInput field : forms.fields()) {
             field.blur();
             field.setPromptStyle(Style.newStyle().foreground(TuiStyles.DIM));
             field.setTextStyle(TuiStyles.NORMAL.copy());
@@ -1393,13 +1355,13 @@ public final class LocarisTui implements Model {
     }
 
     private void focusContentInput() {
-        if (formKind != FormKind.NONE && !fields.isEmpty()) {
-            focusField(fieldFocus);
+        if (forms.kind() != FormKind.NONE && !forms.fields().isEmpty()) {
+            focusField(forms.focus());
         } else if (currentScreenId() == ScreenId.FIND) {
             queryFocused = true;
             tableFocused = false;
             queryInput.focus();
-        } else if (formKind == FormKind.NONE) {
+        } else if (forms.kind() == FormKind.NONE) {
             tableFocused = true;
         }
     }
@@ -1423,19 +1385,7 @@ public final class LocarisTui implements Model {
     }
 
     private void focusField(int index) {
-        if (fields.isEmpty()) return;
-        fieldFocus = wrap(index, fields.size());
-        for (int i = 0; i < fields.size(); i++) {
-            if (i == fieldFocus) {
-                fields.get(i).focus();
-                fields.get(i).setPromptStyle(Style.newStyle().foreground(TuiStyles.ACCENT));
-                fields.get(i).setTextStyle(TuiStyles.SELECTED.copy());
-            } else {
-                fields.get(i).blur();
-                fields.get(i).setPromptStyle(Style.newStyle().foreground(TuiStyles.DIM));
-                fields.get(i).setTextStyle(TuiStyles.NORMAL.copy());
-            }
-        }
+        forms.focusField(index);
     }
 
     private void setScreen(int next, boolean enterContent) {
@@ -1456,7 +1406,7 @@ public final class LocarisTui implements Model {
         if (currentScreenId() == ScreenId.RETURN) startFolderForm(FormKind.RETURN, null);
         if (currentScreenId() == ScreenId.TRANSFER) startFolderForm(FormKind.TRANSFER, null);
         queryFocused = currentScreenId() == ScreenId.FIND && contentZone;
-        tableFocused = contentZone && currentScreenId() != ScreenId.FIND && formKind == FormKind.NONE;
+        tableFocused = contentZone && currentScreenId() != ScreenId.FIND && forms.kind() == FormKind.NONE;
         if (queryFocused) queryInput.focus(); else queryInput.blur();
         if (!contentZone) blurContentInputs();
     }
@@ -1689,7 +1639,7 @@ public final class LocarisTui implements Model {
                 .selected(TuiStyles.SELECTED.copy());
         return Table.create().columns(columns).rows(rows)
                 .height(tableHeight()).width(Math.max(1, width - TuiStyles.panel(false).getHorizontalFrameSize()))
-                .focused(contentZone && formKind == FormKind.NONE).styles(styles);
+                .focused(contentZone && forms.kind() == FormKind.NONE).styles(styles);
     }
 
     private List<Column> fitColumns(List<String> headers, List<Row> rows, int[] minimums) {
@@ -1734,7 +1684,7 @@ public final class LocarisTui implements Model {
             table.setWidth(Math.max(1, width - TuiStyles.panel(false).getHorizontalFrameSize()));
             table.setHeight(tableHeight());
         }
-        for (TextInput input : fields) input.setWidth(Math.min(44, Math.max(24, width / 3)));
+        for (TextInput input : forms.fields()) input.setWidth(Math.min(44, Math.max(24, width / 3)));
         for (TextInput input : authInputs) input.setWidth(Math.min(44, Math.max(24, width / 3)));
         if (queryInput != null) queryInput.setWidth(Math.min(44, Math.max(24, width / 3)));
     }
@@ -1882,7 +1832,7 @@ public final class LocarisTui implements Model {
 
     private String screenBody() throws IOException {
         String body;
-        if (formKind != FormKind.NONE) {
+        if (forms.kind() != FormKind.NONE) {
             body = formBody();
         } else if (overlay == Overlay.MISSING) {
             body = MissingScreen.view(screenContext);
@@ -2065,29 +2015,10 @@ public final class LocarisTui implements Model {
 
 
     private String formBody() {
-        String title = formTitle();
-        StringBuilder body = new StringBuilder(TuiStyles.NORMAL.render(title)).append("\n\n");
-        for (int i = 0; i < fields.size(); i++) {
-            body.append(TuiStyles.LABEL.render(String.format("%-18s", fieldLabels.get(i)))).append(TuiStyles.tintPlaceholder(fields.get(i).view())).append("\n");
-        }
-        body.append("\n").append(TuiStyles.keyHints("↑↓ move between fields  Enter confirm  Esc cancel"));
-        return body.toString();
+        return forms.render();
     }
 
-    private String formTitle() {
-        return switch (formKind) {
-            case PATIENT -> editingId.isBlank() ? "Add patient and folder" : "Edit patient and folder";
-            case SHELF -> editingId.isBlank() ? "Add shelf" : "Edit shelf thresholds";
-            case CHECKOUT -> "Check out";
-            case RETURN -> "Return";
-            case TRANSFER -> "Ward transfer";
-            case EMPLOYEE -> editingId.isBlank() ? "Add employee" : "Edit / verify employee";
-            case POLICY -> "Operational policies";
-            case REQUEST -> "New folder request";
-            case RELEASE -> "Release reservation hold";
-            default -> "Form";
-        };
-    }
+
 
     String folderDetails(FolderRecord folder) throws IOException {
         String detail = folder.folderNumber() + " · " + patientName(folder) + " · " + CirculationService.location(folder)
@@ -2184,9 +2115,9 @@ public final class LocarisTui implements Model {
             } else if (overlay == Overlay.CANDIDATES) {
                 title = "Archive candidates";
             } else {
-                title = formKind == FormKind.NONE
+                title = forms.kind() == FormKind.NONE
                         ? visibleScreens().get(Math.max(0, Math.min(visibleScreens().size() - 1, screen))).label()
-                        : formTitle();
+                        : forms.title();
             }
             String body = renderBodyOnce();
             String chrome = header() + "\n\n" + statsCards() + "\n\n" + menuBar() + "\n\n";
@@ -2196,7 +2127,7 @@ public final class LocarisTui implements Model {
             int footerLines = footer.split("\\R", -1).length;
             int rawFiller = height - top.split("\\R", -1).length - footerLines - 1;
             int fillerRows = Math.max(0, rawFiller);
-            if (fillerRows > 0 && formKind == FormKind.NONE && tableBuiltThisPass) {
+            if (fillerRows > 0 && forms.kind() == FormKind.NONE && tableBuiltThisPass) {
                 // Grow the table into the leftover rows first, so the space
                 // shows more records instead of sitting blank.
                 String grownBody;
