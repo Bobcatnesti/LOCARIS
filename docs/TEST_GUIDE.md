@@ -48,7 +48,7 @@ Shared infrastructure:
   no real terminal needed. Style assertions compare ANSI opening codes
   (`TuiStyles.openingCode(...)`) when colours are emitted.
 
-167 tests total across 18 suites:
+171 tests total across 19 suites:
 
 | Suite | Tests | Area |
 |---|---:|---|
@@ -68,6 +68,7 @@ Shared infrastructure:
 | `ShutdownRaceGuardTest` | 5 | tui4j shutdown-race suppression |
 | `SingleInstanceLockTest` | 2 | One running instance per data directory |
 | `CentralizedStoreTest` | 11 | Centralized client/server socket store loopback |
+| `CentralizedFailoverTest` | 4 | Automatic failover: candidate fallback, epoch fencing, standby promotion, replica rejoin |
 | `JGitDecentralizedTest` | 5 | Decentralized JGit sync: two-node bare-remote exchange + conflict surfacing, local-only commit |
 | `ConfigDataModeTest` | 15 | `LOCARIS_DATA_MODE` (production vs demo) + mode/data-dir/debug/port env parsing, sync/centralized env parsing, ModeStores single composition |
 

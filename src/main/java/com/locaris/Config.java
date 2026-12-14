@@ -37,12 +37,18 @@ public final class Config {
     public final String gitPassword;
     /** Minutes between background syncs in network modes; single mode never syncs. */
     public final int syncIntervalMinutes;
-    /** Centralized role: {@code master} (default, serves) or {@code client} (connects to a master). */
+    /** Centralized role: {@code master} (default, serves), {@code standby} (replicates, promotes on failure), or {@code client}. */
     public final String centralizedRole;
     /** Master host a centralized client connects to (defaults to this node's IP). */
     public final String masterHost;
     /** Master port a centralized client connects to (default 6403). */
     public final int masterPort;
+    /** Ordered master candidates for clients/failover ({@code LOCARIS_MASTER_HOSTS}, host:port each); empty = {@code masterHost:masterPort} only. */
+    public final List<String> masterHosts;
+    /** Milliseconds without leader contact before a standby promotes itself (default 5000). */
+    public final long failoverTimeoutMillis;
+    /** Milliseconds between standby replication/probe polls (default 1000). */
+    public final long replicationIntervalMillis;
     /** Shared centralized wire token (blank = none; required for non-loopback masters). */
     public final String masterToken;
     /** TLS keystore for a centralized master (blank = no TLS listener). */
@@ -99,6 +105,11 @@ public final class Config {
         this.masterHost = configuredMasterHost == null || configuredMasterHost.isBlank()
                 ? this.nodeIp : configuredMasterHost;
         this.masterPort = parsePort(envTrimmed("LOCARIS_MASTER_PORT"));
+        this.masterHosts = parseMasterHosts(envTrimmed("LOCARIS_MASTER_HOSTS"));
+        this.failoverTimeoutMillis = parsePositiveLong(envTrimmed("LOCARIS_FAILOVER_TIMEOUT_MS"),
+                5_000, "LOCARIS_FAILOVER_TIMEOUT_MS");
+        this.replicationIntervalMillis = parsePositiveLong(envTrimmed("LOCARIS_REPLICATION_INTERVAL_MS"),
+                1_000, "LOCARIS_REPLICATION_INTERVAL_MS");
         this.masterToken = parseMasterToken(envTrimmed("LOCARIS_MASTER_TOKEN"));
         this.tlsKeystore = parseMasterToken(envTrimmed("LOCARIS_TLS_KEYSTORE"));
         this.tlsKeystorePassword = parseMasterToken(envTrimmed("LOCARIS_TLS_KEYSTORE_PASSWORD"));
@@ -168,11 +179,85 @@ public final class Config {
             return "master";
         }
         String normalized = value.trim().toLowerCase(Locale.ROOT);
-        if (!normalized.equals("master") && !normalized.equals("client")) {
+        if (!normalized.equals("master") && !normalized.equals("client") && !normalized.equals("standby")) {
             throw new IllegalArgumentException(
-                    "LOCARIS_CENTRALIZED_ROLE must be 'master' or 'client', was: " + value);
+                    "LOCARIS_CENTRALIZED_ROLE must be 'master', 'standby' or 'client', was: " + value);
         }
         return normalized;
+    }
+
+    /**
+     * Parses {@code LOCARIS_MASTER_HOSTS} (comma-separated {@code host:port}
+     * candidates in preference order); blank means no explicit list.
+     * Hosts may be IPv6 literals in brackets ({@code [::1]:6403}).
+     */
+    public static List<String> parseMasterHosts(String value) {
+        if (value == null || value.isBlank()) {
+            return List.of();
+        }
+        List<String> hosts = new java.util.ArrayList<>();
+        for (String entry : value.split(",")) {
+            String trimmed = entry.trim();
+            if (trimmed.isEmpty()) {
+                continue;
+            }
+            int colon = trimmed.lastIndexOf(':');
+            if (colon <= 0 || colon == trimmed.length() - 1) {
+                throw new IllegalArgumentException(
+                        "LOCARIS_MASTER_HOSTS entries must be host:port, was: " + trimmed);
+            }
+            parsePort(trimmed.substring(colon + 1));
+            hosts.add(trimmed);
+        }
+        return List.copyOf(hosts);
+    }
+
+    /** Parses a positive millisecond env value; unset/blank means the default. */
+    public static long parsePositiveLong(String value, long defaultValue, String envName) {
+        if (value == null || value.isBlank()) {
+            return defaultValue;
+        }
+        try {
+            long parsed = Long.parseLong(value.trim());
+            if (parsed <= 0) {
+                throw new IllegalArgumentException(envName + " must be positive, was: " + value);
+            }
+            return parsed;
+        } catch (NumberFormatException invalid) {
+            throw new IllegalArgumentException("Invalid " + envName + ": " + value, invalid);
+        }
+    }
+
+    /** Ordered master endpoints a client tries (explicit list wins; else {@code masterHost:masterPort}). */
+    public List<java.net.InetSocketAddress> masterCandidates() {
+        List<java.net.InetSocketAddress> candidates = new java.util.ArrayList<>();
+        if (masterHosts.isEmpty()) {
+            // Eager resolution (new InetSocketAddress(host, port)), not
+            // createUnresolved: numeric hosts resolve locally, and a
+            // resolved address never takes a proxy-DNS path at connect.
+            candidates.add(new java.net.InetSocketAddress(masterHost, masterPort));
+            return candidates;
+        }
+        for (String entry : masterHosts) {
+            int colon = entry.lastIndexOf(':');
+            String host = entry.substring(0, colon);
+            if (host.startsWith("[") && host.endsWith("]")) {
+                host = host.substring(1, host.length() - 1);
+            }
+            candidates.add(new java.net.InetSocketAddress(host,
+                    Integer.parseInt(entry.substring(colon + 1))));
+        }
+        return candidates;
+    }
+
+    /** True when {@code LOCARIS_MASTER_HOSTS} named an explicit candidate list (failover wiring). */
+    public boolean masterHostsConfigured() {
+        return !masterHosts.isEmpty();
+    }
+
+    /** True in standby role: replicate the leader, promote automatically on missed contact. */
+    public boolean isCentralizedStandby() {
+        return isCentralizedMode() && "standby".equals(centralizedRole);
     }
 
     /** Parses {@code LOCARIS_MASTER_TOKEN}; unset/blank means no token configured. */

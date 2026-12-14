@@ -31,8 +31,9 @@ import java.util.concurrent.ExecutorService;
  * against one authoritative local {@link Storage}. Newline-delimited JSON
  * wire protocol ({@code {op, file/dir/name, body}} →
  * {@code {ok, body/stamp | error}}). One daemon thread per client.
- * Election/failover are out of scope here — a stopped master stops the
- * system (clients fail loudly); that gate is documented in the plan.
+ * Automatic failover lives in {@link FailoverService}: this server
+ * carries the current election role/epoch (reported in the hello body
+ * and the {@code election} op) so clients can fence a stale ex-master.
  */
 public final class CentralServer implements AutoCloseable {
     private final Storage storage;
@@ -46,6 +47,8 @@ public final class CentralServer implements AutoCloseable {
     private ExecutorService connections;
     private Thread acceptThread;
     private volatile boolean running;
+    private volatile String electionRole = "leader";
+    private volatile long electionEpoch;
     private final java.util.Set<Socket> clients = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private LocarisApplication.InstanceLock instanceLock;
 
@@ -179,6 +182,27 @@ public final class CentralServer implements AutoCloseable {
         return serverSocket == null ? requestedPort : serverSocket.getLocalPort();
     }
 
+    /** Records this master's election state (set by {@link FailoverService}; default leader/epoch 0). */
+    public void setElection(String role, long epoch) {
+        this.electionRole = role;
+        this.electionEpoch = epoch;
+    }
+
+    public String electionRole() {
+        return electionRole;
+    }
+
+    public long electionEpoch() {
+        return electionEpoch;
+    }
+
+    private ObjectNode electionBody() {
+        ObjectNode body = mapper.createObjectNode();
+        body.put("role", electionRole);
+        body.put("epoch", electionEpoch);
+        return body;
+    }
+
     private void acceptLoop() {
         while (running) {
             Socket client;
@@ -282,7 +306,7 @@ public final class CentralServer implements AutoCloseable {
                     return;
                 }
                 Logs.log("Centralized client connected: " + hello.path("nodeId").asText("(unknown)"));
-                out.write(mapper.writeValueAsString(ok(null)));
+                out.write(mapper.writeValueAsString(ok(electionBody())));
                 out.newLine();
                 out.flush();
             } catch (IOException parseFailure) {
@@ -328,7 +352,7 @@ public final class CentralServer implements AutoCloseable {
         synchronized (storage) {
             String op = request.path("op").asText("");
             return switch (op) {
-                case "hello", "ping" -> ok(null);
+                case "hello", "ping", "election" -> ok(electionBody());
                 case "readList" -> {
                     String file = request.path("file").asText();
                     List<JsonNode> nodes = storage.readList(file, JsonNode.class);

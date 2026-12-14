@@ -1,0 +1,398 @@
+package com.locaris.sync.remote;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.locaris.Config;
+import com.locaris.modules.Logs;
+import com.locaris.modules.Storage;
+import com.locaris.services.PolicyService;
+
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Automatic centralized failover (B4 follow-through): a standby
+ * replicates the leader's record files (plus {@code policies.json})
+ * by stamp comparison, promotes itself with a bumped election epoch
+ * after {@code LOCARIS_FAILOVER_TIMEOUT_MS} without leader contact,
+ * and a serving leader that discovers a higher-epoch peer steps down.
+ * Clients fence stale epochs in their hello (see
+ * {@link RemoteRecordStore}), which bounds — but cannot wholly
+ * eliminate — split-brain during a partition: a client that has only
+ * ever seen the old leader can still write to it until it observes
+ * the higher epoch. Audit-log files ({@code events/audit.jsonl}) are
+ * not replicated; the promoted standby starts a fresh audit segment.
+ */
+public final class FailoverService implements AutoCloseable {
+    static final List<String> RECORD_FILES = List.of(
+            Storage.EMPLOYEES, Storage.PATIENTS, Storage.FOLDERS, Storage.SHELVES,
+            Storage.LOGS, Storage.NOTIFICATIONS, Storage.REQUESTS);
+    private static final String ELECTION_FILE = "election.json";
+
+    private final Storage local;
+    private final List<InetSocketAddress> peers;
+    private final InetAddress bind;
+    private final int port;
+    private final String token;
+    private final String nodeId;
+    private final javax.net.ssl.SSLSocketFactory clientTls;
+    private final javax.net.ssl.SSLServerSocketFactory serverTls;
+    private final boolean allowPlaintext;
+    private final long timeoutMillis;
+    private final long intervalMillis;
+    private final boolean startAsStandby;
+
+    private volatile boolean running;
+    private volatile String role = "standby";
+    private volatile long epoch;
+    private volatile CentralServer server;
+    private volatile RemoteRecordStore source;
+    private final java.util.Map<String, String> lastRemoteStamps = new java.util.HashMap<>();
+    private Thread thread;
+
+    public FailoverService(Storage local, List<InetSocketAddress> peers, InetAddress bind, int port,
+                           String token, String nodeId,
+                           javax.net.ssl.SSLSocketFactory clientTls,
+                           javax.net.ssl.SSLServerSocketFactory serverTls, boolean allowPlaintext,
+                           long timeoutMillis, long intervalMillis, boolean startAsStandby) {
+        this.local = local;
+        this.peers = List.copyOf(peers);
+        this.bind = bind;
+        this.port = port;
+        this.token = token == null ? "" : token;
+        this.nodeId = nodeId;
+        this.clientTls = clientTls;
+        this.serverTls = serverTls;
+        this.allowPlaintext = allowPlaintext;
+        this.timeoutMillis = timeoutMillis;
+        this.intervalMillis = intervalMillis;
+        this.startAsStandby = startAsStandby;
+    }
+
+    /** Wiring from node config (master/standby process entry). */
+    public static FailoverService fromConfig(Config config, Storage storage) throws IOException {
+        InetAddress bind = InetAddress.getByName(config.nodeIp);
+        javax.net.ssl.SSLServerSocketFactory serverTls = config.tlsKeystore.isBlank() ? null
+                : CentralServer.serverTlsFactory(Path.of(config.tlsKeystore), config.tlsKeystorePassword);
+        javax.net.ssl.SSLSocketFactory clientTls = config.tlsTruststore.isBlank() ? null
+                : RemoteRecordStore.clientTlsFactory(Path.of(config.tlsTruststore), config.tlsTruststorePassword);
+        String self = config.nodeIp + ":" + config.nodePort;
+        List<InetSocketAddress> peers = new ArrayList<>();
+        for (InetSocketAddress candidate : config.masterCandidates()) {
+            if (!endpoint(candidate).equalsIgnoreCase(self)) {
+                peers.add(candidate);
+            }
+        }
+        return new FailoverService(storage, peers, bind, config.nodePort, config.masterToken,
+                config.nodeId, clientTls, serverTls, config.allowPlaintext,
+                config.failoverTimeoutMillis, config.replicationIntervalMillis,
+                config.isCentralizedStandby());
+    }
+
+    /** Blocking process entry: initialize storage, run election/replication, back up on shutdown. */
+    public static void startBlocking(Config config) throws IOException {
+        Storage storage = new Storage(config.dataDirectory());
+        storage.initialize();
+        FailoverService service = fromConfig(config, storage);
+        service.startAsync();
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            service.close();
+            try {
+                storage.backup();
+            } catch (IOException backupFailure) {
+                Logs.error("Centralized failover shutdown backup failed", backupFailure);
+            }
+        }, "locaris-failover-shutdown"));
+        try {
+            new java.util.concurrent.CountDownLatch(1).await();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } finally {
+            service.close();
+        }
+    }
+
+    public synchronized void startAsync() {
+        if (running) {
+            return;
+        }
+        running = true;
+        thread = new Thread(this::runLoop, "locaris-failover");
+        thread.setDaemon(true);
+        thread.start();
+    }
+
+    @Override
+    public void close() {
+        running = false;
+        closeSource();
+        CentralServer current = server;
+        if (current != null) {
+            current.close();
+            server = null;
+        }
+        Thread worker = thread;
+        if (worker != null) {
+            worker.interrupt();
+        }
+    }
+
+    public boolean isServingLeader() {
+        return "leader".equals(role) && server != null;
+    }
+
+    public long currentEpoch() {
+        return epoch;
+    }
+
+    public String currentRole() {
+        return role;
+    }
+
+    /** Actual bound port once serving as leader, else the requested port. */
+    public int port() {
+        CentralServer current = server;
+        return current != null ? current.port() : port;
+    }
+
+    private void runLoop() {
+        epoch = loadEpoch();
+        try {
+            while (running) {
+                List<PeerState> states = probePeers();
+                PeerState leader = highestLeader(states);
+                if (!startAsStandby && leader == null) {
+                    long claim = Math.max(epoch, highestPeerEpoch(states)) + 1;
+                    serveAsLeader(claim);
+                } else if (leader != null && leader.epoch() > epoch) {
+                    epoch = leader.epoch();
+                    standbyLoop(leader);
+                } else {
+                    standbyLoop(leader);
+                }
+                if (!running) {
+                    break;
+                }
+                sleepInterval();
+            }
+        } catch (IOException failure) {
+            Logs.error("Centralized failover loop failed", failure);
+        } finally {
+            closeSource();
+            CentralServer current = server;
+            if (current != null) {
+                current.close();
+                server = null;
+            }
+            role = "standby";
+        }
+    }
+
+    private void standbyLoop(PeerState knownLeader) throws IOException {
+        role = "standby";
+        long lastContact = System.currentTimeMillis();
+        long lastKnownEpoch = knownLeader != null ? knownLeader.epoch() : epoch;
+        while (running) {
+            boolean contacted = replicateOnce();
+            if (contacted) {
+                lastContact = System.currentTimeMillis();
+                RemoteRecordStore currentSource = source;
+                if (currentSource != null) {
+                    try {
+                        JsonNode body = currentSource.election();
+                        String peerRole = body == null ? "leader" : body.path("role").asText("leader");
+                        long peerEpoch = body == null ? 0 : body.path("epoch").asLong(0);
+                        if ("leader".equals(peerRole)) {
+                            lastKnownEpoch = Math.max(lastKnownEpoch, peerEpoch);
+                        }
+                    } catch (IOException ignored) {
+                        // Old masters without the election op: hello epoch (0) stands.
+                    }
+                }
+            }
+            if (System.currentTimeMillis() - lastContact > timeoutMillis) {
+                long claim = lastKnownEpoch + 1;
+                Logs.log("Centralized standby promoting itself (epoch " + claim
+                        + ") after " + timeoutMillis + " ms without leader contact.");
+                epoch = claim;
+                persistEpoch(claim);
+                closeSource();
+                serveAsLeader(claim);
+                return;
+            }
+            sleepInterval();
+        }
+    }
+
+    private void serveAsLeader(long claimEpoch) throws IOException {
+        CentralServer candidate = new CentralServer(local, bind, port, token.isBlank() ? null : token,
+                serverTls, allowPlaintext);
+        candidate.setElection("leader", claimEpoch);
+        candidate.start();
+        server = candidate;
+        epoch = claimEpoch;
+        role = "leader";
+        Logs.log("Centralized node serving as leader (epoch " + claimEpoch + ") on "
+                + bind.getHostAddress() + ":" + candidate.port());
+        try {
+            long maxPeerEpoch = claimEpoch;
+            while (running) {
+                sleepInterval();
+                PeerState leader = highestLeader(probePeers());
+                if (leader != null) {
+                    maxPeerEpoch = Math.max(maxPeerEpoch, leader.epoch());
+                }
+                if (leader != null && leader.epoch() > claimEpoch) {
+                    Logs.log("Centralized leader stepping down: peer with epoch "
+                            + leader.epoch() + " reported itself leader.");
+                    epoch = maxPeerEpoch;
+                    break;
+                }
+            }
+        } finally {
+            candidate.close();
+            if (server == candidate) {
+                server = null;
+            }
+            if (running) {
+                role = "standby";
+            }
+        }
+    }
+
+    /** One replication pass from the current leader; true when the leader answered. */
+    private boolean replicateOnce() {
+        try {
+            RemoteRecordStore current = source;
+            if (current == null) {
+                PeerState leader = highestLeader(probePeers());
+                if (leader == null) {
+                    return false;
+                }
+                int probeTimeout = (int) Math.min(10_000, Math.max(1_500, intervalMillis * 4));
+                current = new RemoteRecordStore(List.of(leader.endpoint()), nodeId + "-replica",
+                        probeTimeout, token, clientTls);
+                source = current;
+            }
+            for (String file : RECORD_FILES) {
+                String remoteStamp = current.recordStamp(file);
+                if (remoteStamp == null) {
+                    closeSource();
+                    return false;
+                }
+                // Stamps are per-directory (mtime|size), so cross-directory
+                // comparison never matches; remember last-seen remote stamps.
+                if (!remoteStamp.equals(lastRemoteStamps.get(file))) {
+                    local.writeList(file, current.readList(file, JsonNode.class));
+                    lastRemoteStamps.put(file, remoteStamp);
+                }
+            }
+            // Policies ride along every pass (remote pathStamp is null; the file is tiny).
+            try {
+                Path path = current.resolvePath("config", PolicyService.FILE);
+                JsonNode policies = current.readJson(path);
+                local.writeJson(local.resolvePath("config", PolicyService.FILE), policies);
+            } catch (IOException | RuntimeException ignored) {
+                // Absent on an uninitialized leader; record stamps above already proved contact.
+            }
+            return true;
+        } catch (IOException | RuntimeException failure) {
+            closeSource();
+            return false;
+        }
+    }
+
+    private record PeerState(InetSocketAddress endpoint, String role, long epoch) {
+    }
+
+    private List<PeerState> probePeers() {
+        List<PeerState> states = new ArrayList<>();
+        int probeTimeout = (int) Math.min(10_000, Math.max(1_500, intervalMillis * 4));
+        for (InetSocketAddress peer : peers) {
+            try (RemoteRecordStore probe = new RemoteRecordStore(List.of(peer), nodeId + "-probe",
+                    probeTimeout, token, clientTls)) {
+                String peerRole = "leader";
+                long peerEpoch = 0;
+                try {
+                    JsonNode body = probe.election();
+                    if (body != null && !body.isNull()) {
+                        peerRole = body.path("role").asText("leader");
+                        peerEpoch = body.path("epoch").asLong(0);
+                    }
+                } catch (IOException ignored) {
+                    // Pre-election master: hello succeeded, so it serves as leader epoch 0.
+                }
+                states.add(new PeerState(peer, peerRole, peerEpoch));
+            } catch (IOException | RuntimeException unreachable) {
+                states.add(new PeerState(peer, null, -1));
+            }
+        }
+        return states;
+    }
+
+    private static PeerState highestLeader(List<PeerState> states) {
+        PeerState best = null;
+        for (PeerState state : states) {
+            if ("leader".equals(state.role()) && (best == null || state.epoch() > best.epoch())) {
+                best = state;
+            }
+        }
+        return best;
+    }
+
+    private static long highestPeerEpoch(List<PeerState> states) {
+        long best = 0;
+        for (PeerState state : states) {
+            best = Math.max(best, state.epoch());
+        }
+        return best;
+    }
+
+    private long loadEpoch() {
+        try {
+            JsonNode node = local.readJson(local.resolvePath("config", ELECTION_FILE));
+            return node == null ? 0 : node.path("epoch").asLong(0);
+        } catch (IOException | RuntimeException missing) {
+            return 0;
+        }
+    }
+
+    private void persistEpoch(long value) {
+        try {
+            ObjectNode node = local.mapper().createObjectNode();
+            node.put("epoch", value);
+            node.put("updatedAt", java.time.Instant.now().toString());
+            local.writeJson(local.resolvePath("config", ELECTION_FILE), node);
+        } catch (IOException | RuntimeException failure) {
+            Logs.error("Centralized election epoch persist failed", failure);
+        }
+    }
+
+    private void closeSource() {
+        RemoteRecordStore current = source;
+        source = null;
+        if (current != null) {
+            try {
+                current.close();
+            } catch (IOException ignored) {
+                // Closing anyway.
+            }
+        }
+    }
+
+    private void sleepInterval() {
+        try {
+            Thread.sleep(intervalMillis);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private static String endpoint(InetSocketAddress address) {
+        return address.getHostString() + ":" + address.getPort();
+    }
+}

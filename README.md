@@ -4,7 +4,7 @@
 A Java-based system for indexing, locating, borrowing, tracking, and archiving physical patient folders.
 
 ---
-> This delivery implements **Single Mode**, **Decentralized Mode** (JGit sync), and **Centralized Mode** (master/client socket store; no election/failover yet) behind the same services (see [§VII](#vii-implemented-single-mode)).
+> This delivery implements **Single Mode**, **Decentralized Mode** (JGit sync), and **Centralized Mode** (master/client socket store with automatic standby failover) behind the same services (see [§VII](#vii-implemented-single-mode)).
 ---
 
 ## I. Introduction
@@ -105,7 +105,7 @@ The system aims to:
 | Project Type | Physical Medical File Indexing and Tracking System |
 | Application Language | Java |
 | Interface | Terminal User Interface (TUI) |
-| Operating Modes | Single; Decentralized (JGit); Centralized master/client (no failover yet) |
+| Operating Modes | Single; Decentralized (JGit); Centralized master/client with automatic standby failover |
 | Primary Purpose | Physical patient folder indexing and tracking |
 
 ## VI. Operating Modes
@@ -180,8 +180,10 @@ Runtime configuration is read from environment variables (template: `.env.exampl
 | `LOCARIS_NODE_ID` | `unknown-node` | Node label shown in the TUI; also the JGit commit identity in decentralized mode |
 | `LOCARIS_NODE_IP` | `127.0.0.1` | Centralized master bind address; default master host for clients |
 | `LOCARIS_NODE_PORT` | `6403` | Centralized master bind port (Single opens no listener) |
-| `LOCARIS_CENTRALIZED_ROLE` | `master` | Centralized role: `master` (serves records, no TUI) or `client` (runs the TUI against a master) |
+| `LOCARIS_CENTRALIZED_ROLE` | `master` | Centralized role: `master` (serves records, no TUI), `standby` (replicates the leader and promotes automatically on missed contact), or `client` (runs the TUI against a master) |
 | `LOCARIS_MASTER_HOST` / `LOCARIS_MASTER_PORT` | node IP / `6403` | Master a centralized client connects to |
+| `LOCARIS_MASTER_HOSTS` | *(single host:port above)* | Ordered failover candidates (`host:port,host:port,...`); clients and standbys use this list, first reachable leader wins |
+| `LOCARIS_FAILOVER_TIMEOUT_MS` / `LOCARIS_REPLICATION_INTERVAL_MS` | `5000` / `1000` | Standby promotion delay after missed leader contact / replication poll interval |
 | `LOCARIS_GIT_REMOTE` | _(blank)_ | Decentralized JGit remote, e.g. a `file://` bare repository; blank = local-only commits |
 | `LOCARIS_SYNC_PEERS` | _(blank)_ | Additional decentralized peers (informational in the JGit POC) |
 | `LOCARIS_SYNC_INTERVAL_MINUTES` | `5` | Background sync interval, 1–1440 minutes, in network modes |
@@ -317,11 +319,11 @@ Writes use temporary files and atomic replacement where supported. A shutdown ba
 
 `modules.LocarisApplication` (shared backend runtime in the modules package) composes each mode's services into its nested `BackendSession` record and owns startup/shutdown; the node classes themselves — `nodes.Single`, `nodes.Decentralized`, `nodes.Centralized` (client), the only files in `nodes/` — implement the `modules.NodeBackend` interface the one shared frontend runs against, each over its own architecture (local files / JGit sync / remote master store). There are deliberately no per-node wrapper/backend classes and no `TUIBackend` type. `RecordStore` is the persistence boundary, implemented locally by `Storage`. `PatientService`, `ShelfService`, `ArchiveService`, `CirculationService`, `DashboardService`, `EmployeeService`, `PolicyService`, `MissingService`, `NotificationService`, `RequestService`, and `BarcodeService` contain business operations, while `LocarisTui` only coordinates TUI4J inputs, tables, rendering, and keyboard events. The TUI has no mode-specific branching; future Centralized/Decentralized modes would replace only storage and communication behind the same services.
 
-Decentralized mode (`LOCARIS_MODE=decentralized`) is implemented with JGit (Java implementation of Git, pinned at 7.8.x for Java 21): the data directory is a git working tree holding today's JSON record files, `JGitRecordStore` delegates to local storage and commits on sync, and `JGitSyncService` fetches/merges/pushes the configured `LOCARIS_GIT_REMOTE` (a `file://` bare repository on a shared folder works; blank = local-only commits). The Sync screen (`Alt+Y`, administrators and Records Officers) shows remote/last-result/conflict state and runs a manual sync for administrators; merge conflicts are quarantined (your version stays in the working tree, the remote version is preserved under `backups/conflicts/`) and administrators resolve per file from the Sync screen (keep ours / take theirs / abort merge), so a conflicted node stays startable. **Warning:** a synced decentralized repo contains `employees.json` password hashes — use private peer remotes only, never a public one. Centralized Mode (Phase 7) provides a master/client socket store behind the same services, with a shared-token handshake (required off-loopback) and optional TLS (`LOCARIS_TLS_KEYSTORE`/`LOCARIS_TLS_TRUSTSTORE`; plaintext is loopback-only unless `LOCARIS_ALLOW_PLAINTEXT=true`); master election/failover are not yet implemented (see `docs/UI_ROLE_REDESIGN_PLAN.md` and `docs/FOLLOWUP_FIX_PLAN.md`).
+Decentralized mode (`LOCARIS_MODE=decentralized`) is implemented with JGit (Java implementation of Git, pinned at 7.8.x for Java 21): the data directory is a git working tree holding today's JSON record files, `JGitRecordStore` delegates to local storage and commits on sync, and `JGitSyncService` fetches/merges/pushes the configured `LOCARIS_GIT_REMOTE` (a `file://` bare repository on a shared folder works; blank = local-only commits). The Sync screen (`Alt+Y`, administrators and Records Officers) shows remote/last-result/conflict state and runs a manual sync for administrators; merge conflicts are quarantined (your version stays in the working tree, the remote version is preserved under `backups/conflicts/`) and administrators resolve per file from the Sync screen (keep ours / take theirs / abort merge), so a conflicted node stays startable. **Warning:** a synced decentralized repo contains `employees.json` password hashes — use private peer remotes only, never a public one. Centralized Mode (Phase 7) provides a master/client socket store behind the same services, with a shared-token handshake (required off-loopback) and optional TLS (`LOCARIS_TLS_KEYSTORE`/`LOCARIS_TLS_TRUSTSTORE`; plaintext is loopback-only unless `LOCARIS_ALLOW_PLAINTEXT=true`). Automatic failover: list every master/standby endpoint in `LOCARIS_MASTER_HOSTS` (comma-separated `host:port`); a `standby` node replicates the leader's records (all record files plus `config/policies.json`) by stamp comparison, and after `LOCARIS_FAILOVER_TIMEOUT_MS` (default 5000) without leader contact it promotes itself with a bumped election epoch (`config/election.json`). Clients walk the candidates in order and refuse a leader with an older epoch than one already seen, and a serving leader that discovers a higher-epoch peer steps down to replica — so a returned ex-master rejoins as a standby instead of serving stale writes. Caveat: during a network partition a client that has only ever seen the old leader can still write to it until it observes the higher epoch (epoch fencing bounds, but does not eliminate, split-brain; no consensus protocol is run). Audit-log files are not replicated; a promoted standby starts a fresh audit segment. See `docs/FOLLOWUP_FIX_PLAN.md` (B4 follow-through).
 
 ### Verification
 
-The test suite (167 tests) covers JSON persistence after reopening storage, identity/roles and doctor verification, role capabilities and scoped reads, clinical own-scope circulation, policy configuration, the missing-folder lifecycle and reminders, the request queue and reservations, Code 128 barcode labels, the six-month archive schedule, shelf capacity boundaries and dashboard counts, authorization, legacy migration, and TUI model interaction. `mvn clean verify` passes on Java 21 (see [docs/TEST_REPORT.md](docs/TEST_REPORT.md)).
+The test suite (171 tests) covers JSON persistence after reopening storage, identity/roles and doctor verification, role capabilities and scoped reads, clinical own-scope circulation, policy configuration, the missing-folder lifecycle and reminders, the request queue and reservations, Code 128 barcode labels, the six-month archive schedule, shelf capacity boundaries and dashboard counts, authorization, legacy migration, and TUI model interaction. `mvn clean verify` passes on Java 21 (see [docs/TEST_REPORT.md](docs/TEST_REPORT.md)).
 
 ## Documentation
 

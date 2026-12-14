@@ -54,6 +54,13 @@ public final class Centralized implements NodeBackend {
             }
             return;
         }
+        // Automatic failover: explicit standby role, or a master started
+        // with an explicit candidate list, runs election/replication
+        // instead of a bare server (single-master setups are unchanged).
+        if (config.isCentralizedStandby() || config.masterHostsConfigured()) {
+            com.locaris.sync.remote.FailoverService.startBlocking(config);
+            return;
+        }
         com.locaris.sync.remote.CentralServer.start(config);
     }
 

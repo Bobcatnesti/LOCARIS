@@ -15,6 +15,7 @@ import java.io.BufferedWriter;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
+import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
@@ -23,17 +24,22 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 
 /**
  * Centralized client store (Phase 7): every {@link RecordStore} operation
  * is one newline-delimited JSON request to the master ({@link CentralServer}),
  * which applies it to its authoritative local Storage. The client keeps
  * no record cache, so two clients always see each other's writes.
- * Master election/failover are not implemented (see plan Phase 7 gate).
+ * Automatic failover: (re)connects walk the candidate endpoints in order
+ * and refuse a leader whose election epoch is older than one already
+ * seen (a partitioned ex-master must not accept writes from a client
+ * that has since failed over).
  */
 public final class RemoteRecordStore implements RecordStore, SyncStatusProvider, AutoCloseable {
-    private final String host;
-    private final int port;
+    private final Supplier<List<InetSocketAddress>> candidates;
+    private volatile InetSocketAddress connectedTo;
+    private volatile long leaderEpoch = -1;
     private final String nodeId;
     private final String tokenHashHex;
     private final javax.net.ssl.SSLSocketFactory tlsFactory;
@@ -60,10 +66,30 @@ public final class RemoteRecordStore implements RecordStore, SyncStatusProvider,
         this(host, port, nodeId, readTimeoutMillis, masterToken, null);
     }
 
+    /** Ordered failover candidates: each (re)connect tries them in preference order. */
+    public RemoteRecordStore(List<InetSocketAddress> candidates, String nodeId) throws IOException {
+        this(() -> candidates, nodeId, 30_000, "", null);
+    }
+
+    /** Ordered failover candidates with token/TLS (failover wiring). */
+    public RemoteRecordStore(List<InetSocketAddress> candidates, String nodeId, int readTimeoutMillis,
+                             String masterToken, javax.net.ssl.SSLSocketFactory tlsFactory) throws IOException {
+        this(() -> candidates, nodeId, readTimeoutMillis, masterToken, tlsFactory);
+    }
+
     RemoteRecordStore(String host, int port, String nodeId, int readTimeoutMillis, String masterToken,
                       javax.net.ssl.SSLSocketFactory tlsFactory) throws IOException {
-        this.host = host;
-        this.port = port;
+        this(() -> List.of(new InetSocketAddress(host, port)), nodeId, readTimeoutMillis, masterToken, tlsFactory);
+    }
+
+    /**
+     * Supplier-backed candidates, re-read on every (re)connect so an
+     * endpoint that moves (local shared-owner file, G2) is picked up
+     * without restarting the client.
+     */
+    RemoteRecordStore(Supplier<List<InetSocketAddress>> candidates, String nodeId, int readTimeoutMillis,
+                      String masterToken, javax.net.ssl.SSLSocketFactory tlsFactory) throws IOException {
+        this.candidates = candidates;
         this.nodeId = nodeId;
         this.tokenHashHex = sha256Hex(masterToken == null ? "" : masterToken);
         this.tlsFactory = tlsFactory;
@@ -101,11 +127,31 @@ public final class RemoteRecordStore implements RecordStore, SyncStatusProvider,
         }
     }
 
-    /** (Re)establishes the socket and streams. Caller holds {@link #lock} or is constructing. */
+    /**
+     * (Re)establishes the socket and streams, walking the candidate
+     * endpoints in order (failover). Caller holds {@link #lock} or is constructing.
+     */
     private void connectLocked() throws IOException {
+        List<InetSocketAddress> options = candidates.get();
+        if (options == null || options.isEmpty()) {
+            throw new IOException("No centralized master candidates configured.");
+        }
+        IOException lastFailure = null;
+        for (InetSocketAddress candidate : options) {
+            try {
+                connectOneLocked(candidate);
+                return;
+            } catch (IOException failure) {
+                lastFailure = failure;
+            }
+        }
+        throw lastFailure;
+    }
+
+    private void connectOneLocked(InetSocketAddress candidate) throws IOException {
         Socket connected = tlsFactory != null ? tlsFactory.createSocket() : new Socket();
         try {
-            connected.connect(new java.net.InetSocketAddress(host, port), readTimeoutMillis);
+            connected.connect(candidate, readTimeoutMillis);
             if (connected instanceof javax.net.ssl.SSLSocket ssl) {
                 ssl.startHandshake();
             }
@@ -128,7 +174,21 @@ public final class RemoteRecordStore implements RecordStore, SyncStatusProvider,
                     // Replaced socket; close is best-effort.
                 }
             }
-            helloLocked();
+            JsonNode helloBody = helloLocked();
+            String role = helloBody == null || helloBody.isNull()
+                    ? "leader" : helloBody.path("role").asText("leader");
+            long epoch = helloBody == null || helloBody.isNull()
+                    ? 0 : helloBody.path("epoch").asLong(0);
+            if (!"leader".equals(role)) {
+                throw new IOException("Centralized peer at " + endpoint(candidate)
+                        + " is not serving as leader (role=" + role + ").");
+            }
+            if (epoch < leaderEpoch) {
+                throw new IOException("Stale centralized leader at " + endpoint(candidate)
+                        + " (epoch " + epoch + " < current " + leaderEpoch + "); refusing it.");
+            }
+            leaderEpoch = Math.max(leaderEpoch, epoch);
+            connectedTo = candidate;
         } catch (IOException | RuntimeException failure) {
             try {
                 connected.close();
@@ -139,8 +199,8 @@ public final class RemoteRecordStore implements RecordStore, SyncStatusProvider,
         }
     }
 
-    /** Authentication handshake (B2): first message on every connection. */
-    private void helloLocked() throws IOException {
+    /** Authentication handshake (B2): first message on every connection. Returns the hello body (role/epoch, may be null on old masters). */
+    private JsonNode helloLocked() throws IOException {
         ObjectNode hello = baseRequest("hello");
         hello.put("nodeId", nodeId);
         hello.put("tokenHash", tokenHashHex);
@@ -156,6 +216,26 @@ public final class RemoteRecordStore implements RecordStore, SyncStatusProvider,
             throw new IOException("Centralized master rejected connection: "
                     + response.path("error").asText("unauthorized"));
         }
+        return response.get("body");
+    }
+
+    /** Election state of the connected master ({@code role}/{@code epoch} body); used by failover probing. */
+    public JsonNode election() throws IOException {
+        return request(baseRequest("election")).get("body");
+    }
+
+    /** Endpoint currently connected to, or the first candidate (status display). */
+    public String endpoint() {
+        InetSocketAddress current = connectedTo;
+        if (current != null) {
+            return endpoint(current);
+        }
+        List<InetSocketAddress> options = candidates.get();
+        return options == null || options.isEmpty() ? "(none)" : endpoint(options.get(0));
+    }
+
+    private static String endpoint(InetSocketAddress address) {
+        return address.getHostString() + ":" + address.getPort();
     }
 
     static String sha256Hex(String token) {
@@ -199,7 +279,7 @@ public final class RemoteRecordStore implements RecordStore, SyncStatusProvider,
     private JsonNode requestLocked(ObjectNode request) throws IOException {
         Socket current = this.socket;
         if (current == null || current.isClosed()) {
-            throw new IOException("Centralized connection to " + host + ":" + port + " is closed.");
+            throw new IOException("Centralized connection to " + endpoint() + " is closed.");
         }
         try {
             out.write(mapper.writeValueAsString(request));
@@ -342,7 +422,7 @@ public final class RemoteRecordStore implements RecordStore, SyncStatusProvider,
 
     @Override
     public SyncStatus status() {
-        return new SyncStatus("centralized", nodeId, true, host + ":" + port,
+        return new SyncStatus("centralized", nodeId, true, endpoint(),
                 lastResult, lastSyncAt, false, lastError, List.of());
     }
 
