@@ -128,7 +128,7 @@ public class Main {
      * in LocarisApplication remains as a backstop for embedded callers.
      */
     private static void requireConsole() {
-        if (System.console() == null) {
+        if (!com.locaris.modules.LocarisApplication.hasInteractiveTerminal()) {
             throw new IllegalStateException(com.locaris.modules.LocarisApplication.NO_TERMINAL_MESSAGE);
         }
     }

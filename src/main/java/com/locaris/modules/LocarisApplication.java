@@ -291,6 +291,20 @@ public final class LocarisApplication implements AutoCloseable {
         return backend;
     }
 
+    /**
+     * Interactive-terminal detection for TUI launches. {@code System.console()}
+     * is null under pseudoconsole hosts (Windows Terminal / VS Code
+     * terminal) because the JVM sees their ConPTY pipes as non-console
+     * streams, even though keystrokes and queries flow normally there;
+     * those hosts mark themselves with {@code WT_SESSION} /
+     * {@code TERM_PROGRAM} in the environment.
+     */
+    public static boolean hasInteractiveTerminal() {
+        return System.console() != null
+                || System.getenv("WT_SESSION") != null
+                || System.getenv("TERM_PROGRAM") != null;
+    }
+
     /** Shared no-terminal refusal text (Main checks early, before any seeding). */
     public static final String NO_TERMINAL_MESSAGE =
             "No interactive terminal detected. LOCARIS is a terminal "
@@ -298,7 +312,7 @@ public final class LocarisApplication implements AutoCloseable {
                     + "macOS Terminal, or a Linux terminal) so it can read keyboard input.";
 
     public void run() {
-        if (System.console() == null) {
+        if (!hasInteractiveTerminal()) {
             throw new IllegalStateException(NO_TERMINAL_MESSAGE);
         }
         installShutdownRaceGuard();
