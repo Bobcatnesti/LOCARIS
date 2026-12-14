@@ -145,11 +145,18 @@ public final class PolicyService {
         if (!isValid(repaired)) {
             repaired = DEFAULTS;
         }
+        boolean repairedWritten = false;
         if (!repaired.equals(loaded) || node.size() != values(repaired).size()) {
             write(repaired);
+            repairedWritten = true;
         }
         cachedPolicies = repaired;
-        cachedStamp = storage.pathStamp(path());
+        if (!repairedWritten) {
+            // Cache the stamp captured BEFORE the read: a stamp taken after
+            // reading could adopt an intervening write as if it were the
+            // content just read (poisoned cache until the file changes again).
+            cachedStamp = stamp;
+        }
         return repaired;
     }
 
@@ -323,9 +330,13 @@ public final class PolicyService {
     private void write(Policies policies) throws IOException {
         ObjectNode node = storage.mapper().createObjectNode();
         values(policies).forEach(node::put);
+        // Cache the pre-write stamp, never a post-write one: a stamp taken
+        // after writing could adopt an intervening writer's content as ours.
+        // The pre-write stamp simply forces one re-read on the next load.
+        String stampBeforeWrite = storage.pathStamp(path());
         storage.writeJson(path(), node);
         cachedPolicies = policies;
-        cachedStamp = storage.pathStamp(path());
+        cachedStamp = stampBeforeWrite;
     }
 
     private Path path() {

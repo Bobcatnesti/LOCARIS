@@ -240,10 +240,13 @@ public final class RemoteRecordStore implements RecordStore, SyncStatusProvider,
         return request(baseRequest("election")).get("body");
     }
 
-    /** Audit replication tail (G5c): complete audit lines after {@code offset} plus file size/next offset. */
-    public JsonNode readAuditTail(long offset) throws IOException {
+    /** Audit replication tail (G5c): complete audit lines after {@code offset} for the leader file identified by {@code fileId}. */
+    public JsonNode readAuditTail(long offset, String fileId) throws IOException {
         ObjectNode request = baseRequest("auditTail");
         request.put("offset", offset);
+        if (fileId != null) {
+            request.put("fileId", fileId);
+        }
         return request(request).get("body");
     }
 
@@ -385,7 +388,10 @@ public final class RemoteRecordStore implements RecordStore, SyncStatusProvider,
         if (baseStamp != null) {
             request.put("baseStamp", baseStamp);
         }
-        JsonNode response = request(request);
+        // Conditional writes are non-retryable (see writeJson): resending
+        // the same baseStamp after a lost response would spuriously
+        // conflict when the first attempt actually landed.
+        JsonNode response = request(request, baseStamp == null);
         JsonNode stamp = response.get("stamp");
         if (stamp != null && !stamp.isNull()) {
             trackedStamps.put(filename, stamp.asText());
@@ -422,6 +428,16 @@ public final class RemoteRecordStore implements RecordStore, SyncStatusProvider,
 
     @Override
     public JsonNode readJson(Path path) throws IOException {
+        // Refresh the tracked stamp BEFORE reading when we have one: if the
+        // read then fails (corrupt content), a repair writeJson must be
+        // allowed to overwrite the exact content just observed (mirrors
+        // Storage.readObject's pre-parse tracking).
+        if (trackedPathStamps.containsKey(pathKey(path))) {
+            String current = pathStamp(path);
+            if (current != null) {
+                trackedPathStamps.put(pathKey(path), current);
+            }
+        }
         ObjectNode request = baseRequest("readJson");
         request.put("dir", directoryOf(path));
         request.put("name", path.getFileName().toString());
@@ -447,7 +463,10 @@ public final class RemoteRecordStore implements RecordStore, SyncStatusProvider,
         if (baseStamp != null) {
             request.put("baseStamp", baseStamp);
         }
-        JsonNode response = request(request);
+        // Conditional writes are non-retryable: resending the same
+        // baseStamp after a lost response would spuriously conflict when
+        // the first attempt actually landed.
+        JsonNode response = request(request, baseStamp == null);
         JsonNode stamp = response.get("stamp");
         if (stamp != null && !stamp.isNull()) {
             trackedPathStamps.put(pathKey(path), stamp.asText());

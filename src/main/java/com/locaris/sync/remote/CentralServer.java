@@ -38,6 +38,12 @@ import java.util.concurrent.ExecutorService;
  */
 public final class CentralServer implements AutoCloseable {
     private final RecordStore store;
+    /**
+     * Monitor for conditional check+write atomicity: the delegate Storage
+     * behind a JGitRecordStore (its file ops synchronize there), else the
+     * store itself. NOT the wrapper held across JGit network syncs.
+     */
+    private final Object writeLock;
     private final Path lockDirectory;
     private final boolean acquireInstanceLock;
     private final InetAddress bind;
@@ -79,6 +85,8 @@ public final class CentralServer implements AutoCloseable {
                          String masterToken, javax.net.ssl.SSLServerSocketFactory tlsFactory,
                          boolean allowPlaintext, boolean acquireInstanceLock) {
         this.store = store;
+        this.writeLock = store instanceof com.locaris.sync.jgit.JGitRecordStore jgit
+                ? jgit.delegate() : store;
         this.lockDirectory = lockDirectory;
         this.acquireInstanceLock = acquireInstanceLock;
         this.bind = bind;
@@ -389,11 +397,15 @@ public final class CentralServer implements AutoCloseable {
                 case "hello", "ping", "election" -> ok(electionBody());
                 case "readList" -> {
                     String file = request.path("file").asText();
-                    List<JsonNode> nodes = store.readList(file, JsonNode.class);
                     ArrayNode body = mapper.createArrayNode();
-                    nodes.forEach(body::add);
+                    String stamp;
+                    // Stamp captured under the write lock with the content,
+                    // so body and stamp can never straddle a concurrent write.
+                    synchronized (writeLock) {
+                        store.readList(file, JsonNode.class).forEach(body::add);
+                        stamp = store.recordStamp(file);
+                    }
                     ObjectNode response = ok(body);
-                    String stamp = store.recordStamp(file);
                     if (stamp != null) {
                         response.put("stamp", stamp);
                     }
@@ -411,24 +423,17 @@ public final class CentralServer implements AutoCloseable {
                     body.forEach(nodes::add);
                     JsonNode baseStamp = request.get("baseStamp");
                     ObjectNode response;
-                    if (baseStamp != null && !baseStamp.isNull()) {
-                        // Optimistic concurrency (G5a): check+write atomically
-                        // so a concurrent client's intervening write turns
-                        // into a loud rejection instead of a silent lost update.
-                        synchronized (store) {
+                    // Conditional and unconditional writes both take the
+                    // delegate write lock, so the stamp check+write is
+                    // atomic against intervening dispatches.
+                    synchronized (writeLock) {
+                        if (baseStamp != null && !baseStamp.isNull()) {
                             String current = store.recordStamp(file);
                             if (current != null && !baseStamp.asText().equals(current)) {
                                 yield errorResponse("Concurrent modification of " + file
                                         + ": another instance changed it since it was read. Re-read and retry.");
                             }
-                            store.writeList(file, nodes);
-                            response = ok(null);
-                            String stamp = store.recordStamp(file);
-                            if (stamp != null) {
-                                response.put("stamp", stamp);
-                            }
                         }
-                    } else {
                         store.writeList(file, nodes);
                         response = ok(null);
                         String stamp = store.recordStamp(file);
@@ -472,38 +477,107 @@ public final class CentralServer implements AutoCloseable {
                     yield response;
                 }
                 case "auditTail" -> {
-                    // Offset-based audit replication (G5c): complete lines
-                    // after the caller's byte offset, capped per response.
+                    // Offset-based audit replication (G5c): windowed read of
+                    // complete lines after the caller's offset. Lines are
+                    // {t: text, e: endOffset} so callers can advance past
+                    // exactly the lines they applied. fileId (hash of the
+                    // first line) lets a follower resuming from a NEW leader
+                    // whose file extends the same prefix keep its offset
+                    // instead of replaying the whole file.
                     long offset = Math.max(0, request.path("offset").asLong(0));
+                    String requestedFileId = request.path("fileId").asText(null);
                     Path auditPath = store.resolvePath("events", com.locaris.modules.Storage.AUDIT);
                     ObjectNode body = mapper.createObjectNode();
                     ArrayNode lines = mapper.createArrayNode();
+                    String fileId = "empty";
                     long total = 0;
-                    long next = offset;
+                    long next = 0;
                     if (java.nio.file.Files.isRegularFile(auditPath)) {
-                        byte[] all = java.nio.file.Files.readAllBytes(auditPath);
-                        total = all.length;
-                        if (offset > total) {
-                            offset = 0;
-                        }
-                        long end = Math.min(total, offset + 4L * 1024 * 1024);
-                        int lastNewline = -1;
-                        for (long i = end - 1; i >= offset; i--) {
-                            if (all[(int) i] == '\n') {
-                                lastNewline = (int) i;
-                                break;
+                        try (java.io.RandomAccessFile raf =
+                                     new java.io.RandomAccessFile(auditPath.toFile(), "r")) {
+                            total = raf.length();
+                            long start = offset;
+                            if (total == 0) {
+                                fileId = "empty";
+                            } else {
+                                byte[] head = new byte[(int) Math.min(8192, total)];
+                                raf.seek(0);
+                                int headRead = raf.read(head);
+                                int nl = -1;
+                                for (int i = 0; i < headRead; i++) {
+                                    if (head[i] == '\n') {
+                                        nl = i;
+                                        break;
+                                    }
+                                }
+                                String firstLine = new String(head, 0,
+                                        nl >= 0 ? nl : headRead, java.nio.charset.StandardCharsets.UTF_8);
+                                if (firstLine.endsWith("\r")) {
+                                    firstLine = firstLine.substring(0, firstLine.length() - 1);
+                                }
+                                fileId = RemoteRecordStore.sha256Hex(firstLine);
+                                if (requestedFileId == null || !requestedFileId.equals(fileId)
+                                        || start > total) {
+                                    start = 0;
+                                }
                             }
-                        }
-                        if (lastNewline >= offset) {
-                            String chunk = new String(all, (int) offset,
-                                    lastNewline - (int) offset, java.nio.charset.StandardCharsets.UTF_8);
-                            for (String line : chunk.split("\n")) {
-                                lines.add(line.endsWith("\r") ? line.substring(0, line.length() - 1) : line);
+                            long windowEnd = Math.min(total, start + 4L * 1024 * 1024);
+                            int windowLength = (int) (windowEnd - start);
+                            if (windowLength > 0) {
+                                byte[] window = new byte[windowLength];
+                                raf.seek(start);
+                                raf.readFully(window);
+                                int lastNewline = -1;
+                                for (int i = windowLength - 1; i >= 0; i--) {
+                                    if (window[i] == '\n') {
+                                        lastNewline = i;
+                                        break;
+                                    }
+                                }
+                                long segmentEnd = lastNewline >= 0
+                                        ? start + lastNewline
+                                        : windowEnd;
+                                // Lines within [start, segmentEnd): complete
+                                // lines only, except a >4MB single line which
+                                // is returned whole-chunk (parse will skip it
+                                // downstream) rather than wedging forever.
+                                long lineStart = start;
+                                for (long i = start; i < segmentEnd; i++) {
+                                    if (window[(int) (i - start)] == '\n') {
+                                        long lineEnd = i;
+                                        String text = new String(window,
+                                                (int) (lineStart - start), (int) (lineEnd - lineStart),
+                                                java.nio.charset.StandardCharsets.UTF_8);
+                                        if (text.endsWith("\r")) {
+                                            text = text.substring(0, text.length() - 1);
+                                        }
+                                        ObjectNode entry = mapper.createObjectNode();
+                                        entry.put("t", text);
+                                        entry.put("e", lineEnd + 1);
+                                        lines.add(entry);
+                                        lineStart = lineEnd + 1;
+                                    }
+                                }
+                                if (lineStart < segmentEnd) {
+                                    String text = new String(window,
+                                            (int) (lineStart - start), (int) (segmentEnd - lineStart),
+                                            java.nio.charset.StandardCharsets.UTF_8);
+                                    if (text.endsWith("\r")) {
+                                        text = text.substring(0, text.length() - 1);
+                                    }
+                                    ObjectNode entry = mapper.createObjectNode();
+                                    entry.put("t", text);
+                                    entry.put("e", segmentEnd);
+                                    lines.add(entry);
+                                }
+                                next = lastNewline >= 0 ? segmentEnd + 1 : segmentEnd;
+                            } else {
+                                next = start;
                             }
-                            next = lastNewline + 1L;
                         }
                     }
                     body.set("lines", lines);
+                    body.put("fileId", fileId);
                     body.put("totalBytes", total);
                     body.put("nextOffset", next);
                     yield ok(body);
@@ -518,10 +592,13 @@ public final class CentralServer implements AutoCloseable {
                 }
                 case "readJson" -> {
                     Path path = resolve(request);
-                    ObjectNode response = ok(store.readJson(path));
-                    String stamp = store.pathStamp(path);
-                    if (stamp != null) {
-                        response.put("stamp", stamp);
+                    ObjectNode response;
+                    synchronized (writeLock) {
+                        response = ok(store.readJson(path));
+                        String stamp = store.pathStamp(path);
+                        if (stamp != null) {
+                            response.put("stamp", stamp);
+                        }
                     }
                     yield response;
                 }
@@ -529,22 +606,15 @@ public final class CentralServer implements AutoCloseable {
                     Path path = resolve(request);
                     JsonNode baseStamp = request.get("baseStamp");
                     ObjectNode response;
-                    if (baseStamp != null && !baseStamp.isNull()) {
-                        synchronized (store) {
+                    synchronized (writeLock) {
+                        if (baseStamp != null && !baseStamp.isNull()) {
                             String current = store.pathStamp(path);
                             if (current != null && !current.isEmpty()
                                     && !baseStamp.asText().equals(current)) {
                                 yield errorResponse("Concurrent modification of " + path
                                         + ": another instance changed it since it was read. Re-read and retry.");
                             }
-                            store.writeJson(path, request.get("body"));
-                            response = ok(null);
-                            String stamp = store.pathStamp(path);
-                            if (stamp != null) {
-                                response.put("stamp", stamp);
-                            }
                         }
-                    } else {
                         store.writeJson(path, request.get("body"));
                         response = ok(null);
                         String stamp = store.pathStamp(path);

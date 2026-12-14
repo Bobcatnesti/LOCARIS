@@ -538,6 +538,119 @@ class CentralizedFailoverTest {
     }
 
     @Test
+    void auditFollowerSwitchingLeadersDoesNotDuplicate() throws Exception {
+        int portA = freePort();
+        int portB = freePort();
+        int portC = freePort();
+        Storage storageA = new Storage(root.resolve("audit3-a"));
+        storageA.initialize();
+        Storage storageB = new Storage(root.resolve("audit3-b"));
+        storageB.initialize();
+        Storage storageC = new Storage(root.resolve("audit3-c"));
+        storageC.initialize();
+        FailoverService a = new FailoverService(storageA,
+                List.of(endpoint(portB), endpoint(portC)),
+                InetAddress.getLoopbackAddress(), portA, "", "node-a", null, null, true,
+                1_200, 150, false);
+        FailoverService b = new FailoverService(storageB,
+                List.of(endpoint(portA), endpoint(portC)),
+                InetAddress.getLoopbackAddress(), portB, "", "node-b", null, null, true,
+                1_200, 150, true);
+        FailoverService c = new FailoverService(storageC,
+                List.of(endpoint(portA), endpoint(portB)),
+                InetAddress.getLoopbackAddress(), portC, "", "node-c", null, null, true,
+                1_200, 150, true);
+        RemoteRecordStore client = null;
+        try {
+            a.startAsync();
+            b.startAsync();
+            c.startAsync();
+            FailoverService[] all = {a, b, c};
+            Storage[] storages = {storageA, storageB, storageC};
+            await("a leader emerges", 25_000, () -> {
+                int leaders = 0;
+                for (FailoverService s : all) {
+                    if (s.isServingLeader()) {
+                        leaders++;
+                    }
+                }
+                return leaders == 1;
+            });
+            int leaderIndex = a.isServingLeader() ? 0 : b.isServingLeader() ? 1 : 2;
+            client = new RemoteRecordStore(
+                    List.of(endpoint(portA), endpoint(portB), endpoint(portC)), "client-1");
+            RemoteRecordStore auditClient = client;
+            for (int i = 0; i < 10; i++) {
+                auditClient.appendEvent(java.util.Map.of(
+                        "action", String.format("SEQ%02d", i),
+                        "actor", "client-1", "timestamp", Instant.now().toString()));
+            }
+            await("all audits contain SEQ00..09", 20_000, () -> {
+                try {
+                    for (Storage storage : storages) {
+                        var actions = storage.readEvents().stream()
+                                .map(event -> event.path("action").asText()).toList();
+                        if (!actions.containsAll(java.util.List.of("SEQ00", "SEQ09"))) {
+                            return false;
+                        }
+                    }
+                    return true;
+                } catch (Exception unreadable) {
+                    return false;
+                }
+            });
+
+            all[leaderIndex].close();
+            await("a follower promoted", 25_000, () -> {
+                int leaders = 0;
+                for (int i = 0; i < 3; i++) {
+                    if (i != leaderIndex && all[i].isServingLeader()) {
+                        leaders++;
+                    }
+                }
+                return leaders == 1;
+            });
+            auditClient.syncNow();
+            for (int i = 10; i < 20; i++) {
+                auditClient.appendEvent(java.util.Map.of(
+                        "action", String.format("SEQ%02d", i),
+                        "actor", "client-1", "timestamp", Instant.now().toString()));
+            }
+            int promotedIndex = -1;
+            for (int i = 0; i < 3; i++) {
+                if (i != leaderIndex && all[i].isServingLeader()) {
+                    promotedIndex = i;
+                }
+            }
+            int survivorIndex = 3 - leaderIndex - promotedIndex;
+            FailoverService promoted = all[promotedIndex];
+            Storage promotedStorage = storages[promotedIndex];
+            Storage survivorStorage = storages[survivorIndex];
+            await("survivor audit equals promoted leader audit (no duplicates)", 25_000, () -> {
+                try {
+                    var leaderActions = promotedStorage.readEvents().stream()
+                            .map(event -> event.path("action").asText())
+                            .filter(action -> action.startsWith("SEQ")).toList();
+                    var survivorActions = survivorStorage.readEvents().stream()
+                            .map(event -> event.path("action").asText())
+                            .filter(action -> action.startsWith("SEQ")).toList();
+                    return leaderActions.size() == 20 && leaderActions.equals(survivorActions);
+                } catch (Exception unreadable) {
+                    return false;
+                }
+            });
+            assertTrue(promoted.isServingLeader());
+        } finally {
+            if (client != null) {
+                client.close();
+            }
+            a.close();
+            b.close();
+            c.close();
+        }
+    }
+
+    @Test
     void failoverConfigParsing() {
         assertEquals("standby", Config.parseCentralizedRole("standby"));
         assertThrows(IllegalArgumentException.class, () -> Config.parseCentralizedRole("boss"));
