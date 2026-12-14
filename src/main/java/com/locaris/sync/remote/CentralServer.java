@@ -8,6 +8,7 @@ import com.locaris.Config;
 import com.locaris.modules.LocarisApplication;
 import com.locaris.modules.Logs;
 import com.locaris.modules.Storage;
+import com.locaris.storage.RecordStore;
 
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
@@ -36,7 +37,9 @@ import java.util.concurrent.ExecutorService;
  * and the {@code election} op) so clients can fence a stale ex-master.
  */
 public final class CentralServer implements AutoCloseable {
-    private final Storage storage;
+    private final RecordStore store;
+    private final Path lockDirectory;
+    private final boolean acquireInstanceLock;
     private final InetAddress bind;
     private final int requestedPort;
     private final String expectedTokenHash;
@@ -63,7 +66,21 @@ public final class CentralServer implements AutoCloseable {
 
     public CentralServer(Storage storage, InetAddress bind, int port, String masterToken,
                          javax.net.ssl.SSLServerSocketFactory tlsFactory, boolean allowPlaintext) {
-        this.storage = storage;
+        this((RecordStore) storage, storage.getDataDirectory(), bind, port, masterToken,
+                tlsFactory, allowPlaintext, true);
+    }
+
+    /**
+     * RecordStore-backed server (shared-owner loopback service): when
+     * {@code acquireInstanceLock} is false the caller already holds the
+     * data-directory lock (local owner process), so no second lock is taken.
+     */
+    public CentralServer(RecordStore store, Path lockDirectory, InetAddress bind, int port,
+                         String masterToken, javax.net.ssl.SSLServerSocketFactory tlsFactory,
+                         boolean allowPlaintext, boolean acquireInstanceLock) {
+        this.store = store;
+        this.lockDirectory = lockDirectory;
+        this.acquireInstanceLock = acquireInstanceLock;
         this.bind = bind;
         this.requestedPort = port;
         this.expectedTokenHash = masterToken == null || masterToken.isBlank()
@@ -146,15 +163,20 @@ public final class CentralServer implements AutoCloseable {
                     + "address by explicit acknowledgement (LOCARIS_ALLOW_PLAINTEXT).");
         }
         // One master per data directory (S2): without this, two masters
-        // on different ports would race whole-file writes.
-        instanceLock = LocarisApplication.acquireSingleInstanceLock(storage.getDataDirectory());
+        // on different ports would race whole-file writes. The shared
+        // local owner skips this: its caller already holds the lock.
+        if (acquireInstanceLock) {
+            instanceLock = LocarisApplication.acquireSingleInstanceLock(lockDirectory);
+        }
         try {
             serverSocket = tlsFactory != null
                     ? tlsFactory.createServerSocket(requestedPort, 50, bind)
                     : new ServerSocket(requestedPort, 50, bind);
         } catch (IOException bindFailure) {
             try {
-                instanceLock.close();
+                if (instanceLock != null) {
+                    instanceLock.close();
+                }
             } catch (IOException ignored) {
                 // Binding already failed; the lock close is best-effort.
             }
@@ -349,13 +371,13 @@ public final class CentralServer implements AutoCloseable {
         if (request.path("v").asInt(0) != 1) {
             return errorResponse("unsupported protocol version (expected v=1)");
         }
-        synchronized (storage) {
+        synchronized (store) {
             String op = request.path("op").asText("");
             return switch (op) {
                 case "hello", "ping", "election" -> ok(electionBody());
                 case "readList" -> {
                     String file = request.path("file").asText();
-                    List<JsonNode> nodes = storage.readList(file, JsonNode.class);
+                    List<JsonNode> nodes = store.readList(file, JsonNode.class);
                     ArrayNode body = mapper.createArrayNode();
                     nodes.forEach(body::add);
                     yield ok(body);
@@ -370,7 +392,7 @@ public final class CentralServer implements AutoCloseable {
                     String file = request.path("file").asText();
                     List<JsonNode> nodes = new ArrayList<>();
                     body.forEach(nodes::add);
-                    storage.writeList(file, nodes);
+                    store.writeList(file, nodes);
                     yield ok(null);
                 }
                 case "appendEvent" -> {
@@ -378,7 +400,7 @@ public final class CentralServer implements AutoCloseable {
                     if (body == null || !body.isObject()) {
                         yield errorResponse("appendEvent body must be a JSON object");
                     }
-                    storage.appendEvent(stringMap(body));
+                    store.appendEvent(stringMap(body));
                     yield ok(null);
                 }
                 case "appendEvents" -> {
@@ -392,21 +414,21 @@ public final class CentralServer implements AutoCloseable {
                         }
                     }
                     for (JsonNode event : body) {
-                        storage.appendEvent(stringMap(event));
+                        store.appendEvent(stringMap(event));
                     }
                     yield ok(null);
                 }
                 case "recordStamp" -> {
                     ObjectNode response = ok(null);
-                    String stamp = storage.recordStamp(request.path("file").asText());
+                    String stamp = store.recordStamp(request.path("file").asText());
                     if (stamp != null) {
                         response.put("stamp", stamp);
                     }
                     yield response;
                 }
-                case "readJson" -> ok(storage.readJson(resolve(request)));
+                case "readJson" -> ok(store.readJson(resolve(request)));
                 case "writeJson" -> {
-                    storage.writeJson(resolve(request), request.get("body"));
+                    store.writeJson(resolve(request), request.get("body"));
                     yield ok(null);
                 }
                 default -> errorResponse("Unknown centralized op: " + op);
@@ -417,7 +439,7 @@ public final class CentralServer implements AutoCloseable {
     private Path resolve(JsonNode request) {
         String dir = request.path("dir").asText("");
         String name = request.path("name").asText("");
-        return storage.resolvePath(dir, name);
+        return store.resolvePath(dir, name);
     }
 
     private static Map<String, String> stringMap(JsonNode body) {

@@ -37,6 +37,7 @@ import java.util.function.Supplier;
  * that has since failed over).
  */
 public final class RemoteRecordStore implements RecordStore, SyncStatusProvider, AutoCloseable {
+    private final String modeLabel;
     private final Supplier<List<InetSocketAddress>> candidates;
     private volatile InetSocketAddress connectedTo;
     private volatile long leaderEpoch = -1;
@@ -89,6 +90,13 @@ public final class RemoteRecordStore implements RecordStore, SyncStatusProvider,
      */
     RemoteRecordStore(Supplier<List<InetSocketAddress>> candidates, String nodeId, int readTimeoutMillis,
                       String masterToken, javax.net.ssl.SSLSocketFactory tlsFactory) throws IOException {
+        this(candidates, nodeId, readTimeoutMillis, masterToken, tlsFactory, "centralized");
+    }
+
+    RemoteRecordStore(Supplier<List<InetSocketAddress>> candidates, String nodeId, int readTimeoutMillis,
+                      String masterToken, javax.net.ssl.SSLSocketFactory tlsFactory,
+                      String modeLabel) throws IOException {
+        this.modeLabel = modeLabel;
         this.candidates = candidates;
         this.nodeId = nodeId;
         this.tokenHashHex = sha256Hex(masterToken == null ? "" : masterToken);
@@ -422,7 +430,7 @@ public final class RemoteRecordStore implements RecordStore, SyncStatusProvider,
 
     @Override
     public SyncStatus status() {
-        return new SyncStatus("centralized", nodeId, true, endpoint(),
+        return new SyncStatus(modeLabel, nodeId, true, endpoint(),
                 lastResult, lastSyncAt, false, lastError, List.of());
     }
 

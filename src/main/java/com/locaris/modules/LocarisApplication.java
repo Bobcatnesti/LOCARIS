@@ -21,6 +21,8 @@ import com.locaris.services.RequestService;
 import com.locaris.services.ShelfService;
 import com.locaris.storage.ModeStores;
 import com.locaris.storage.RecordStore;
+import com.locaris.sync.remote.CentralServer;
+import com.locaris.sync.remote.SharedOwner;
 import com.locaris.sync.SyncStatusProvider;
 import com.locaris.sync.jgit.JGitSyncService;
 import com.locaris.tui.LocarisTui;
@@ -101,16 +103,23 @@ public final class LocarisApplication implements AutoCloseable {
     }
 
     public static LocarisApplication initialize(Config config) throws IOException {
-        // Single instance per data directory: a second process would race
-        // the JSON writes. Fail fast with a clear message instead. The lock
-        // is taken before storage.initialize() so a refused launch does not
-        // even write a backup snapshot.
+        // Concurrent instances on one data directory: the first starter
+        // (lock holder) becomes the shared owner serving its store on
+        // loopback; later starters attach as clients to that owner, so
+        // whole-file writes stay serialized on one store. Centralized
+        // clients have no local store to share and keep the exclusive lock.
         Files.createDirectories(config.dataDirectory());
-        InstanceLock lock = acquireSingleInstanceLock(config.dataDirectory());
+        boolean centralized = config.isCentralizedMode();
+        InstanceLock lock = centralized
+                ? acquireSingleInstanceLock(config.dataDirectory())
+                : tryAcquireSingleInstanceLock(config.dataDirectory());
+        boolean owner = lock != null && !centralized;
         ModeStores.Composed composed = null;
         try {
             Clock clock = Clock.systemDefaultZone();
-            composed = ModeStores.create(config);
+            composed = owner || centralized
+                    ? ModeStores.create(config)
+                    : SharedOwner.clientComposed(config);
             RecordStore storage = composed.store();
             if (composed.localStorage() != null) {
                 composed.localStorage().initialize();
@@ -153,6 +162,14 @@ public final class LocarisApplication implements AutoCloseable {
             if (composed.syncProvider() instanceof JGitSyncService jgitSync) {
                 jgitSync.startScheduled(config.syncIntervalMinutes);
             }
+            // Owner: publish the loopback endpoint last (after seeding and
+            // scheduled sync start), so attached instances never observe
+            // half-initialized state.
+            AutoCloseable lifecycle = composed.syncLifecycle();
+            if (owner && composed.localStorage() != null) {
+                CentralServer ownerServer = SharedOwner.startOwner(composed.store(), config.dataDirectory());
+                lifecycle = SharedOwner.composite(lifecycle, ownerServer);
+            }
             BarcodeService barcodes = new BarcodeService(config.dataDirectory(), archive);
             missing.applyLifecycle();
             requests.refresh();
@@ -168,7 +185,7 @@ public final class LocarisApplication implements AutoCloseable {
                 case "centralized" -> new Centralized(session);
                 default -> throw new IllegalArgumentException("Unknown LOCARIS mode: " + config.mode);
             };
-            LocarisApplication application = new LocarisApplication(config, backend, composed.syncLifecycle());
+            LocarisApplication application = new LocarisApplication(config, backend, lifecycle);
             application.instanceLock = lock;
             return application;
         } catch (IOException | RuntimeException | Error failure) {
@@ -182,7 +199,9 @@ public final class LocarisApplication implements AutoCloseable {
                 }
             }
             try {
-                lock.close();
+                if (lock != null) {
+                    lock.close();
+                }
             } catch (IOException closeFailure) {
                 failure.addSuppressed(closeFailure);
             }
@@ -224,6 +243,33 @@ public final class LocarisApplication implements AutoCloseable {
             }
             if (lock == null) {
                 throw new IOException(alreadyRunning);
+            }
+            return new InstanceLock(channel, lock);
+        } catch (IOException | RuntimeException failure) {
+            closeQuietly(channel, failure);
+            throw failure;
+        }
+    }
+
+    /**
+     * Non-blocking lock attempt for shared-local modes: returns the lock
+     * when this starter becomes the owner, or null when another instance
+     * (process or same JVM) already holds it and this starter attaches.
+     */
+    public static InstanceLock tryAcquireSingleInstanceLock(Path dataDir) throws IOException {
+        Path lockFile = dataDir.resolve("locaris.lock");
+        FileChannel channel = FileChannel.open(lockFile, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+        try {
+            FileLock lock;
+            try {
+                lock = channel.tryLock();
+            } catch (OverlappingFileLockException sameJvm) {
+                channel.close();
+                return null;
+            }
+            if (lock == null) {
+                channel.close();
+                return null;
             }
             return new InstanceLock(channel, lock);
         } catch (IOException | RuntimeException failure) {

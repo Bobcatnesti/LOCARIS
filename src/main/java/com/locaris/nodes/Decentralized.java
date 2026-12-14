@@ -34,12 +34,14 @@ public final class Decentralized implements NodeBackend {
 
     public Decentralized(LocarisApplication.BackendSession session) {
         this.session = Objects.requireNonNull(session, "session");
-        if (session.syncProvider() == null) {
+        // Owner shape: JGit store + local storage + JGit sync provider.
+        // Attached shape (concurrent instance): store-only over the
+        // shared owner's loopback store; sync runs only on the owner.
+        boolean ownerShape = session.localStorage() != null && session.syncProvider() != null;
+        boolean attachedShape = session.localStorage() == null && session.syncProvider() != null;
+        if (!ownerShape && !attachedShape) {
             throw new IllegalArgumentException(
-                    "Decentralized backend requires a sync provider (JGitSyncService).");
-        }
-        if (session.localStorage() == null) {
-            throw new IllegalArgumentException("Decentralized backend requires local storage.");
+                    "Decentralized backend requires a JGit owner session or a shared-owner store (attached).");
         }
     }
 

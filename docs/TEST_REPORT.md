@@ -6,7 +6,7 @@
 
 ## Result
 
-`BUILD SUCCESS` — **171 tests run, 0 failures, 0 errors, 0 skipped**. The shaded
+`BUILD SUCCESS` — **174 tests run, 0 failures, 0 errors, 0 skipped**. The shaded
 package `target/locaris-1.0-SNAPSHOT.jar` is produced with
 `com.locaris.Main` as the manifest main class.
 
@@ -37,9 +37,10 @@ package `target/locaris-1.0-SNAPSHOT.jar` is produced with
 | `ShutdownRaceGuardTest` | 5 | tui4j command-executor shutdown race guard: only the late-resize `RejectedExecutionException` from `CommandExecutor` on exit is suppressed |
 | `CentralizedStoreTest` | 11 | Centralized Phase 7 loopback: client writes/reads/config JSON/audit/stamps over a real socket against the master's authoritative Storage |
 | `CentralizedFailoverTest` | 4 | Automatic failover: candidate fallback, stale-epoch fencing, standby replication + promotion on leader loss, returning ex-master rejoins as replica, failover env parsing |
+| `SharedInstanceTest` | 3 | Concurrent instances on one data directory (shared owner): attached starter shares the owner's store, survives owner restart via endpoint re-read, same-JVM lock probing |
 | `JGitDecentralizedTest` | 5 | Decentralized JGit mode (Phase 6): two nodes sync whole-list JSON through a bare file remote, same-file edits surface as conflicts, local-only commit |
 | `ConfigDataModeTest` | 15 | `LOCARIS_DATA_MODE` parsing: production default, demo accepted case-insensitively, unknown values rejected, plus env parsing for blank mode (`single`), trimmed/blank data dir, debug truthy spellings, blank/trimmed port (default 6403), sync interval/git-remote/peers/centralized-role parsing, ModeStores single composition |
-| **Total** | **171** | |
+| **Total** | **174** | |
 
 ## Manual acceptance script mapping
 
@@ -79,6 +80,6 @@ with `com.locaris.core.DemoDataSeeder` first.
 
 - The real-terminal startup can leak the trailing `R` of the cursor-position reply (`ESC[row;colR`, sent because tui4j's `JLineTerminalInfoProvider` issues `ESC[6n`) into the first text field as a typed rune. The TUI swallows a lone `R` arriving as the very first key event of a session (see `LocarisTui.isSpuriousStartupRune` and its smoke test), so the login username field starts empty; a genuine `R` typed afterwards still works.
 
-- Single running instance; concurrent multi-user access is a documented limitation.
+- Concurrent instances on one data directory are supported in Single/Decentralized modes via the shared-owner loopback service (first starter owns the store; later starters attach and reconnect across owner restarts). Simultaneous compound edits to the same record list from two instances can still lose a whole-file write (per-operation serialization only); in centralized mode one active client at a time remains the safe guidance for the same reason.
 - Reminders and lifecycle scans run on startup and daily while the app is open; if the app is closed they run at next startup. Notifications are in-app only (no email/SMS).
 - Scheduled scans need a few seconds of terminal width: layouts are verified at 80×24 and 120×34 for width/rendering; the exact-height fill is asserted at 100×30 and 120×34.

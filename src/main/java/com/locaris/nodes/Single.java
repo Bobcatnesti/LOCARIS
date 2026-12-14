@@ -33,12 +33,14 @@ public final class Single implements NodeBackend {
 
     public Single(LocarisApplication.BackendSession session) {
         this.session = Objects.requireNonNull(session, "session");
-        if (session.syncProvider() != null) {
+        // Owner shape: local storage, no sync provider. Attached shape
+        // (concurrent instance): store-only over the shared owner's
+        // loopback store, sync provider = that remote store (status only).
+        boolean ownerShape = session.localStorage() != null && session.syncProvider() == null;
+        boolean attachedShape = session.localStorage() == null && session.syncProvider() != null;
+        if (!ownerShape && !attachedShape) {
             throw new IllegalArgumentException(
-                    "Single backend must not have a sync provider; use Decentralized/Centralized.");
-        }
-        if (session.localStorage() == null) {
-            throw new IllegalArgumentException("Single backend requires local storage.");
+                    "Single backend requires local storage (owner) or a shared-owner store (attached).");
         }
     }
 

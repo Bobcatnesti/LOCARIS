@@ -190,7 +190,7 @@ Runtime configuration is read from environment variables (template: `.env.exampl
 | `LOCARIS_ADMIN_PASSWORD` / `LOCARIS_ADMIN_RECOVERY_CODE` | defaults | Bootstrap administrator overrides for a fresh **production** data directory (demo mode always uses the published demo credentials) |
 | `LOCARIS_DEBUG` | `false` | Enables startup diagnostics |
 
-LOCARIS must be launched from an interactive terminal (it refuses to start without one, before any seeding; the explanation goes to stderr and `logs/locaris.log`, and as a desktop dialog when launched without a terminal outside headless environments), and only **one instance per data directory** can run at a time: a `locaris.lock` file in the data directory is locked for the process lifetime, so a second launch fails fast with an "already running" message instead of racing the record files. (In centralized mode, run **one active client** at a time per master: compound operations are serialized inside each client process only, so two simultaneous clients can lose each other's whole-file writes.)
+LOCARIS must be launched from an interactive terminal (it refuses to start without one, before any seeding; the explanation goes to stderr and `logs/locaris.log`, and as a desktop dialog when launched without a terminal outside headless environments), and concurrent instances on one data directory are supported in Single/Decentralized modes: the first starter (holding `locaris.lock` for its lifetime) becomes the shared owner and serves its store to later starters over a loopback socket (`owner.json` endpoint + persistent `config/owner-token.txt` in the data directory), so every record write is serialized on that one store; if the owner exits, the next starter takes over and attached instances reconnect to it automatically. (In centralized mode several clients may connect to one master, with the same caveat as shared attaching: compound service operations are serialized inside each client process only, so two clients editing the same record list at exactly the same moment can lose one whole-file write — one active client at a time remains the safe operating guidance there.)
 
 On a new data directory the bootstrap account is `admin` / `admin123`, with recovery code `LOCARIS1`. Create staff accounts through the `0 Employees` menu (administrator only) after signing in.
 
@@ -323,7 +323,7 @@ Decentralized mode (`LOCARIS_MODE=decentralized`) is implemented with JGit (Java
 
 ### Verification
 
-The test suite (171 tests) covers JSON persistence after reopening storage, identity/roles and doctor verification, role capabilities and scoped reads, clinical own-scope circulation, policy configuration, the missing-folder lifecycle and reminders, the request queue and reservations, Code 128 barcode labels, the six-month archive schedule, shelf capacity boundaries and dashboard counts, authorization, legacy migration, and TUI model interaction. `mvn clean verify` passes on Java 21 (see [docs/TEST_REPORT.md](docs/TEST_REPORT.md)).
+The test suite (174 tests) covers JSON persistence after reopening storage, identity/roles and doctor verification, role capabilities and scoped reads, clinical own-scope circulation, policy configuration, the missing-folder lifecycle and reminders, the request queue and reservations, Code 128 barcode labels, the six-month archive schedule, shelf capacity boundaries and dashboard counts, authorization, legacy migration, and TUI model interaction. `mvn clean verify` passes on Java 21 (see [docs/TEST_REPORT.md](docs/TEST_REPORT.md)).
 
 ## Documentation
 

@@ -16,7 +16,7 @@ If you are taking over development, this is the shortest safe path to understand
 
 ### Current implementation boundary
 
-Implemented: local sign-in/registration/recovery, JSON-backed patients/folders/shelves, search/listing, shelf capacity, checkout/return/ward transfer, archive/restore, overdue calculation and local reminder history, logs, dashboard metrics, backups on normal shutdown, role-based UI workspaces with service-enforced authorization, single-instance locking per data directory, and the TUI interaction loop — in Single, Decentralized (JGit sync), and Centralized client modes.
+Implemented: local sign-in/registration/recovery, JSON-backed patients/folders/shelves, search/listing, shelf capacity, checkout/return/ward transfer, archive/restore, overdue calculation and local reminder history, logs, dashboard metrics, backups on normal shutdown, role-based UI workspaces with service-enforced authorization, shared-owner concurrency per data directory (first starter serves the store on loopback, later starters attach), and the TUI interaction loop — in Single, Decentralized (JGit sync), and Centralized client modes.
 
 Not implemented: actual email/SMS reminders, medical record storage, encryption at rest or in transit, transactional multi-file writes, centralized wire authentication, leader election/failover, and in-app JGit conflict resolution. Treat these distinctions as delivery boundaries when estimating work or describing the product.
 
