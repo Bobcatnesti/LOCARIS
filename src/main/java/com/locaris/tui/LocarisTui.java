@@ -26,6 +26,7 @@ import com.locaris.modules.NodeBackend;
 import com.locaris.tui.screens.ArchiveScreen;
 import com.locaris.tui.screens.CandidatesScreen;
 import com.locaris.tui.screens.EmployeesScreen;
+import com.locaris.tui.screens.AuthScreen;
 import com.locaris.tui.screens.CirculationScreen;
 import com.locaris.tui.screens.FindScreen;
 import com.locaris.tui.forms.FormEngine;
@@ -104,7 +105,6 @@ public final class LocarisTui implements Model {
             new ScreenDef(ScreenId.EMPLOYEES, "Employees"),
             new ScreenDef(ScreenId.SYNC, "Sync status"));
 
-    private enum AuthView { LOGIN, REGISTER, RECOVER }
     public enum FormKind { NONE, PATIENT, SHELF, CHECKOUT, RETURN, TRANSFER, EMPLOYEE, POLICY, REQUEST, RELEASE }
     private enum Overlay { NONE, MISSING, INBOX, REQUESTS, CANDIDATES }
     private enum PendingAction { NONE, DELETE_PATIENT, DELETE_SHELF, DELETE_FOLDER, DISCARD_FORM }
@@ -128,13 +128,11 @@ public final class LocarisTui implements Model {
     private final ScreenContext screenContext;
     SyncStatusProvider syncProvider;
 
-    private AuthView authView = AuthView.LOGIN;
-    private TextInput[] authInputs = new TextInput[0];
-    private int authFocus;
+    private final AuthScreen authScreen = new AuthScreen();
     Employee user;
 
-    private int width = 120;
-    private int height = 34;
+    int width = 120;
+    int height = 34;
     private int screen;
     private boolean contentZone;
     private boolean queryFocused;
@@ -145,8 +143,8 @@ public final class LocarisTui implements Model {
     private String pendingShortcut;
     int tableCursor;
     private Table table;
-    private String notice = "";
-    private Style noticeStyle = TuiStyles.HELP;
+    String notice = "";
+    Style noticeStyle = TuiStyles.HELP;
     private Overlay overlay = Overlay.NONE;
     int missingTab;
     private boolean startupKeySeen;
@@ -189,7 +187,7 @@ public final class LocarisTui implements Model {
         this.backend = backend;
         this.screenContext = new ScreenContext(this);
         this.dashboardCards = new DashboardCards(backend.dashboard(), backend.notifications());
-        setupAuth(AuthView.LOGIN);
+        setupAuth(AuthScreen.AuthView.LOGIN);
         setupQueryInput();
     }
 
@@ -264,7 +262,7 @@ public final class LocarisTui implements Model {
     }
 
     /** Display label for the running backend's mode (title/subtitle only; no mode branching). */
-    private String modeLabel() {
+    String modeLabel() {
         return switch (config.mode) {
             case "decentralized" -> "Decentralized Mode";
             case "centralized" -> "Centralized Mode";
@@ -303,7 +301,7 @@ public final class LocarisTui implements Model {
         }
         TextInput before = focusedInput();
         UpdateResult<? extends Model> result = user == null
-                ? updateAuth(keyMessage, key)
+                ? authScreen.update(screenContext, keyMessage, key)
                 : updateApplication(keyMessage, key);
         return restartBlinkIfFocusChanged(before, result);
     }
@@ -363,7 +361,7 @@ public final class LocarisTui implements Model {
 
     private TextInput focusedInput() {
         if (user == null) {
-            return authInputs.length == 0 ? null : authInputs[authFocus];
+            return authScreen.focused();
         }
         if (forms.kind() != FormKind.NONE && !forms.fields().isEmpty()) {
             return forms.focus() >= 0 && forms.focus() < forms.fields().size() ? forms.fields().get(forms.focus()) : null;
@@ -371,70 +369,7 @@ public final class LocarisTui implements Model {
         return queryFocused ? queryInput : null;
     }
 
-    private UpdateResult<? extends Model> updateAuth(KeyPressMessage message, String key) {
-        if ("esc".equals(key)) {
-            if (authView != AuthView.LOGIN) {
-                setupAuth(AuthView.LOGIN);
-                return UpdateResult.from(this);
-            }
-            return UpdateResult.from(this, QuitMessage::new);
-        }
-        if ("ctrl+r".equals(key)) {
-            setupAuth(AuthView.REGISTER);
-            return UpdateResult.from(this);
-        }
-        if ("ctrl+f".equals(key)) {
-            setupAuth(AuthView.RECOVER);
-            return UpdateResult.from(this);
-        }
-        if ("ctrl+l".equals(key)) {
-            setupAuth(AuthView.LOGIN);
-            return UpdateResult.from(this);
-        }
-        if ("down".equals(key)) {
-            focusAuth(authFocus + 1);
-            return UpdateResult.from(this);
-        }
-        if ("up".equals(key)) {
-            focusAuth(authFocus - 1);
-            return UpdateResult.from(this);
-        }
-        if ("tab".equals(key) || "shift+tab".equals(key)) {
-            focusAuth(authFocus + ("shift+tab".equals(key) ? -1 : 1));
-            return UpdateResult.from(this);
-        }
-        if ("enter".equals(key)) {
-            if (authFocus < authInputs.length - 1) {
-                focusAuth(authFocus + 1);
-                return UpdateResult.from(this);
-            }
-            submitAuth();
-            return UpdateResult.from(this);
-        }
-        // Alt-modified rune keys are shortcuts, never typed text: tui4j's
-        // TextInput would otherwise insert the rune (e.g. Alt+Q would
-        // append 'q' to the password). Swallow only those: TextInput's own
-        // Alt bindings (tui4j textinput Keys defaults) and Ctrl+Alt/AltGr
-        // rune combos (key string contains "ctrl+") must reach the focused
-        // input, as must non-rune Alt keys, which carry no runes.
-        char[] runes = message.runes();
-        Set<String> textInputAltBindings = Set.of(
-                "alt+backspace", "alt+delete", "alt+d", "alt+f", "alt+b", "alt+left", "alt+right");
-        if (message.alt()
-                && runes != null
-                && runes.length > 0
-                && !key.contains("ctrl+")
-                && !textInputAltBindings.contains(key)) {
-            return UpdateResult.from(this);
-        }
-        try {
-            return UpdateResult.from(this, authInputs[authFocus].update(message).command());
-        } catch (Exception error) {
-            showError(error.getMessage());
-            Logs.error("Sign-in input update failed", error);
-            return UpdateResult.from(this);
-        }
-    }
+
 
     private UpdateResult<? extends Model> updateApplication(KeyPressMessage message, String key) {
         if (pendingAction != PendingAction.NONE) {
@@ -918,7 +853,7 @@ public final class LocarisTui implements Model {
         pendingAction = PendingAction.NONE;
         pendingShortcut = null;
         clearForm();
-        setupAuth(AuthView.LOGIN);
+        setupAuth(AuthScreen.AuthView.LOGIN);
         screen = 0;
         contentZone = false;
         queryFocused = false;
@@ -949,38 +884,18 @@ public final class LocarisTui implements Model {
 
 
 
-    private void submitAuth() {
-        try {
-            String[] values = values(authInputs);
-            if (authView == AuthView.LOGIN) {
-                Optional<Employee> result = authentication.authenticate(values[0], values[1]);
-                if (result.isEmpty()) throw new IllegalArgumentException("Invalid username or password.");
-                user = result.get();
-                screen = 0;
-                overlay = Overlay.NONE;
-                contentZone = false;
-                queryFocused = false;
-                tableFocused = false;
-                queryInput.blur();
-                clearNotice();
-            } else if (authView == AuthView.REGISTER) {
-                if (Roles.requiresVerification(values[2])) {
-                    throw new IllegalArgumentException(
-                            "Doctor and nurse accounts are created by an administrator after hospital ID verification.");
-                }
-                authentication.register(values[0], values[1], values[2], values[3], values[4]);
-                setupAuth(AuthView.LOGIN);
-                showSuccess("Account created. Pending administrator activation before sign-in.");
-            } else {
-                authentication.recover(values[0], values[1], values[2], values[3]);
-                setupAuth(AuthView.LOGIN);
-                showSuccess("Password and recovery code updated. Sign in again.");
-            }
-        } catch (Exception e) {
-            showError(e.getMessage());
-            Logs.error("Authentication action failed", e);
-        }
+    void finishLogin(Employee employee) {
+        user = employee;
+        screen = 0;
+        overlay = Overlay.NONE;
+        contentZone = false;
+        queryFocused = false;
+        tableFocused = false;
+        queryInput.blur();
+        clearNotice();
     }
+
+
 
     private void submitForm() {
         try {
@@ -1270,24 +1185,8 @@ public final class LocarisTui implements Model {
         queryInput.focus();
     }
 
-    private void setupAuth(AuthView next) {
-        authView = next;
-        List<String> placeholders = switch (next) {
-            case LOGIN -> List.of("username", "password");
-            case REGISTER -> List.of("username", "display name", "role (Clerk or Receptionist)", "password (8+ chars)", "recovery code (8+ chars)");
-            case RECOVER -> List.of("username", "recovery code", "new password (8+ chars)", "new recovery code (8+ chars)");
-        };
-        authInputs = new TextInput[placeholders.size()];
-        for (int i = 0; i < placeholders.size(); i++) {
-            authInputs[i] = makeInput(placeholders.get(i));
-            if ((next == AuthView.LOGIN && i == 1) || (next == AuthView.REGISTER && i == 3)
-                    || (next == AuthView.RECOVER && (i == 2 || i == 3))) {
-                authInputs[i].setEchoMode(EchoMode.EchoPassword);
-                authInputs[i].setEchoCharacter('•');
-            }
-        }
-        authFocus = 0;
-        focusAuth(0);
+    private void setupAuth(AuthScreen.AuthView next) {
+        authScreen.show(next, width);
         notice = "";
     }
 
@@ -1327,23 +1226,7 @@ public final class LocarisTui implements Model {
         }
     }
 
-    private void focusAuth(int index) {
-        if (authInputs.length == 0) return;
-        authFocus = wrap(index, authInputs.length);
-        for (int i = 0; i < authInputs.length; i++) {
-            if (i == authFocus) {
-                authInputs[i].focus();
-                authInputs[i].setPromptStyle(Style.newStyle().foreground(TuiStyles.ACCENT));
-                authInputs[i].setTextStyle(TuiStyles.NORMAL.copy());
-            } else {
-                authInputs[i].blur();
-                authInputs[i].setPromptStyle(Style.newStyle().foreground(TuiStyles.DIM));
-                // Keep entered text in the normal foreground so it does not
-                // look like gray placeholder text once the field loses focus.
-                authInputs[i].setTextStyle(TuiStyles.NORMAL.copy());
-            }
-        }
-    }
+
 
     private void focusField(int index) {
         forms.focusField(index);
@@ -1646,7 +1529,7 @@ public final class LocarisTui implements Model {
             table.setHeight(tableHeight());
         }
         for (TextInput input : forms.fields()) input.setWidth(Math.min(44, Math.max(24, width / 3)));
-        for (TextInput input : authInputs) input.setWidth(Math.min(44, Math.max(24, width / 3)));
+        authScreen.resize(width);
         if (queryInput != null) queryInput.setWidth(Math.min(44, Math.max(24, width / 3)));
     }
 
@@ -2058,7 +1941,7 @@ public final class LocarisTui implements Model {
     public String view() {
         if (user == null) {
             try {
-                return authView();
+                return authScreen.view(screenContext);
             } catch (Exception error) {
                 Logs.error("Unable to render sign-in screen", error);
                 return "LOCARIS\n\nUnable to render the sign-in screen: " + error.getMessage();
@@ -2216,31 +2099,7 @@ public final class LocarisTui implements Model {
         return body;
     }
 
-    private String authView() {
-        String title = switch (authView) {
-            case LOGIN -> "Sign in";
-            case REGISTER -> "Create account";
-            case RECOVER -> "Recover account";
-        };
-        StringBuilder body = new StringBuilder();
-        body.append(TuiStyles.TITLE.render("LOCARIS")).append("\n")
-                .append(TuiStyles.SUBTITLE.render(modeLabel() + " · records room workstation")).append("\n\n")
-                .append(TuiStyles.HEADING.render(title.toUpperCase(Locale.ROOT))).append("\n\n");
-        for (TextInput input : authInputs) body.append(TuiStyles.tintPlaceholder(input.view())).append("\n");
-        body.append("\n").append(TuiStyles.keyHints("↑↓/Tab cycle  Enter confirm  Ctrl+R register  Ctrl+F recover  Esc back/quit"));
-        if (authView != AuthView.RECOVER) {
-            body.append("\n").append(TuiStyles.HELP.render(
-                    "New accounts need administrator activation before sign-in."));
-        }
-        if (!notice.isBlank()) body.append("\n\n").append(noticeStyle.render(notice));
-        Style style = Style.newStyle().border(com.williamcallahan.tui4j.compat.lipgloss.border.StandardBorder.NormalBorder,
-                        true, true, true, true).borderForeground(TuiStyles.ACCENT).padding(1, 2);
-        int innerWidth = Math.max(1, width - style.getHorizontalFrameSize());
-        int innerHeight = Math.max(1, height - style.getVerticalFrameSize());
-        int bodyLines = body.toString().split("\\R", -1).length;
-        for (int i = bodyLines; i < innerHeight; i++) body.append("\n").append(" ".repeat(innerWidth));
-        return renderFullWidth(style, body.toString(), width);
-    }
+
 
     FolderRecord selectedFolderForFind() throws IOException {
         List<FolderRecord> rows = findFolders();
@@ -2441,7 +2300,7 @@ public final class LocarisTui implements Model {
         noticeStyle = TuiStyles.CRIT_STYLE;
     }
 
-    private void clearNotice() {
+    void clearNotice() {
         notice = "";
         noticeStyle = TuiStyles.HELP;
     }

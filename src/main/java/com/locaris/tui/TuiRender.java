@@ -3,7 +3,7 @@ package com.locaris.tui;
 import com.williamcallahan.tui4j.compat.lipgloss.Style;
 
 /** Shared static rendering helpers extracted from LocarisTui (Phase 3). */
-final class TuiRender {
+public final class TuiRender {
 
     private TuiRender() {
     }

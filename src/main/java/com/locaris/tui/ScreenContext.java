@@ -182,4 +182,38 @@ public final class ScreenContext {
     public void exitFolderForm() {
         shell.exitFolderForm();
     }
+
+    /** The shell model (for UpdateResult construction in extracted screens). */
+    public LocarisTui model() {
+        return shell;
+    }
+
+    public int width() {
+        return shell.width;
+    }
+
+    public int height() {
+        return shell.height;
+    }
+
+    public String noticeText() {
+        return shell.notice;
+    }
+
+    public com.williamcallahan.tui4j.compat.lipgloss.Style noticeStyle() {
+        return shell.noticeStyle;
+    }
+
+    public void clearNotice() {
+        shell.clearNotice();
+    }
+
+    public String modeLabel() {
+        return shell.modeLabel();
+    }
+
+    /** Completes a successful login in the shell (A6b auth hand-back). */
+    public void loginAs(com.locaris.models.Employee employee) {
+        shell.finishLogin(employee);
+    }
 }
