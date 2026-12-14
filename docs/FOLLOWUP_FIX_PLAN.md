@@ -92,6 +92,20 @@ extracted screens; building it before any screen moves would be dead
 code). A1/A3–A6 not started — no feature/screen moves in this step,
 behavior unchanged; 150 tests green.
 
+**Status 2026-12-14: Problem 1 modular split complete.** A3 (Logs/
+Inbox/Sync), A4 (Patients/Shelves/Employees/Archive/Candidates), A5a
+(Find/Requests/Missing), A5b (`forms/FormEngine`), A6a (Circulation
+forms), A6b (`AuthScreen`), A6c/A6d (Patient/Shelf/Employee/Policy/
+Request/Release form classes in `tui/forms/`), A7 (`tui/TableBuilder`:
+rows + stamp cache), A8 (`tui/ShellRenderer`), A9 (selection/delete/
+archive helpers into their screens), A10 (`tui/KeyRouter`), A11
+(write-only service fields + dead imports removed, blank-run cleanup).
+`LocarisTui` is now a **454-line thin shell** (auth gate hand-back,
+focus/layout primitives, notices, delegates to TableBuilder/
+ShellRenderer/KeyRouter); one class per screen under `tui/screens/`,
+one per form kind under `tui/forms/`. Behavior unchanged throughout;
+167 tests green.
+
 ---
 
 ## Problem 2 — Decentralized (JGit) conflicts have no in-app resolution

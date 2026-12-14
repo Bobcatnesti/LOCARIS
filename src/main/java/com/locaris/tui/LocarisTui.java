@@ -2,20 +2,10 @@ package com.locaris.tui;
 
 import com.locaris.Config;
 import com.locaris.identity.Capability;
-import com.locaris.identity.Roles;
-import static com.locaris.tui.TuiRender.fitRight;
-import static com.locaris.tui.TuiRender.renderFullWidth;
-import static com.locaris.tui.TuiRender.truncateVisible;
-import static com.locaris.tui.TuiRender.visibleWidth;
-import com.locaris.models.DashboardStats;
 import com.locaris.models.Employee;
 import com.locaris.models.FolderRecord;
-import com.locaris.models.FolderRequest;
-import com.locaris.models.FolderStatus;
-import com.locaris.models.Notification;
 import com.locaris.models.Patient;
 import com.locaris.models.Shelf;
-import com.locaris.models.LogEntry;
 import com.locaris.modules.Logs;
 import com.locaris.modules.Storage;
 import com.locaris.storage.RecordStore;
@@ -23,26 +13,9 @@ import com.locaris.sync.SyncStatusProvider;
 import com.locaris.modules.auth.AuthenticationService;
 import com.locaris.modules.LocarisApplication;
 import com.locaris.modules.NodeBackend;
-import com.locaris.tui.screens.ArchiveScreen;
-import com.locaris.tui.screens.CandidatesScreen;
-import com.locaris.tui.screens.EmployeesScreen;
 import com.locaris.tui.screens.AuthScreen;
 import com.locaris.tui.screens.CirculationScreen;
-import com.locaris.tui.screens.FindScreen;
-import com.locaris.tui.forms.EmployeeForm;
 import com.locaris.tui.forms.FormEngine;
-import com.locaris.tui.forms.PatientForm;
-import com.locaris.tui.forms.PolicyForm;
-import com.locaris.tui.forms.ReleaseForm;
-import com.locaris.tui.forms.RequestForm;
-import com.locaris.tui.forms.ShelfForm;
-import com.locaris.tui.screens.InboxScreen;
-import com.locaris.tui.screens.LogsScreen;
-import com.locaris.tui.screens.MissingScreen;
-import com.locaris.tui.screens.PatientsScreen;
-import com.locaris.tui.screens.RequestsScreen;
-import com.locaris.tui.screens.ShelvesScreen;
-import com.locaris.tui.screens.SyncScreen;
 import com.locaris.services.ArchiveService;
 import com.locaris.services.BarcodeService;
 import com.locaris.services.CirculationService;
@@ -54,41 +27,19 @@ import com.locaris.services.PatientService;
 import com.locaris.services.PolicyService;
 import com.locaris.services.RequestService;
 import com.locaris.services.ShelfService;
-import com.locaris.utils.Validation;
 import com.williamcallahan.tui4j.compat.bubbletea.Command;
-import com.williamcallahan.tui4j.compat.bubbletea.KeyPressMessage;
 import com.williamcallahan.tui4j.compat.bubbletea.Message;
 import com.williamcallahan.tui4j.compat.bubbletea.Model;
-import com.williamcallahan.tui4j.compat.bubbletea.QuitMessage;
 import com.williamcallahan.tui4j.compat.bubbletea.UpdateResult;
-import com.williamcallahan.tui4j.compat.bubbletea.WindowSizeMessage;
 import com.williamcallahan.tui4j.compat.bubbles.cursor.Cursor;
-import com.williamcallahan.tui4j.compat.bubbles.table.Column;
-import com.williamcallahan.tui4j.compat.bubbles.table.Row;
-import com.williamcallahan.tui4j.compat.bubbles.table.Styles;
 import com.williamcallahan.tui4j.compat.bubbles.table.Table;
-import com.williamcallahan.tui4j.compat.bubbles.textinput.EchoMode;
 import com.williamcallahan.tui4j.compat.bubbles.textinput.TextInput;
-import com.williamcallahan.tui4j.compat.lipgloss.Join;
-import com.williamcallahan.tui4j.compat.lipgloss.Position;
 import com.williamcallahan.tui4j.compat.lipgloss.Style;
 
 import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.time.Clock;
-import java.time.Instant;
-import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
-import java.time.temporal.ChronoUnit;
-import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
-import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -116,19 +67,6 @@ public final class LocarisTui implements Model {
     public enum PendingAction { NONE, DELETE_PATIENT, DELETE_SHELF, DELETE_FOLDER, DISCARD_FORM }
 
     final Config config;
-    private final RecordStore storage;
-    private final AuthenticationService authentication;
-    private final PatientService patients;
-    private final ShelfService shelves;
-    private final ArchiveService archive;
-    private final CirculationService circulation;
-    private final DashboardService dashboard;
-    private final EmployeeService employees;
-    private final PolicyService policies;
-    private final NotificationService notifications;
-    private final MissingService missing;
-    private final RequestService requests;
-    private final BarcodeService barcodes;
     final DashboardCards dashboardCards;
     private final NodeBackend backend;
     final TableBuilder tables;
@@ -170,19 +108,6 @@ public final class LocarisTui implements Model {
      */
     public LocarisTui(NodeBackend backend) {
         this.config = backend.config();
-        this.storage = backend.store();
-        this.authentication = backend.authentication();
-        this.patients = backend.patients();
-        this.shelves = backend.shelves();
-        this.archive = backend.archive();
-        this.circulation = backend.circulation();
-        this.dashboard = backend.dashboard();
-        this.employees = backend.employees();
-        this.policies = backend.policies();
-        this.notifications = backend.notifications();
-        this.missing = backend.missing();
-        this.requests = backend.requests();
-        this.barcodes = backend.barcodes();
         this.syncProvider = backend.syncProvider();
         this.backend = backend;
         this.screenContext = new ScreenContext(this);
@@ -283,68 +208,6 @@ public final class LocarisTui implements Model {
         return router.update(message);
     }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
     /** Returns keyboard focus to the overlay table after an overlay form closes. */
     void focusOverlayTable() {
         if (overlay == Overlay.NONE) return;
@@ -380,20 +243,6 @@ public final class LocarisTui implements Model {
         blurContentInputs();
     }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
     void finishLogin(Employee employee) {
         user = employee;
         screen = 0;
@@ -404,40 +253,6 @@ public final class LocarisTui implements Model {
         queryInput.blur();
         clearNotice();
     }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
     void createFields(List<String> labels, List<String> placeholders, List<String> values) {
         queryFocused = false;
@@ -509,8 +324,6 @@ public final class LocarisTui implements Model {
         }
     }
 
-
-
     void focusField(int index) {
         forms.focusField(index);
     }
@@ -576,14 +389,6 @@ public final class LocarisTui implements Model {
         tables.refreshTable();
     }
 
-
-
-
-
-
-
-
-
     void resizeTable() {
         if (tables.table() != null) {
             tables.table().setWidth(Math.max(1, width - TuiStyles.panel(false).getHorizontalFrameSize()));
@@ -609,146 +414,21 @@ public final class LocarisTui implements Model {
         return tables.findFolders();
     }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
     String tableView() {
         return tables.tableView();
     }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
     String folderDetails(FolderRecord folder) throws IOException {
         return tables.folderDetails(folder);
     }
 
-
-
     int tableHeight() {
         return renderer.tableHeight();
     }
 
-
-
-
-
-
-
-
-
-
-
-
-
     @Override
     public String view() {
         return renderer.view();
-    }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-    private static String[] values(TextInput[] inputs) {
-        String[] result = new String[inputs.length];
-        for (int i = 0; i < inputs.length; i++) result[i] = inputs[i].value().trim();
-        return result;
     }
 
     static String[] values(List<TextInput> inputs) {
@@ -756,14 +436,6 @@ public final class LocarisTui implements Model {
         for (int i = 0; i < inputs.size(); i++) result[i] = inputs.get(i).value().trim();
         return result;
     }
-
-    private static int wrap(int value, int size) {
-        return (value % size + size) % size;
-    }
-
-
-
-
 
     void showSuccess(String message) {
         notice = message == null ? "" : message;

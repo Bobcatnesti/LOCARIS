@@ -2,7 +2,6 @@ package com.locaris.tui;
 
 import com.locaris.identity.Capability;
 import com.locaris.identity.Roles;
-import com.locaris.models.Employee;
 import com.locaris.modules.Logs;
 import com.locaris.tui.screens.ArchiveScreen;
 import com.locaris.tui.screens.CandidatesScreen;
