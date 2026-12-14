@@ -378,6 +378,13 @@ public final class CentralServer implements AutoCloseable {
         // on this store) for network-length durations.
         {
             String op = request.path("op").asText("");
+            // Standby listeners (failover quorum, G5b) answer election
+            // probes but never serve records.
+            if (!"leader".equals(electionRole)
+                    && !op.equals("hello") && !op.equals("ping") && !op.equals("election")) {
+                return errorResponse("not leader: standby does not serve records (role="
+                        + electionRole + ")");
+            }
             return switch (op) {
                 case "hello", "ping", "election" -> ok(electionBody());
                 case "readList" -> {

@@ -337,6 +337,151 @@ class CentralizedFailoverTest {
     }
 
     @Test
+    void standbyListenerRefusesRecordsBeforePromotion() throws Exception {
+        int portA = freePort();
+        int portB = freePort();
+        Storage storageA = new Storage(root.resolve("listen-a"));
+        storageA.initialize();
+        Storage storageB = new Storage(root.resolve("listen-b"));
+        storageB.initialize();
+        FailoverService leader = new FailoverService(storageA, List.of(endpoint(portB)),
+                InetAddress.getLoopbackAddress(), portA, "", "node-a", null, null, true,
+                1_200, 150, false);
+        FailoverService standby = new FailoverService(storageB, List.of(endpoint(portA)),
+                InetAddress.getLoopbackAddress(), portB, "", "node-b", null, null, true,
+                1_200, 150, true);
+        try {
+            leader.startAsync();
+            standby.startAsync();
+            await("leader serving", 10_000, leader::isServingLeader);
+            // The standby listener answers (connection succeeds) but refuses
+            // record service until promotion.
+            await("standby listener refusing records", 15_000, () -> {
+                try (RemoteRecordStore probe = new RemoteRecordStore("127.0.0.1", portB, "probe", 1_500)) {
+                    return false;
+                } catch (IOException refused) {
+                    return refused.getMessage() != null
+                            && refused.getMessage().contains("not serving as leader");
+                }
+            });
+            RemoteRecordStore client = new RemoteRecordStore(
+                    List.of(endpoint(portA), endpoint(portB)), "client-1");
+            try {
+                client.writeList(Storage.EMPLOYEES, List.of(employee("e1", "admin")));
+                assertEquals("127.0.0.1:" + portA, client.endpoint(),
+                        "clients must be served by the leader, not the standby listener");
+            } finally {
+                client.close();
+            }
+        } finally {
+            leader.close();
+            standby.close();
+        }
+    }
+
+    @Test
+    void threeNodeQuorumStepDownGateAndRecovery() throws Exception {
+        int portA = freePort();
+        int portB = freePort();
+        int portC = freePort();
+        Storage storageA = new Storage(root.resolve("q-a"));
+        storageA.initialize();
+        Storage storageB = new Storage(root.resolve("q-b"));
+        storageB.initialize();
+        Storage storageC = new Storage(root.resolve("q-c"));
+        storageC.initialize();
+        FailoverService a = new FailoverService(storageA,
+                List.of(endpoint(portB), endpoint(portC)),
+                InetAddress.getLoopbackAddress(), portA, "", "node-a", null, null, true,
+                1_200, 150, false);
+        FailoverService b = new FailoverService(storageB,
+                List.of(endpoint(portA), endpoint(portC)),
+                InetAddress.getLoopbackAddress(), portB, "", "node-b", null, null, true,
+                1_200, 150, true);
+        FailoverService c = new FailoverService(storageC,
+                List.of(endpoint(portA), endpoint(portB)),
+                InetAddress.getLoopbackAddress(), portC, "", "node-c", null, null, true,
+                1_200, 150, true);
+        FailoverService restarted = null;
+        RemoteRecordStore client = null;
+        try {
+            a.startAsync();
+            b.startAsync();
+            c.startAsync();
+            FailoverService[] all = {a, b, c};
+            await("some leader emerges", 25_000, () -> {
+                int leaders = 0;
+                for (FailoverService s : all) {
+                    if (s.isServingLeader()) {
+                        leaders++;
+                    }
+                }
+                return leaders == 1;
+            });
+            FailoverService leader = a.isServingLeader() ? a : b.isServingLeader() ? b : c;
+            java.util.List<FailoverService> others = new java.util.ArrayList<>();
+            for (FailoverService s : all) {
+                if (s != leader) {
+                    others.add(s);
+                }
+            }
+            client = new RemoteRecordStore(
+                    List.of(endpoint(portA), endpoint(portB), endpoint(portC)), "client-1");
+            client.writeList(Storage.EMPLOYEES, List.of(employee("e1", "admin")));
+            await("all nodes replicated", 15_000, () -> {
+                try {
+                    return storageA.readList(Storage.EMPLOYEES, Employee.class).size() == 1
+                            && storageB.readList(Storage.EMPLOYEES, Employee.class).size() == 1
+                            && storageC.readList(Storage.EMPLOYEES, Employee.class).size() == 1;
+                } catch (Exception unreadable) {
+                    return false;
+                }
+            });
+
+            // Lose one standby: leader + other standby still form a majority.
+            others.get(0).close();
+            Thread.sleep(2_500);
+            assertTrue(leader.isServingLeader(), "leader with quorum must keep serving");
+
+            // Lose the second standby: quorum gone, leader steps down and
+            // must not re-promote alone on the minority side.
+            others.get(1).close();
+            await("leader steps down without quorum", 25_000, () -> !leader.isServingLeader());
+            Thread.sleep(3_000);
+            assertFalse(leader.isServingLeader(),
+                    "minority-side node must not promote without quorum");
+
+            // Restore majority: bring one standby back, exactly one leader emerges.
+            FailoverService other1 = others.get(0);
+            Storage other1Storage = other1 == a ? storageA : other1 == b ? storageB : storageC;
+            int other1Port = other1 == a ? portA : other1 == b ? portB : portC;
+            String other1Id = other1 == a ? "node-a" : other1 == b ? "node-b" : "node-c";
+            java.util.List<java.net.InetSocketAddress> restartedPeers =
+                    new java.util.ArrayList<>(List.of(endpoint(portA), endpoint(portB), endpoint(portC)));
+            restartedPeers.removeIf(e -> e.getPort() == other1Port);
+            restarted = new FailoverService(other1Storage, restartedPeers,
+                    InetAddress.getLoopbackAddress(), other1Port, "", other1Id,
+                    null, null, true, 1_200, 150, true);
+            restarted.startAsync();
+            FailoverService returned = restarted;
+            await("exactly one leader after quorum restored", 30_000, () ->
+                    (leader.isServingLeader() ? 1 : 0) + (returned.isServingLeader() ? 1 : 0) == 1);
+            assertEquals(List.of("admin"), client.readList(Storage.EMPLOYEES, Employee.class)
+                    .stream().map(Employee::username).toList());
+        } finally {
+            if (client != null) {
+                client.close();
+            }
+            if (restarted != null) {
+                restarted.close();
+            }
+            a.close();
+            b.close();
+            c.close();
+        }
+    }
+
+    @Test
     void failoverConfigParsing() {
         assertEquals("standby", Config.parseCentralizedRole("standby"));
         assertThrows(IllegalArgumentException.class, () -> Config.parseCentralizedRole("boss"));

@@ -184,7 +184,14 @@ public final class FailoverService implements AutoCloseable {
                     PeerState leader = highestLeader(states);
                     if (!startAsStandby && leader == null) {
                         long claim = Math.max(epoch, highestPeerEpoch(states)) + 1;
-                        serveAsLeader(claim);
+                        long reachable = 1 + states.stream().filter(s -> s.role() != null).count();
+                        if (voterCount() >= 3 && reachable < majority()) {
+                            // No quorum (e.g. just stepped down): wait as a
+                            // standby (listener up) until a majority is reachable.
+                            standbyLoop(null);
+                        } else {
+                            serveAsLeader(claim);
+                        }
                     } else if (leader != null && leader.epoch() > epoch) {
                         epoch = leader.epoch();
                         persistEpoch(epoch);
@@ -214,11 +221,42 @@ public final class FailoverService implements AutoCloseable {
         }
     }
 
+    private int voterCount() {
+        return peers.size() + 1;
+    }
+
+    private int majority() {
+        return voterCount() / 2 + 1;
+    }
+
+    /**
+     * Starts the election-only standby listener (quorum probes reach this
+     * node even before promotion). Record ops are refused by the server
+     * while its role is {@code standby}; clients fence past it.
+     */
+    private void ensureStandbyListener() {
+        if (server != null || !running) {
+            return;
+        }
+        try {
+            CentralServer listener = new CentralServer(local, bind, port,
+                    token.isBlank() ? null : token, serverTls, allowPlaintext);
+            listener.setElection("standby", epoch);
+            listener.start();
+            server = listener;
+            Logs.log("Centralized standby listening for election probes on "
+                    + bind.getHostAddress() + ":" + listener.port());
+        } catch (IOException | RuntimeException failure) {
+            Logs.error("Centralized standby listener failed to start (retrying)", failure);
+        }
+    }
+
     private void standbyLoop(PeerState knownLeader) throws IOException {
         role = "standby";
         long lastContact = System.currentTimeMillis();
         long lastKnownEpoch = knownLeader != null ? knownLeader.epoch() : epoch;
         while (running) {
+            ensureStandbyListener();
             boolean contacted = replicateOnce();
             if (contacted) {
                 lastContact = System.currentTimeMillis();
@@ -240,6 +278,29 @@ public final class FailoverService implements AutoCloseable {
                 return;
             }
             if (System.currentTimeMillis() - lastContact > timeoutMillis) {
+                if (voterCount() >= 3) {
+                    // Quorum gate (G5b): a minority-side standby must not
+                    // promote during a partition, and must adopt a live
+                    // leader found by the same probe round.
+                    List<PeerState> states = probePeers();
+                    PeerState liveLeader = highestLeader(states);
+                    if (liveLeader != null && liveLeader.epoch() >= lastKnownEpoch) {
+                        lastKnownEpoch = Math.max(lastKnownEpoch, liveLeader.epoch());
+                        closeSource();
+                        lastContact = System.currentTimeMillis();
+                        sleepInterval();
+                        continue;
+                    }
+                    long reachable = 1 + states.stream().filter(s -> s.role() != null).count();
+                    if (reachable < majority()) {
+                        Logs.log("Centralized standby deferring promotion: only "
+                                + reachable + "/" + voterCount() + " voters reachable (need "
+                                + majority() + ").");
+                        lastContact = System.currentTimeMillis();
+                        sleepInterval();
+                        continue;
+                    }
+                }
                 long claim = Math.max(lastKnownEpoch, epoch) + 1;
                 Logs.log("Centralized standby promoting itself (epoch " + claim
                         + ") after " + timeoutMillis + " ms without leader contact.");
@@ -256,16 +317,23 @@ public final class FailoverService implements AutoCloseable {
         if (!running) {
             return;
         }
-        CentralServer candidate = new CentralServer(local, bind, port, token.isBlank() ? null : token,
-                serverTls, allowPlaintext);
-        // Persist the effective (monotonic) epoch BEFORE binding: clients
-        // hello-ing the moment the socket accepts must fence at the served
-        // epoch, and the on-disk epoch must never lag writes accepted at
-        // that epoch. A failed bind burns one epoch number per retry cycle;
-        // that is harmless (epochs only need monotonicity).
+        // Reuse the election-only standby listener when present: flipping
+        // its role to leader avoids a rebind (and a second instance-lock
+        // acquisition on the same data directory).
+        CentralServer candidate = server;
+        if (candidate == null) {
+            candidate = new CentralServer(local, bind, port, token.isBlank() ? null : token,
+                    serverTls, allowPlaintext);
+        }
+        // Persist the effective (monotonic) epoch BEFORE serving
+        // records: clients hello-ing must fence at the served epoch, and
+        // the on-disk epoch must never lag writes accepted at that epoch.
+        // A failed bind burns one epoch number per retry cycle; harmless.
         claimEpoch = persistEpoch(claimEpoch);
         candidate.setElection("leader", claimEpoch);
-        candidate.start();
+        if (candidate != server) {
+            candidate.start();
+        }
         server = candidate;
         epoch = claimEpoch;
         role = "leader";
@@ -274,13 +342,19 @@ public final class FailoverService implements AutoCloseable {
         try {
             long maxPeerEpoch = claimEpoch;
             String ownEndpoint = endpointKey(bind, candidate.port());
+            long quorumLostSince = 0;
             while (running) {
                 sleepInterval();
                 // Compare against ALL peer leaders: with >=3 equal-epoch
                 // claimants, comparing only the first-listed peer can leave
                 // two leaders standing forever.
+                List<PeerState> states = probePeers();
                 PeerState winner = null;
-                for (PeerState peer : probePeers()) {
+                long reachable = 1;
+                for (PeerState peer : states) {
+                    if (peer.role() != null) {
+                        reachable++;
+                    }
                     if (!"leader".equals(peer.role())) {
                         continue;
                     }
@@ -298,6 +372,27 @@ public final class FailoverService implements AutoCloseable {
                     epoch = maxPeerEpoch;
                     persistEpoch(epoch);
                     break;
+                }
+                // Quorum lease (G5b, >=3 voters only): a leader that cannot
+                // reach a majority for a full timeout window steps down, so
+                // a partitioned ex-leader stops accepting writes and the
+                // majority side's standby takes over cleanly.
+                if (voterCount() >= 3) {
+                    if (reachable < majority()) {
+                        long now = System.currentTimeMillis();
+                        if (quorumLostSince == 0) {
+                            quorumLostSince = now;
+                        } else if (now - quorumLostSince > timeoutMillis) {
+                            Logs.log("Centralized leader stepping down: quorum lost (reachable "
+                                    + reachable + "/" + voterCount() + ") for over "
+                                    + timeoutMillis + " ms.");
+                            epoch = maxPeerEpoch;
+                            persistEpoch(epoch);
+                            break;
+                        }
+                    } else {
+                        quorumLostSince = 0;
+                    }
                 }
             }
         } finally {
@@ -380,25 +475,66 @@ public final class FailoverService implements AutoCloseable {
         List<PeerState> states = new ArrayList<>();
         int probeTimeout = (int) Math.min(10_000, Math.max(1_500, intervalMillis * 4));
         for (InetSocketAddress peer : peers) {
-            try (RemoteRecordStore probe = new RemoteRecordStore(List.of(peer), nodeId + "-probe",
-                    probeTimeout, token, clientTls)) {
-                String peerRole = "leader";
-                long peerEpoch = 0;
-                try {
-                    JsonNode body = probe.election();
-                    if (body != null && !body.isNull()) {
-                        peerRole = body.path("role").asText("leader");
-                        peerEpoch = body.path("epoch").asLong(0);
-                    }
-                } catch (IOException ignored) {
-                    // Pre-election master: hello succeeded, so it serves as leader epoch 0.
-                }
-                states.add(new PeerState(peer, peerRole, peerEpoch));
-            } catch (IOException | RuntimeException unreachable) {
-                states.add(new PeerState(peer, null, -1));
-            }
+            states.add(probePeer(peer, probeTimeout));
         }
         return states;
+    }
+
+    /**
+     * Raw hello probe: returns the peer's election role/epoch from the
+     * hello body for leaders AND standby listeners alike (a full
+     * {@link RemoteRecordStore} connect would refuse standby-role peers
+     * at fencing, making quorum reachability invisible). Old masters
+     * answer hello with a null body -> leader/epoch 0.
+     */
+    private PeerState probePeer(InetSocketAddress peer, int timeoutMillis) {
+        java.net.Socket socket = null;
+        try {
+            socket = clientTls != null ? clientTls.createSocket() : new java.net.Socket();
+            socket.connect(peer, timeoutMillis);
+            if (socket instanceof javax.net.ssl.SSLSocket ssl) {
+                ssl.startHandshake();
+            }
+            socket.setSoTimeout(timeoutMillis);
+            var hello = PROBE_MAPPER.createObjectNode();
+            hello.put("v", 1);
+            hello.put("op", "hello");
+            hello.put("nodeId", nodeId + "-probe");
+            hello.put("tokenHash", RemoteRecordStore.sha256Hex(token));
+            java.io.BufferedWriter out = new java.io.BufferedWriter(
+                    new java.io.OutputStreamWriter(socket.getOutputStream(), java.nio.charset.StandardCharsets.UTF_8));
+            // Compact single-line JSON: the server reads one line per message
+            // (Storage's mapper is INDENT_OUTPUT and would break framing).
+            out.write(PROBE_MAPPER.writeValueAsString(hello));
+            out.newLine();
+            out.flush();
+            java.io.BufferedReader in = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(socket.getInputStream(), java.nio.charset.StandardCharsets.UTF_8));
+            String line = in.readLine();
+            if (line == null) {
+                return new PeerState(peer, null, -1);
+            }
+            JsonNode response = PROBE_MAPPER.readTree(line);
+            if (!response.path("ok").asBoolean(false)) {
+                return new PeerState(peer, null, -1);
+            }
+            JsonNode body = response.get("body");
+            String peerRole = body == null || body.isNull()
+                    ? "leader" : body.path("role").asText("leader");
+            long peerEpoch = body == null || body.isNull()
+                    ? 0 : body.path("epoch").asLong(0);
+            return new PeerState(peer, peerRole, peerEpoch);
+        } catch (IOException | RuntimeException unreachable) {
+            return new PeerState(peer, null, -1);
+        } finally {
+            if (socket != null) {
+                try {
+                    socket.close();
+                } catch (IOException ignored) {
+                    // Closing anyway.
+                }
+            }
+        }
     }
 
     private static PeerState highestLeader(List<PeerState> states) {
@@ -418,6 +554,9 @@ public final class FailoverService implements AutoCloseable {
         }
         return best;
     }
+
+    private static final com.fasterxml.jackson.databind.ObjectMapper PROBE_MAPPER =
+            new com.fasterxml.jackson.databind.ObjectMapper();
 
     private long loadEpoch() {
         try {
