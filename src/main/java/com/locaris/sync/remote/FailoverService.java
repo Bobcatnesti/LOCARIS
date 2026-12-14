@@ -102,7 +102,7 @@ public final class FailoverService implements AutoCloseable {
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             service.close();
             try {
-                service.thread.join(12_000);
+                service.thread.join(30_000);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
@@ -117,6 +117,8 @@ public final class FailoverService implements AutoCloseable {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         } finally {
+            // Clear the interrupt flag so close()'s join can actually wait.
+            Thread.interrupted();
             service.close();
         }
     }
@@ -144,7 +146,7 @@ public final class FailoverService implements AutoCloseable {
         if (worker != null) {
             worker.interrupt();
             try {
-                worker.join(12_000);
+                worker.join(30_000);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
@@ -178,7 +180,6 @@ public final class FailoverService implements AutoCloseable {
                     PeerState leader = highestLeader(states);
                     if (!startAsStandby && leader == null) {
                         long claim = Math.max(epoch, highestPeerEpoch(states)) + 1;
-                        persistEpoch(claim);
                         serveAsLeader(claim);
                     } else if (leader != null && leader.epoch() > epoch) {
                         epoch = leader.epoch();
@@ -239,7 +240,6 @@ public final class FailoverService implements AutoCloseable {
                 Logs.log("Centralized standby promoting itself (epoch " + claim
                         + ") after " + timeoutMillis + " ms without leader contact.");
                 epoch = claim;
-                persistEpoch(claim);
                 closeSource();
                 serveAsLeader(claim);
                 return;
@@ -252,11 +252,14 @@ public final class FailoverService implements AutoCloseable {
         if (!running) {
             return;
         }
-        persistEpoch(claimEpoch);
         CentralServer candidate = new CentralServer(local, bind, port, token.isBlank() ? null : token,
                 serverTls, allowPlaintext);
         candidate.setElection("leader", claimEpoch);
         candidate.start();
+        // Persist only after a successful bind (failed binds must not burn
+        // epochs), and serve the monotonic persisted value, never a lower claim.
+        claimEpoch = persistEpoch(claimEpoch);
+        candidate.setElection("leader", claimEpoch);
         server = candidate;
         epoch = claimEpoch;
         role = "leader";
@@ -264,21 +267,28 @@ public final class FailoverService implements AutoCloseable {
                 + bind.getHostAddress() + ":" + candidate.port());
         try {
             long maxPeerEpoch = claimEpoch;
-            String ownEndpoint = bind.getHostAddress() + ":" + candidate.port();
+            String ownEndpoint = endpointKey(bind, candidate.port());
             while (running) {
                 sleepInterval();
-                PeerState leader = highestLeader(probePeers());
-                if (leader != null) {
-                    maxPeerEpoch = Math.max(maxPeerEpoch, leader.epoch());
+                // Compare against ALL peer leaders: with >=3 equal-epoch
+                // claimants, comparing only the first-listed peer can leave
+                // two leaders standing forever.
+                PeerState winner = null;
+                for (PeerState peer : probePeers()) {
+                    if (!"leader".equals(peer.role())) {
+                        continue;
+                    }
+                    maxPeerEpoch = Math.max(maxPeerEpoch, peer.epoch());
+                    if (peer.epoch() > claimEpoch
+                            || (peer.epoch() == claimEpoch
+                            && endpointKey(peer.endpoint()).compareTo(ownEndpoint) > 0)) {
+                        winner = peer;
+                        break;
+                    }
                 }
-                // Step down for a higher epoch, or deterministically for an
-                // equal epoch held by the lexicographically greater endpoint
-                // (two partitioned claimants must converge on one leader).
-                if (leader != null && (leader.epoch() > claimEpoch
-                        || (leader.epoch() == claimEpoch
-                        && endpoint(leader.endpoint()).compareTo(ownEndpoint) > 0))) {
+                if (winner != null) {
                     Logs.log("Centralized leader stepping down: peer leader "
-                            + endpoint(leader.endpoint()) + " epoch-holder wins.");
+                            + endpoint(winner.endpoint()) + " epoch-holder wins.");
                     epoch = maxPeerEpoch;
                     persistEpoch(epoch);
                     break;
@@ -317,6 +327,9 @@ public final class FailoverService implements AutoCloseable {
             // expose a torn set — documented bound).
             java.util.Map<String, String> preStamps = new java.util.HashMap<>();
             for (String file : RECORD_FILES) {
+                if (!running) {
+                    return false;
+                }
                 String remoteStamp = current.recordStamp(file);
                 if (remoteStamp == null) {
                     closeSource();
@@ -409,8 +422,8 @@ public final class FailoverService implements AutoCloseable {
         }
     }
 
-    private void persistEpoch(long value) {
-        // Monotonic: never regress below what a previous boot persisted.
+    /** Persists {@code value} monotonically (never below the loaded epoch); returns the served value. */
+    private long persistEpoch(long value) {
         long target = Math.max(value, loadEpoch());
         epoch = target;
         try {
@@ -421,6 +434,24 @@ public final class FailoverService implements AutoCloseable {
         } catch (IOException | RuntimeException failure) {
             Logs.error("Centralized election epoch persist failed", failure);
         }
+        return target;
+    }
+
+    /** Numeric endpoint key ({@code resolvedIP:port}) for deterministic tie-breaks across name forms. */
+    static String endpointKey(InetSocketAddress address) {
+        try {
+            java.net.InetAddress resolved = address.getAddress();
+            if (resolved != null) {
+                return resolved.getHostAddress() + ":" + address.getPort();
+            }
+        } catch (RuntimeException unresolved) {
+            // Fall through to the textual form.
+        }
+        return endpoint(address);
+    }
+
+    static String endpointKey(InetAddress bindAddress, int port) {
+        return bindAddress.getHostAddress() + ":" + port;
     }
 
     private void closeSource() {

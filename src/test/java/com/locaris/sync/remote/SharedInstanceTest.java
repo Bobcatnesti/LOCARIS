@@ -51,6 +51,15 @@ class SharedInstanceTest {
     }
 
     @Test
+    void compositeLifecycleToleratesNullParts() throws Exception {
+        java.util.concurrent.atomic.AtomicBoolean firstClosed = new java.util.concurrent.atomic.AtomicBoolean();
+        SharedOwner.composite(() -> firstClosed.set(true), null).close();
+        assertTrue(firstClosed.get());
+        SharedOwner.composite(null, () -> firstClosed.set(true)).close();
+        SharedOwner.composite(null, null).close();
+    }
+
+    @Test
     void blankOwnerTokenFileIsRegenerated() throws Exception {
         Path dir = root.resolve("blank-token");
         java.nio.file.Files.createDirectories(dir.resolve("config"));

@@ -323,7 +323,7 @@ Decentralized mode (`LOCARIS_MODE=decentralized`) is implemented with JGit (Java
 
 ### Verification
 
-The test suite (180 tests) covers JSON persistence after reopening storage, identity/roles and doctor verification, role capabilities and scoped reads, clinical own-scope circulation, policy configuration, the missing-folder lifecycle and reminders, the request queue and reservations, Code 128 barcode labels, the six-month archive schedule, shelf capacity boundaries and dashboard counts, authorization, legacy migration, and TUI model interaction. `mvn clean verify` passes on Java 21 (see [docs/TEST_REPORT.md](docs/TEST_REPORT.md)).
+The test suite (182 tests) covers JSON persistence after reopening storage, identity/roles and doctor verification, role capabilities and scoped reads, clinical own-scope circulation, policy configuration, the missing-folder lifecycle and reminders, the request queue and reservations, Code 128 barcode labels, the six-month archive schedule, shelf capacity boundaries and dashboard counts, authorization, legacy migration, and TUI model interaction. `mvn clean verify` passes on Java 21 (see [docs/TEST_REPORT.md](docs/TEST_REPORT.md)).
 
 ## Documentation
 

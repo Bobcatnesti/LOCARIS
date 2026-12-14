@@ -69,6 +69,18 @@ class CentralizedStoreTest {
             assertTrue(masterStorage.readEvents().stream()
                     .anyMatch(event -> "CENTRALIZED_TEST".equals(event.path("action").asText())));
 
+            // Batch appends land as one batch on the master.
+            client.appendEvents(List.of(
+                    Map.of("action", "BATCH_ONE", "actor", "client-1",
+                            "timestamp", Instant.now().toString()),
+                    Map.of("action", "BATCH_TWO", "actor", "client-1",
+                            "timestamp", Instant.now().toString())));
+            java.util.List<String> actions = masterStorage.readEvents().stream()
+                    .map(event -> event.path("action").asText()).toList();
+            int batchOne = actions.indexOf("BATCH_ONE");
+            assertTrue(batchOne >= 0 && actions.get(batchOne + 1).equals("BATCH_TWO"),
+                    "batch events must land consecutively: " + actions);
+
             // Stamp exists and changes after a differently-sized write.
             String stamp1 = client.recordStamp(Storage.EMPLOYEES);
             assertNotNull(stamp1);

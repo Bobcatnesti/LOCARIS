@@ -142,6 +142,7 @@ public final class RemoteRecordStore implements RecordStore, SyncStatusProvider,
     private void connectLocked() throws IOException {
         List<InetSocketAddress> options = candidates.get();
         if (options == null || options.isEmpty()) {
+            connectedTo = null;
             throw new IOException("No centralized master candidates configured.");
         }
         IOException lastFailure = null;

@@ -84,13 +84,15 @@ public final class SharedOwner {
                     failure = e;
                 }
             }
-            try {
-                second.close();
-            } catch (Exception e) {
-                if (failure == null) {
-                    failure = e;
-                } else {
-                    failure.addSuppressed(e);
+            if (second != null) {
+                try {
+                    second.close();
+                } catch (Exception e) {
+                    if (failure == null) {
+                        failure = e;
+                    } else {
+                        failure.addSuppressed(e);
+                    }
                 }
             }
             if (failure != null) {

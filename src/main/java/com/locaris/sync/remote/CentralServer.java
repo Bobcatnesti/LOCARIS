@@ -413,14 +413,16 @@ public final class CentralServer implements AutoCloseable {
                     if (body == null || !body.isArray()) {
                         yield errorResponse("appendEvents body must be a JSON array");
                     }
+                    java.util.List<Map<String, String>> events = new ArrayList<>();
                     for (JsonNode event : body) {
                         if (event == null || !event.isObject()) {
                             yield errorResponse("appendEvents entries must be JSON objects");
                         }
+                        events.add(stringMap(event));
                     }
-                    for (JsonNode event : body) {
-                        store.appendEvent(stringMap(event));
-                    }
+                    // Single batch call: Storage synchronizes the whole batch,
+                    // preserving the atomicity the old dispatch monitor gave.
+                    store.appendEvents(events);
                     yield ok(null);
                 }
                 case "recordStamp" -> {

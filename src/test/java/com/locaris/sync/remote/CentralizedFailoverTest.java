@@ -292,6 +292,51 @@ class CentralizedFailoverTest {
     }
 
     @Test
+    void threeEqualClaimantsConvergeToOneLeader() throws Exception {
+        int[] ports = {freePort(), freePort(), freePort()};
+        FailoverService[] services = new FailoverService[3];
+        try {
+            for (int i = 0; i < 3; i++) {
+                Storage storage = new Storage(root.resolve("tie3-" + i));
+                storage.initialize();
+                List<java.net.InetSocketAddress> peers = new java.util.ArrayList<>();
+                for (int j = 0; j < 3; j++) {
+                    if (j != i) {
+                        peers.add(endpoint(ports[j]));
+                    }
+                }
+                services[i] = new FailoverService(storage, peers,
+                        InetAddress.getLoopbackAddress(), ports[i], "", "node-" + i,
+                        null, null, true, 1_200, 150, false);
+                services[i].startAsync();
+            }
+            await("exactly one leader among three equal claimants", 30_000, () -> {
+                int leaders = 0;
+                for (FailoverService service : services) {
+                    if (service != null && service.isServingLeader()) {
+                        leaders++;
+                    }
+                }
+                return leaders == 1;
+            });
+            Thread.sleep(1_200);
+            int leaders = 0;
+            for (FailoverService service : services) {
+                if (service != null && service.isServingLeader()) {
+                    leaders++;
+                }
+            }
+            assertEquals(1, leaders, "three equal claimants must converge to one serving leader");
+        } finally {
+            for (FailoverService service : services) {
+                if (service != null) {
+                    service.close();
+                }
+            }
+        }
+    }
+
+    @Test
     void failoverConfigParsing() {
         assertEquals("standby", Config.parseCentralizedRole("standby"));
         assertThrows(IllegalArgumentException.class, () -> Config.parseCentralizedRole("boss"));
