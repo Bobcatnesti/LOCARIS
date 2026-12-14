@@ -46,8 +46,17 @@ public final class SharedOwner {
         String token = loadOrCreateToken(dataDirectory);
         CentralServer server = new CentralServer(store, null, InetAddress.getLoopbackAddress(), 0,
                 token, null, true, false);
-        server.start();
-        writeEndpoint(dataDirectory, server.port());
+        try {
+            server.start();
+            writeEndpoint(dataDirectory, server.port());
+        } catch (IOException | RuntimeException failure) {
+            try {
+                server.close();
+            } catch (RuntimeException closeFailure) {
+                failure.addSuppressed(closeFailure);
+            }
+            throw failure;
+        }
         Logs.log("Shared owner serving loopback 127.0.0.1:" + server.port()
                 + " for data directory " + dataDirectory);
         return server;
@@ -102,12 +111,29 @@ public final class SharedOwner {
         Path file = tokenFile(dataDirectory);
         Files.createDirectories(file.getParent());
         String token = UUID.randomUUID().toString();
+        // Owner-only writer (under the instance lock): CREATE_NEW normally,
+        // but a blank leftover file (crash between create and write) is
+        // regenerated instead of wedging every future owner.
+        if (Files.isRegularFile(file)) {
+            Files.writeString(file, token, StandardOpenOption.CREATE,
+                    StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING);
+            return token;
+        }
         try {
             Files.writeString(file, token, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
             return token;
         } catch (java.nio.file.FileAlreadyExistsException raced) {
             return readToken(dataDirectory)
-                    .orElseThrow(() -> new IOException("Shared owner token unreadable: " + file));
+                    .filter(present -> !present.isEmpty())
+                    .orElseGet(() -> {
+                        try {
+                            Files.writeString(file, token, StandardOpenOption.CREATE,
+                                    StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING);
+                            return token;
+                        } catch (IOException rewrite) {
+                            throw new IllegalStateException("Shared owner token unreadable: " + file, rewrite);
+                        }
+                    });
         }
     }
 

@@ -58,7 +58,7 @@ public class Main {
             String message = "LOCARIS could not start: "
                     + (e.getMessage() == null || e.getMessage().isBlank() ? e.getClass().getSimpleName() : e.getMessage());
             System.err.println(message);
-            if (System.console() == null) {
+            if (!com.locaris.modules.LocarisApplication.hasInteractiveTerminal()) {
                 // No terminal to show the message on (e.g. double-clicked
                 // jar): surface it as a desktop dialog instead. Skipped
                 // automatically in headless environments (CI, services).

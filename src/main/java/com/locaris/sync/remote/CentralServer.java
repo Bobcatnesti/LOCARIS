@@ -371,7 +371,12 @@ public final class CentralServer implements AutoCloseable {
         if (request.path("v").asInt(0) != 1) {
             return errorResponse("unsupported protocol version (expected v=1)");
         }
-        synchronized (store) {
+        // No store-wide monitor here: Storage operations synchronize
+        // internally per call, and holding this store's monitor across a
+        // dispatch would make attached shared-owner clients block behind
+        // the owner's whole JGit sync cycle (which holds the same monitor
+        // on this store) for network-length durations.
+        {
             String op = request.path("op").asText("");
             return switch (op) {
                 case "hello", "ping", "election" -> ok(electionBody());

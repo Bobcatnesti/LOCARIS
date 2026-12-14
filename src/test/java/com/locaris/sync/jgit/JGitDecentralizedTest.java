@@ -205,6 +205,22 @@ class JGitDecentralizedTest {
     }
 
     @Test
+    void sharedOwnerFilesAreGitignored() throws Exception {
+        ModeStores.Composed local = node("node-owner-files", "node-owner-files", "");
+        try {
+            String gitignore = Files.readString(root.resolve("node-owner-files/.gitignore"));
+            assertTrue(gitignore.contains("owner.json"),
+                    "owner endpoint must never be committed: " + gitignore);
+            assertTrue(gitignore.contains("config/owner-token.txt"),
+                    "owner token must never be committed: " + gitignore);
+        } finally {
+            if (local.syncLifecycle() != null) {
+                local.syncLifecycle().close();
+            }
+        }
+    }
+
+    @Test
     void localOnlyModeCommitsWithoutRemote() throws Exception {
         ModeStores.Composed local = node("node-local", "node-local", "");
         try {

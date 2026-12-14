@@ -119,7 +119,8 @@ public final class JGitMode {
     private static void writeGitignore(Path dataDir) throws IOException {
         Path gitignore = dataDir.resolve(".gitignore");
         List<String> required = List.of(
-                "locaris.lock", "logs/", "labels/", "backups/", "*.migrated", ".env", ".env.*");
+                "locaris.lock", "logs/", "labels/", "backups/", "*.migrated", ".env", ".env.*",
+                "owner.json", "config/owner-token.txt");
         if (Files.notExists(gitignore)) {
             Files.writeString(gitignore, String.join("\n", required) + "\n");
             return;

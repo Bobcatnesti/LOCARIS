@@ -115,11 +115,26 @@ public final class LocarisApplication implements AutoCloseable {
                 : tryAcquireSingleInstanceLock(config.dataDirectory());
         boolean owner = lock != null && !centralized;
         ModeStores.Composed composed = null;
+        AutoCloseable lifecycle = null;
         try {
             Clock clock = Clock.systemDefaultZone();
-            composed = owner || centralized
-                    ? ModeStores.create(config)
-                    : SharedOwner.clientComposed(config);
+            if (owner || centralized) {
+                composed = ModeStores.create(config);
+            } else {
+                try {
+                    composed = SharedOwner.clientComposed(config);
+                } catch (IOException attachFailure) {
+                    // Owner died before publishing its endpoint: take over
+                    // as owner instead of failing a starter that can serve.
+                    InstanceLock takeover = tryAcquireSingleInstanceLock(config.dataDirectory());
+                    if (takeover == null) {
+                        throw attachFailure;
+                    }
+                    lock = takeover;
+                    owner = true;
+                    composed = ModeStores.create(config);
+                }
+            }
             RecordStore storage = composed.store();
             if (composed.localStorage() != null) {
                 composed.localStorage().initialize();
@@ -165,10 +180,12 @@ public final class LocarisApplication implements AutoCloseable {
             // Owner: publish the loopback endpoint last (after seeding and
             // scheduled sync start), so attached instances never observe
             // half-initialized state.
-            AutoCloseable lifecycle = composed.syncLifecycle();
+            lifecycle = composed.syncLifecycle();
             if (owner && composed.localStorage() != null) {
                 CentralServer ownerServer = SharedOwner.startOwner(composed.store(), config.dataDirectory());
-                lifecycle = SharedOwner.composite(lifecycle, ownerServer);
+                // Stop accepting attached writes BEFORE the sync lifecycle's
+                // final commit, so the closing commit captures them.
+                lifecycle = SharedOwner.composite(ownerServer, lifecycle);
             }
             BarcodeService barcodes = new BarcodeService(config.dataDirectory(), archive);
             missing.applyLifecycle();
@@ -191,9 +208,11 @@ public final class LocarisApplication implements AutoCloseable {
         } catch (IOException | RuntimeException | Error failure) {
             // Release the lock on any startup failure after acquisition;
             // otherwise an in-JVM caller stays locked out until GC/exit.
-            if (composed != null && composed.syncLifecycle() != null) {
+            AutoCloseable toClose = lifecycle != null ? lifecycle
+                    : (composed == null ? null : composed.syncLifecycle());
+            if (toClose != null) {
                 try {
-                    composed.syncLifecycle().close();
+                    toClose.close();
                 } catch (Exception closeFailure) {
                     failure.addSuppressed(closeFailure);
                 }
@@ -301,8 +320,13 @@ public final class LocarisApplication implements AutoCloseable {
      */
     public static boolean hasInteractiveTerminal() {
         return System.console() != null
-                || System.getenv("WT_SESSION") != null
-                || System.getenv("TERM_PROGRAM") != null;
+                || nonBlankEnv("WT_SESSION")
+                || nonBlankEnv("TERM_PROGRAM");
+    }
+
+    private static boolean nonBlankEnv(String name) {
+        String value = System.getenv(name);
+        return value != null && !value.isBlank();
     }
 
     /** Shared no-terminal refusal text (Main checks early, before any seeding). */

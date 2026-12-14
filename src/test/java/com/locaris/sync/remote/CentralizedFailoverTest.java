@@ -208,6 +208,90 @@ class CentralizedFailoverTest {
     }
 
     @Test
+    void leaderClaimIsPersistedAndEpochNeverRegresses() throws Exception {
+        // Initial claim persists immediately.
+        Path dirA = root.resolve("persist-a");
+        Storage storageA = new Storage(dirA);
+        storageA.initialize();
+        FailoverService solo = new FailoverService(storageA, List.of(),
+                InetAddress.getLoopbackAddress(), freePort(), "", "solo", null, null, true,
+                1_200, 150, false);
+        try {
+            solo.startAsync();
+            await("solo leader serving", 10_000, solo::isServingLeader);
+            var electionNode = storageA.readJson(storageA.resolvePath("config", "election.json"));
+            assertEquals(1, electionNode.path("epoch").asLong(),
+                    "initial leader claim must be persisted, not just in memory");
+        } finally {
+            solo.close();
+        }
+
+        // A standby loaded with a higher persisted epoch promotes ABOVE it,
+        // never below (regression would make fenced clients refuse it forever).
+        int portA = freePort();
+        int portB = freePort();
+        Storage leaderStorage = new Storage(root.resolve("regress-a"));
+        leaderStorage.initialize();
+        Storage standbyStorage = new Storage(root.resolve("regress-b"));
+        standbyStorage.initialize();
+        var preset = standbyStorage.mapper().createObjectNode();
+        preset.put("epoch", 5);
+        standbyStorage.writeJson(standbyStorage.resolvePath("config", "election.json"), preset);
+
+        FailoverService leader = new FailoverService(leaderStorage, List.of(endpoint(portB)),
+                InetAddress.getLoopbackAddress(), portA, "", "node-a", null, null, true,
+                1_200, 150, false);
+        FailoverService standby = new FailoverService(standbyStorage, List.of(endpoint(portA)),
+                InetAddress.getLoopbackAddress(), portB, "", "node-b", null, null, true,
+                1_200, 150, true);
+        try {
+            leader.startAsync();
+            standby.startAsync();
+            await("leader serving at epoch 1", 10_000, leader::isServingLeader);
+            leader.close();
+            await("standby promoted above its persisted epoch", 20_000, standby::isServingLeader);
+            assertEquals(6, standby.currentEpoch(),
+                    "promotion must exceed both the leader epoch and the persisted epoch");
+            var persisted = standbyStorage.readJson(
+                    standbyStorage.resolvePath("config", "election.json"));
+            assertEquals(6, persisted.path("epoch").asLong());
+        } finally {
+            leader.close();
+            standby.close();
+        }
+    }
+
+    @Test
+    void equalEpochClaimantsConvergeToOneLeader() throws Exception {
+        int portA = freePort();
+        int portB = freePort();
+        Storage storageA = new Storage(root.resolve("tie-a"));
+        storageA.initialize();
+        Storage storageB = new Storage(root.resolve("tie-b"));
+        storageB.initialize();
+        FailoverService a = new FailoverService(storageA, List.of(endpoint(portB)),
+                InetAddress.getLoopbackAddress(), portA, "", "node-a", null, null, true,
+                1_200, 150, false);
+        FailoverService b = new FailoverService(storageB, List.of(endpoint(portA)),
+                InetAddress.getLoopbackAddress(), portB, "", "node-b", null, null, true,
+                1_200, 150, false);
+        try {
+            a.startAsync();
+            b.startAsync();
+            await("exactly one leader after tie-break", 25_000, () -> {
+                int leaders = (a.isServingLeader() ? 1 : 0) + (b.isServingLeader() ? 1 : 0);
+                return leaders == 1;
+            });
+            Thread.sleep(1_200);
+            int leaders = (a.isServingLeader() ? 1 : 0) + (b.isServingLeader() ? 1 : 0);
+            assertEquals(1, leaders, "equal-epoch split-brain must converge to one serving leader");
+        } finally {
+            a.close();
+            b.close();
+        }
+    }
+
+    @Test
     void failoverConfigParsing() {
         assertEquals("standby", Config.parseCentralizedRole("standby"));
         assertThrows(IllegalArgumentException.class, () -> Config.parseCentralizedRole("boss"));
@@ -218,6 +302,11 @@ class CentralizedFailoverTest {
         assertThrows(IllegalArgumentException.class, () -> Config.parseMasterHosts("10.0.0.1:x"));
         assertEquals(5_000, Config.parsePositiveLong("", 5_000, "X"));
         assertThrows(IllegalArgumentException.class, () -> Config.parsePositiveLong("0", 5_000, "X"));
+        assertThrows(IllegalArgumentException.class, () -> Config.parseMasterHosts("[]:6403"));
+        assertThrows(IllegalArgumentException.class, () -> Config.parseMasterHosts("ho st:6403"));
+        assertEquals(List.of("host.example:6403"), Config.parseMasterHosts("host.example: 6403"));
+        assertThrows(IllegalArgumentException.class,
+                () -> Config.parsePositiveLong("999999999", 1_000, 60_000, "X"));
 
         Config config = new Config(env -> switch (env) {
             case "LOCARIS_MASTER_HOSTS" -> "127.0.0.1:7001,127.0.0.1:7002";

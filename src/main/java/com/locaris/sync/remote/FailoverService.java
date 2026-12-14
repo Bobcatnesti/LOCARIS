@@ -80,10 +80,10 @@ public final class FailoverService implements AutoCloseable {
                 : CentralServer.serverTlsFactory(Path.of(config.tlsKeystore), config.tlsKeystorePassword);
         javax.net.ssl.SSLSocketFactory clientTls = config.tlsTruststore.isBlank() ? null
                 : RemoteRecordStore.clientTlsFactory(Path.of(config.tlsTruststore), config.tlsTruststorePassword);
-        String self = config.nodeIp + ":" + config.nodePort;
+        InetSocketAddress self = new InetSocketAddress(config.nodeIp, config.nodePort);
         List<InetSocketAddress> peers = new ArrayList<>();
         for (InetSocketAddress candidate : config.masterCandidates()) {
-            if (!endpoint(candidate).equalsIgnoreCase(self)) {
+            if (!sameEndpoint(candidate, self)) {
                 peers.add(candidate);
             }
         }
@@ -101,6 +101,11 @@ public final class FailoverService implements AutoCloseable {
         service.startAsync();
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             service.close();
+            try {
+                service.thread.join(12_000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
             try {
                 storage.backup();
             } catch (IOException backupFailure) {
@@ -138,6 +143,11 @@ public final class FailoverService implements AutoCloseable {
         Thread worker = thread;
         if (worker != null) {
             worker.interrupt();
+            try {
+                worker.join(12_000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
 
@@ -163,24 +173,31 @@ public final class FailoverService implements AutoCloseable {
         epoch = loadEpoch();
         try {
             while (running) {
-                List<PeerState> states = probePeers();
-                PeerState leader = highestLeader(states);
-                if (!startAsStandby && leader == null) {
-                    long claim = Math.max(epoch, highestPeerEpoch(states)) + 1;
-                    serveAsLeader(claim);
-                } else if (leader != null && leader.epoch() > epoch) {
-                    epoch = leader.epoch();
-                    standbyLoop(leader);
-                } else {
-                    standbyLoop(leader);
+                try {
+                    List<PeerState> states = probePeers();
+                    PeerState leader = highestLeader(states);
+                    if (!startAsStandby && leader == null) {
+                        long claim = Math.max(epoch, highestPeerEpoch(states)) + 1;
+                        persistEpoch(claim);
+                        serveAsLeader(claim);
+                    } else if (leader != null && leader.epoch() > epoch) {
+                        epoch = leader.epoch();
+                        persistEpoch(epoch);
+                        standbyLoop(leader);
+                    } else {
+                        standbyLoop(leader);
+                    }
+                } catch (IOException | RuntimeException failure) {
+                    // A failed bind/probe must never kill election: log,
+                    // settle, and re-decide next cycle (the peer occupying
+                    // our port will typically show up as leader -> standby).
+                    Logs.error("Centralized failover cycle failed; retrying", failure);
                 }
                 if (!running) {
                     break;
                 }
                 sleepInterval();
             }
-        } catch (IOException failure) {
-            Logs.error("Centralized failover loop failed", failure);
         } finally {
             closeSource();
             CentralServer current = server;
@@ -214,8 +231,11 @@ public final class FailoverService implements AutoCloseable {
                     }
                 }
             }
+            if (!running) {
+                return;
+            }
             if (System.currentTimeMillis() - lastContact > timeoutMillis) {
-                long claim = lastKnownEpoch + 1;
+                long claim = Math.max(lastKnownEpoch, epoch) + 1;
                 Logs.log("Centralized standby promoting itself (epoch " + claim
                         + ") after " + timeoutMillis + " ms without leader contact.");
                 epoch = claim;
@@ -229,6 +249,10 @@ public final class FailoverService implements AutoCloseable {
     }
 
     private void serveAsLeader(long claimEpoch) throws IOException {
+        if (!running) {
+            return;
+        }
+        persistEpoch(claimEpoch);
         CentralServer candidate = new CentralServer(local, bind, port, token.isBlank() ? null : token,
                 serverTls, allowPlaintext);
         candidate.setElection("leader", claimEpoch);
@@ -240,16 +264,23 @@ public final class FailoverService implements AutoCloseable {
                 + bind.getHostAddress() + ":" + candidate.port());
         try {
             long maxPeerEpoch = claimEpoch;
+            String ownEndpoint = bind.getHostAddress() + ":" + candidate.port();
             while (running) {
                 sleepInterval();
                 PeerState leader = highestLeader(probePeers());
                 if (leader != null) {
                     maxPeerEpoch = Math.max(maxPeerEpoch, leader.epoch());
                 }
-                if (leader != null && leader.epoch() > claimEpoch) {
-                    Logs.log("Centralized leader stepping down: peer with epoch "
-                            + leader.epoch() + " reported itself leader.");
+                // Step down for a higher epoch, or deterministically for an
+                // equal epoch held by the lexicographically greater endpoint
+                // (two partitioned claimants must converge on one leader).
+                if (leader != null && (leader.epoch() > claimEpoch
+                        || (leader.epoch() == claimEpoch
+                        && endpoint(leader.endpoint()).compareTo(ownEndpoint) > 0))) {
+                    Logs.log("Centralized leader stepping down: peer leader "
+                            + endpoint(leader.endpoint()) + " epoch-holder wins.");
                     epoch = maxPeerEpoch;
+                    persistEpoch(epoch);
                     break;
                 }
             }
@@ -278,17 +309,34 @@ public final class FailoverService implements AutoCloseable {
                         probeTimeout, token, clientTls);
                 source = current;
             }
+            // Two-phase pass: snapshot leader stamps, copy changed files,
+            // then only remember stamps that did not move during the pass.
+            // A leader compound write landing mid-pass leaves the file
+            // unmarked, so the next pass re-copies it (self-healing while
+            // the leader lives; a promotion inside that window can still
+            // expose a torn set — documented bound).
+            java.util.Map<String, String> preStamps = new java.util.HashMap<>();
             for (String file : RECORD_FILES) {
                 String remoteStamp = current.recordStamp(file);
                 if (remoteStamp == null) {
                     closeSource();
                     return false;
                 }
+                preStamps.put(file, remoteStamp);
                 // Stamps are per-directory (mtime|size), so cross-directory
                 // comparison never matches; remember last-seen remote stamps.
                 if (!remoteStamp.equals(lastRemoteStamps.get(file))) {
                     local.writeList(file, current.readList(file, JsonNode.class));
-                    lastRemoteStamps.put(file, remoteStamp);
+                }
+            }
+            for (String file : RECORD_FILES) {
+                String postStamp = current.recordStamp(file);
+                if (postStamp == null) {
+                    closeSource();
+                    return false;
+                }
+                if (postStamp.equals(preStamps.get(file))) {
+                    lastRemoteStamps.put(file, postStamp);
                 }
             }
             // Policies ride along every pass (remote pathStamp is null; the file is tiny).
@@ -362,9 +410,12 @@ public final class FailoverService implements AutoCloseable {
     }
 
     private void persistEpoch(long value) {
+        // Monotonic: never regress below what a previous boot persisted.
+        long target = Math.max(value, loadEpoch());
+        epoch = target;
         try {
             ObjectNode node = local.mapper().createObjectNode();
-            node.put("epoch", value);
+            node.put("epoch", target);
             node.put("updatedAt", java.time.Instant.now().toString());
             local.writeJson(local.resolvePath("config", ELECTION_FILE), node);
         } catch (IOException | RuntimeException failure) {
@@ -373,6 +424,8 @@ public final class FailoverService implements AutoCloseable {
     }
 
     private void closeSource() {
+        // Stamp memory is per-leader-endpoint; a new leader starts cold.
+        lastRemoteStamps.clear();
         RemoteRecordStore current = source;
         source = null;
         if (current != null) {
@@ -394,5 +447,22 @@ public final class FailoverService implements AutoCloseable {
 
     private static String endpoint(InetSocketAddress address) {
         return address.getHostString() + ":" + address.getPort();
+    }
+
+    /** Semantic endpoint equality (resolved addresses, so localhost == 127.0.0.1). */
+    static boolean sameEndpoint(InetSocketAddress a, InetSocketAddress b) {
+        if (a.getPort() != b.getPort()) {
+            return false;
+        }
+        try {
+            java.net.InetAddress addrA = a.getAddress();
+            java.net.InetAddress addrB = b.getAddress();
+            if (addrA != null && addrB != null) {
+                return addrA.equals(addrB);
+            }
+        } catch (RuntimeException unresolved) {
+            // Fall through to string comparison.
+        }
+        return endpoint(a).equalsIgnoreCase(endpoint(b));
     }
 }

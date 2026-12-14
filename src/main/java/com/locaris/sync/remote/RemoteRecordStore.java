@@ -153,6 +153,7 @@ public final class RemoteRecordStore implements RecordStore, SyncStatusProvider,
                 lastFailure = failure;
             }
         }
+        connectedTo = null;
         throw lastFailure;
     }
 
@@ -171,18 +172,10 @@ public final class RemoteRecordStore implements RecordStore, SyncStatusProvider,
                     connected.getInputStream(), StandardCharsets.UTF_8));
             BufferedWriter newOut = new BufferedWriter(new OutputStreamWriter(
                     connected.getOutputStream(), StandardCharsets.UTF_8));
-            Socket previous = this.socket;
-            this.socket = connected;
-            this.in = newIn;
-            this.out = newOut;
-            if (previous != null) {
-                try {
-                    previous.close();
-                } catch (IOException ignored) {
-                    // Replaced socket; close is best-effort.
-                }
-            }
-            JsonNode helloBody = helloLocked();
+            // Validate hello + fencing on the candidate streams BEFORE
+            // swapping them in, so a refused candidate cannot poison the
+            // connection fields the retryable-request path relies on.
+            JsonNode helloBody = helloLocked(newOut, newIn);
             String role = helloBody == null || helloBody.isNull()
                     ? "leader" : helloBody.path("role").asText("leader");
             long epoch = helloBody == null || helloBody.isNull()
@@ -196,7 +189,18 @@ public final class RemoteRecordStore implements RecordStore, SyncStatusProvider,
                         + " (epoch " + epoch + " < current " + leaderEpoch + "); refusing it.");
             }
             leaderEpoch = Math.max(leaderEpoch, epoch);
+            Socket previous = this.socket;
+            this.socket = connected;
+            this.in = newIn;
+            this.out = newOut;
             connectedTo = candidate;
+            if (previous != null) {
+                try {
+                    previous.close();
+                } catch (IOException ignored) {
+                    // Replaced socket; close is best-effort.
+                }
+            }
         } catch (IOException | RuntimeException failure) {
             try {
                 connected.close();
@@ -208,14 +212,14 @@ public final class RemoteRecordStore implements RecordStore, SyncStatusProvider,
     }
 
     /** Authentication handshake (B2): first message on every connection. Returns the hello body (role/epoch, may be null on old masters). */
-    private JsonNode helloLocked() throws IOException {
+    private JsonNode helloLocked(BufferedWriter helloOut, BufferedReader helloIn) throws IOException {
         ObjectNode hello = baseRequest("hello");
         hello.put("nodeId", nodeId);
         hello.put("tokenHash", tokenHashHex);
-        out.write(mapper.writeValueAsString(hello));
-        out.newLine();
-        out.flush();
-        String line = in.readLine();
+        helloOut.write(mapper.writeValueAsString(hello));
+        helloOut.newLine();
+        helloOut.flush();
+        String line = helloIn.readLine();
         if (line == null) {
             throw new IOException("Centralized master closed the connection during handshake.");
         }
@@ -442,6 +446,7 @@ public final class RemoteRecordStore implements RecordStore, SyncStatusProvider,
 
     @Override
     public void close() throws IOException {
+        connectedTo = null;
         // Close outside the request lock: a thread blocked in readLine
         // (holding the lock) is released by the socket close, whereas
         // synchronizing first could hang shutdown behind a silent master.

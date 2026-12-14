@@ -107,9 +107,9 @@ public final class Config {
         this.masterPort = parsePort(envTrimmed("LOCARIS_MASTER_PORT"));
         this.masterHosts = parseMasterHosts(envTrimmed("LOCARIS_MASTER_HOSTS"));
         this.failoverTimeoutMillis = parsePositiveLong(envTrimmed("LOCARIS_FAILOVER_TIMEOUT_MS"),
-                5_000, "LOCARIS_FAILOVER_TIMEOUT_MS");
+                5_000, 3_600_000, "LOCARIS_FAILOVER_TIMEOUT_MS");
         this.replicationIntervalMillis = parsePositiveLong(envTrimmed("LOCARIS_REPLICATION_INTERVAL_MS"),
-                1_000, "LOCARIS_REPLICATION_INTERVAL_MS");
+                1_000, 60_000, "LOCARIS_REPLICATION_INTERVAL_MS");
         this.masterToken = parseMasterToken(envTrimmed("LOCARIS_MASTER_TOKEN"));
         this.tlsKeystore = parseMasterToken(envTrimmed("LOCARIS_TLS_KEYSTORE"));
         this.tlsKeystorePassword = parseMasterToken(envTrimmed("LOCARIS_TLS_KEYSTORE_PASSWORD"));
@@ -206,21 +206,38 @@ public final class Config {
                 throw new IllegalArgumentException(
                         "LOCARIS_MASTER_HOSTS entries must be host:port, was: " + trimmed);
             }
-            parsePort(trimmed.substring(colon + 1));
-            hosts.add(trimmed);
+            String host = trimmed.substring(0, colon).trim();
+            boolean bracketed = host.startsWith("[");
+            if (bracketed != host.endsWith("]")) {
+                throw new IllegalArgumentException(
+                        "LOCARIS_MASTER_HOSTS IPv6 hosts must be bracketed, was: " + trimmed);
+            }
+            String bareHost = bracketed ? host.substring(1, host.length() - 1) : host;
+            if (bareHost.isBlank() || bareHost.chars().anyMatch(Character::isWhitespace)) {
+                throw new IllegalArgumentException(
+                        "LOCARIS_MASTER_HOSTS entries must have a non-blank host, was: " + trimmed);
+            }
+            int port = parsePort(trimmed.substring(colon + 1).trim());
+            hosts.add(host + ":" + port);
         }
         return List.copyOf(hosts);
     }
 
     /** Parses a positive millisecond env value; unset/blank means the default. */
     public static long parsePositiveLong(String value, long defaultValue, String envName) {
+        return parsePositiveLong(value, defaultValue, Long.MAX_VALUE, envName);
+    }
+
+    /** Bounded variant: values above {@code maxValue} are rejected at startup. */
+    public static long parsePositiveLong(String value, long defaultValue, long maxValue, String envName) {
         if (value == null || value.isBlank()) {
             return defaultValue;
         }
         try {
             long parsed = Long.parseLong(value.trim());
-            if (parsed <= 0) {
-                throw new IllegalArgumentException(envName + " must be positive, was: " + value);
+            if (parsed <= 0 || parsed > maxValue) {
+                throw new IllegalArgumentException(envName + " must be between 1 and "
+                        + maxValue + ", was: " + value);
             }
             return parsed;
         } catch (NumberFormatException invalid) {
