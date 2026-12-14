@@ -22,7 +22,7 @@ public final class FindScreen {
         body.append(TuiStyles.tintPlaceholder(ctx.queryView())).append("\n");
         List<FolderRecord> rows = ctx.findFolders();
         body.append(rows.isEmpty() ? TuiStyles.HELP.render("No folders to display.") : ctx.tableView()).append("\n\n");
-        FolderRecord selected = ctx.selectedFolderForFind();
+        FolderRecord selected = selected(ctx);
         if (selected != null) {
             body.append(TuiStyles.LABEL.render("Selected")).append("  ").append(ctx.folderDetails(selected));
         }
@@ -54,23 +54,90 @@ public final class FindScreen {
         return body.toString();
     }
 
+    public static FolderRecord selected(ScreenContext ctx) throws IOException {
+        List<FolderRecord> rows = ctx.findFolders();
+        return rows.isEmpty() ? null : rows.get(Math.min(ctx.tableCursor(), rows.size() - 1));
+    }
+
     public static void handleKey(ScreenContext ctx, String key) throws IOException {
         if ("enter".equals(key)) {
             ctx.enterFindQuery();
         } else if ("c".equals(key) && Capability.CHECKOUT.allows(ctx.user())) {
-            ctx.startFromSelected(LocarisTui.FormKind.CHECKOUT);
+            startFromSelected(ctx, LocarisTui.FormKind.CHECKOUT);
         } else if ("r".equals(key)) {
-            ctx.startFromSelected(LocarisTui.FormKind.RETURN);
+            startFromSelected(ctx, LocarisTui.FormKind.RETURN);
         } else if ("t".equals(key)) {
-            ctx.startFromSelected(LocarisTui.FormKind.TRANSFER);
+            startFromSelected(ctx, LocarisTui.FormKind.TRANSFER);
         } else if ("a".equals(key) && Capability.ARCHIVE.allows(ctx.user())) {
-            ctx.toggleArchiveSelected();
+            toggleArchiveSelected(ctx);
         } else if ("m".equals(key) && Capability.HANDLE_MISSING.allows(ctx.user())) {
-            ctx.markMissingSelected();
+            markMissingSelected(ctx);
         } else if ("b".equals(key)) {
-            ctx.printSelectedLabel();
+            printLabel(ctx);
         } else if ("d".equals(key) && Capability.MANAGE_FOLDERS.allows(ctx.user())) {
-            ctx.requestDeleteFolder();
+            requestDelete(ctx);
         }
+    }
+
+    public static void startFromSelected(ScreenContext ctx, LocarisTui.FormKind kind) throws IOException {
+        FolderRecord folder = selected(ctx);
+        if (folder == null) {
+            ctx.showError("Select a folder first.");
+            return;
+        }
+        ctx.startCirculationForm(kind, folder);
+    }
+
+    public static void toggleArchiveSelected(ScreenContext ctx) throws IOException {
+        FolderRecord folder = selected(ctx);
+        if (folder == null) {
+            return;
+        }
+        if (folder.archived()) {
+            ArchiveScreen.restoreFolder(ctx, folder);
+        } else {
+            ArchiveScreen.archiveFolder(ctx, folder);
+        }
+    }
+
+    public static void markMissingSelected(ScreenContext ctx) throws IOException {
+        FolderRecord folder = selected(ctx);
+        if (folder == null) {
+            ctx.showError("Select a folder first.");
+            return;
+        }
+        // Same guarded, notifying path as the missing dashboard.
+        ctx.backend().missing().markMissing(ctx.user(), folder.folderNumber());
+        ctx.setTableCursor(0);
+        ctx.showSuccess(folder.folderNumber() + " marked missing.");
+    }
+
+    public static void printLabel(ScreenContext ctx) throws IOException {
+        FolderRecord folder = selected(ctx);
+        if (folder == null) {
+            ctx.showError("Select a folder first.");
+            return;
+        }
+        var label = ctx.backend().barcodes().exportLabel(folder);
+        ctx.showSuccess("Label for " + folder.folderNumber() + " saved to " + label + ".");
+    }
+
+    public static void requestDelete(ScreenContext ctx) throws IOException {
+        if (selected(ctx) == null) {
+            ctx.showError("Select a folder first.");
+            return;
+        }
+        ctx.askConfirmation(LocarisTui.PendingAction.DELETE_FOLDER,
+                "Press y to delete the selected folder or n to cancel.");
+    }
+
+    public static void deleteSelected(ScreenContext ctx) throws IOException {
+        FolderRecord folder = selected(ctx);
+        if (folder == null) {
+            return;
+        }
+        ctx.backend().archive().delete(folder.id(), ctx.user().username());
+        ctx.setTableCursor(0);
+        ctx.showSuccess("Folder " + folder.folderNumber() + " deleted.");
     }
 }

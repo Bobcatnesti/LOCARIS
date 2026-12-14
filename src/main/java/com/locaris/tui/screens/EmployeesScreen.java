@@ -1,5 +1,6 @@
 package com.locaris.tui.screens;
 
+import com.locaris.identity.Roles;
 import com.locaris.models.Employee;
 import com.locaris.tui.ScreenContext;
 import com.locaris.tui.TuiStyles;
@@ -25,8 +26,22 @@ public final class EmployeesScreen {
         } else if ("enter".equals(key) || "e".equals(key)) {
             ctx.startEmployeeForm(selected(ctx));
         } else if ("a".equals(key)) {
-            ctx.toggleSelectedEmployee();
+            toggleSelected(ctx);
         }
+    }
+
+    public static void toggleSelected(ScreenContext ctx) throws IOException {
+        if (!Roles.canManageEmployees(ctx.user())) {
+            ctx.showError("Administrator access is required to manage employee accounts.");
+            return;
+        }
+        Employee employee = selected(ctx);
+        if (employee == null) {
+            ctx.showError("Select an employee first.");
+            return;
+        }
+        Employee updated = ctx.backend().employees().setActive(ctx.user(), employee.id(), !employee.active());
+        ctx.showSuccess(updated.username() + (updated.active() ? " activated." : " deactivated."));
     }
 
     private static Employee selected(ScreenContext ctx) throws IOException {

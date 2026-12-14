@@ -113,7 +113,7 @@ public final class LocarisTui implements Model {
 
     public enum FormKind { NONE, PATIENT, SHELF, CHECKOUT, RETURN, TRANSFER, EMPLOYEE, POLICY, REQUEST, RELEASE }
     enum Overlay { NONE, MISSING, INBOX, REQUESTS, CANDIDATES }
-    enum PendingAction { NONE, DELETE_PATIENT, DELETE_SHELF, DELETE_FOLDER, DISCARD_FORM }
+    public enum PendingAction { NONE, DELETE_PATIENT, DELETE_SHELF, DELETE_FOLDER, DISCARD_FORM }
 
     final Config config;
     private final RecordStore storage;
@@ -248,7 +248,7 @@ public final class LocarisTui implements Model {
         this.syncProvider = provider;
     }
 
-    private int screenIndex(ScreenId id) {
+    int screenIndex(ScreenId id) {
         List<ScreenDef> visible = visibleScreens();
         for (int i = 0; i < visible.size(); i++) {
             if (visible.get(i).id() == id) {
@@ -386,9 +386,9 @@ public final class LocarisTui implements Model {
                     runAltShortcut(shortcut);
                 } else {
                     try {
-                        if (action == PendingAction.DELETE_PATIENT) deleteSelectedPatient();
-                        else if (action == PendingAction.DELETE_SHELF) deleteSelectedShelf();
-                        else deleteSelectedFolder();
+                        if (action == PendingAction.DELETE_PATIENT) PatientsScreen.deleteSelected(screenContext);
+                        else if (action == PendingAction.DELETE_SHELF) ShelvesScreen.deleteSelected(screenContext);
+                        else FindScreen.deleteSelected(screenContext);
                     } catch (Exception e) {
                         showError(e.getMessage());
                         Logs.error("Confirmed deletion failed", e);
@@ -853,36 +853,11 @@ public final class LocarisTui implements Model {
 
 
 
-    void printSelectedLabel() throws IOException {
-        FolderRecord folder = currentScreenId() == ScreenId.ARCHIVE
-                ? selectedArchive() : selectedFolderForFind();
-        if (folder == null) {
-            showError("Select a folder first.");
-            return;
-        }
-        var label = barcodes.exportLabel(folder);
-        showSuccess("Label for " + folder.folderNumber() + " saved to " + label + ".");
-    }
 
-    void startFromSelected(FormKind kind) throws IOException {
-        FolderRecord folder = selectedFolderForFind();
-        if (folder == null) {
-            showError("Select a folder first.");
-            return;
-        }
-        screen = switch (kind) {
-            case CHECKOUT -> screenIndex(ScreenId.CHECKOUT);
-            case RETURN -> screenIndex(ScreenId.RETURN);
-            case TRANSFER -> screenIndex(ScreenId.TRANSFER);
-            default -> screen;
-        };
-        startFolderForm(kind, folder);
-        contentZone = true;
-    }
 
-    private void startFolderForm(FormKind kind, FolderRecord folder) {
-        CirculationScreen.startForm(screenContext, kind, folder);
-    }
+
+
+
 
 
 
@@ -988,9 +963,9 @@ public final class LocarisTui implements Model {
         contentZone = enterContent;
         tableCursor = 0;
         clearForm();
-        if (currentScreenId() == ScreenId.CHECKOUT) startFolderForm(FormKind.CHECKOUT, null);
-        if (currentScreenId() == ScreenId.RETURN) startFolderForm(FormKind.RETURN, null);
-        if (currentScreenId() == ScreenId.TRANSFER) startFolderForm(FormKind.TRANSFER, null);
+        if (currentScreenId() == ScreenId.CHECKOUT) CirculationScreen.startForm(screenContext, FormKind.CHECKOUT, null);
+        if (currentScreenId() == ScreenId.RETURN) CirculationScreen.startForm(screenContext, FormKind.RETURN, null);
+        if (currentScreenId() == ScreenId.TRANSFER) CirculationScreen.startForm(screenContext, FormKind.TRANSFER, null);
         queryFocused = currentScreenId() == ScreenId.FIND && contentZone;
         tableFocused = contentZone && currentScreenId() != ScreenId.FIND && forms.kind() == FormKind.NONE;
         if (queryFocused) queryInput.focus(); else queryInput.blur();
@@ -1159,124 +1134,38 @@ public final class LocarisTui implements Model {
         return renderer.view();
     }
 
-    FolderRecord selectedFolderForFind() throws IOException {
-        List<FolderRecord> rows = findFolders();
-        return rows.isEmpty() ? null : rows.get(Math.min(tableCursor, rows.size() - 1));
-    }
 
-    private Patient selectedPatient() throws IOException {
-        List<Patient> rows = patients.list();
-        return rows.isEmpty() ? null : rows.get(Math.min(tableCursor, rows.size() - 1));
-    }
 
-    private Employee selectedEmployee() throws IOException {
-        List<Employee> rows = employees.list();
-        return rows.isEmpty() ? null : rows.get(Math.min(tableCursor, rows.size() - 1));
-    }
 
-    void toggleSelectedEmployee() throws IOException {
-        if (!Roles.canManageEmployees(user)) {
-            showError("Administrator access is required to manage employee accounts.");
-            return;
-        }
-        Employee employee = selectedEmployee();
-        if (employee == null) {
-            showError("Select an employee first.");
-            return;
-        }
-        Employee updated = employees.setActive(user, employee.id(), !employee.active());
-        showSuccess(updated.username() + (updated.active() ? " activated." : " deactivated."));
-    }
 
-    private Shelf selectedShelf() throws IOException {
-        List<ShelfService.ShelfView> rows = shelves.views();
-        return rows.isEmpty() ? null : rows.get(Math.min(tableCursor, rows.size() - 1)).shelf();
-    }
 
-    private FolderRecord selectedArchive() throws IOException {
-        List<FolderRecord> rows = archive.list().stream().filter(FolderRecord::archived).toList();
-        return rows.isEmpty() ? null : rows.get(Math.min(tableCursor, rows.size() - 1));
-    }
 
-    void toggleArchiveSelected() throws IOException {
-        FolderRecord folder = selectedFolderForFind();
-        if (folder == null) return;
-        if (folder.archived()) restoreSelected(folder); else archiveSelected(folder);
-    }
 
-    private void archiveSelected(FolderRecord folder) throws IOException {
-        if (folder == null) { showError("Select a folder first."); return; }
-        FolderRecord result = archive.archive(folder, user.username());
-        circulation.archiveEvent(folder, result, user.username());
-        showSuccess(result.folderNumber() + " archived. It remains searchable and is marked *.");
-    }
 
-    void restoreSelected() throws IOException { restoreSelected(selectedArchive()); }
 
-    private void restoreSelected(FolderRecord folder) throws IOException {
-        if (folder == null) { showError("Select an archived folder first."); return; }
-        FolderRecord result = archive.restore(folder, user.username());
-        circulation.restoreEvent(folder, result, user.username());
-        tableCursor = 0;
-        showSuccess(folder.folderNumber() + " restored to shelf " + folder.shelfCode() + ".");
-    }
 
-    void markMissingSelected() throws IOException {
-        FolderRecord folder = selectedFolderForFind();
-        if (folder == null) {
-            showError("Select a folder first.");
-            return;
-        }
-        // Same guarded, notifying path as the missing dashboard.
-        missing.markMissing(user, folder.folderNumber());
-        tableCursor = 0;
-        showSuccess(folder.folderNumber() + " marked missing.");
-    }
 
-    private void deleteSelectedPatient() throws IOException {
-        Patient patient = selectedPatient();
-        if (patient == null) return;
-        patients.delete(patient.id(), user.username());
-        tableCursor = 0;
-        showSuccess("Patient " + patient.patientNumber() + " deleted.");
-    }
 
-    private void deleteSelectedFolder() throws IOException {
-        FolderRecord folder = selectedFolderForFind();
-        if (folder == null) return;
-        archive.delete(folder.id(), user.username());
-        tableCursor = 0;
-        showSuccess("Folder " + folder.folderNumber() + " deleted.");
-    }
 
-    void requestDeleteFolder() throws IOException {
-        if (selectedFolderForFind() == null) { showError("Select a folder first."); return; }
-        pendingAction = PendingAction.DELETE_FOLDER;
-        notice = "Press y to delete the selected folder or n to cancel.";
-        noticeStyle = TuiStyles.WARN_STYLE;
-    }
 
-    void requestDeletePatient() throws IOException {
-        if (selectedPatient() == null) { showError("Select a patient first."); return; }
-        pendingAction = PendingAction.DELETE_PATIENT;
-        notice = "Press y to delete the selected patient or n to cancel.";
-        noticeStyle = TuiStyles.WARN_STYLE;
-    }
 
-    private void deleteSelectedShelf() throws IOException {
-        Shelf shelf = selectedShelf();
-        if (shelf == null) return;
-        shelves.delete(shelf.id(), user.username());
-        tableCursor = 0;
-        showSuccess("Shelf " + shelf.code() + " deleted.");
-    }
 
-    void requestDeleteShelf() throws IOException {
-        if (selectedShelf() == null) { showError("Select a shelf first."); return; }
-        pendingAction = PendingAction.DELETE_SHELF;
-        notice = "Press y to delete the selected shelf or n to cancel.";
-        noticeStyle = TuiStyles.WARN_STYLE;
-    }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 

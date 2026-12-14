@@ -26,8 +26,27 @@ public final class ShelvesScreen {
         } else if ("e".equals(key) || "enter".equals(key)) {
             ctx.startShelfForm(selected(ctx));
         } else if ("d".equals(key)) {
-            ctx.requestDeleteShelf();
+            requestDelete(ctx);
         }
+    }
+
+    public static void requestDelete(ScreenContext ctx) throws IOException {
+        if (selected(ctx) == null) {
+            ctx.showError("Select a shelf first.");
+            return;
+        }
+        ctx.askConfirmation(com.locaris.tui.LocarisTui.PendingAction.DELETE_SHELF,
+                "Press y to delete the selected shelf or n to cancel.");
+    }
+
+    public static void deleteSelected(ScreenContext ctx) throws IOException {
+        Shelf shelf = selected(ctx);
+        if (shelf == null) {
+            return;
+        }
+        ctx.backend().shelves().delete(shelf.id(), ctx.user().username());
+        ctx.setTableCursor(0);
+        ctx.showSuccess("Shelf " + shelf.code() + " deleted.");
     }
 
     private static Shelf selected(ScreenContext ctx) throws IOException {

@@ -89,26 +89,6 @@ public final class ScreenContext {
         EmployeeForm.start(this, employee);
     }
 
-    public void requestDeletePatient() throws IOException {
-        shell.requestDeletePatient();
-    }
-
-    public void requestDeleteShelf() throws IOException {
-        shell.requestDeleteShelf();
-    }
-
-    public void toggleSelectedEmployee() throws IOException {
-        shell.toggleSelectedEmployee();
-    }
-
-    public void restoreSelectedArchive() throws IOException {
-        shell.restoreSelected();
-    }
-
-    public void printSelectedLabel() throws IOException {
-        shell.printSelectedLabel();
-    }
-
     // --- Find/Requests/Missing delegates (shell-owned search cache,
     // form starters, and folder actions until the A5b form extraction).
 
@@ -120,32 +100,12 @@ public final class ScreenContext {
         return shell.findFolders();
     }
 
-    public FolderRecord selectedFolderForFind() throws IOException {
-        return shell.selectedFolderForFind();
-    }
-
     public String folderDetails(FolderRecord folder) throws IOException {
         return shell.folderDetails(folder);
     }
 
     public void enterFindQuery() {
         shell.enterFindQuery();
-    }
-
-    public void startFromSelected(LocarisTui.FormKind kind) throws IOException {
-        shell.startFromSelected(kind);
-    }
-
-    public void toggleArchiveSelected() throws IOException {
-        shell.toggleArchiveSelected();
-    }
-
-    public void markMissingSelected() throws IOException {
-        shell.markMissingSelected();
-    }
-
-    public void requestDeleteFolder() throws IOException {
-        shell.requestDeleteFolder();
     }
 
     public int missingTab() {
@@ -211,6 +171,25 @@ public final class ScreenContext {
 
     /** Marks the content zone active (shell-owned focus state). */
     public void enterContent() {
+        shell.enterContent();
+    }
+
+    /** Arms a y/n confirmation in the shell (pendingAction + warning notice). */
+    public void askConfirmation(LocarisTui.PendingAction action, String prompt) {
+        shell.pendingAction = action;
+        shell.notice = prompt;
+        shell.noticeStyle = com.locaris.tui.TuiStyles.WARN_STYLE;
+    }
+
+    /** Jumps to the circulation screen for {@code kind} and opens its form (Find "c/r/t" hand-back). */
+    public void startCirculationForm(LocarisTui.FormKind kind, FolderRecord folder) {
+        shell.screen = shell.screenIndex(switch (kind) {
+            case CHECKOUT -> ScreenId.CHECKOUT;
+            case RETURN -> ScreenId.RETURN;
+            case TRANSFER -> ScreenId.TRANSFER;
+            default -> shell.currentScreenId();
+        });
+        com.locaris.tui.screens.CirculationScreen.startForm(this, kind, folder);
         shell.enterContent();
     }
 

@@ -25,8 +25,27 @@ public final class PatientsScreen {
         } else if ("enter".equals(key) || "e".equals(key)) {
             ctx.startPatientForm(selected(ctx));
         } else if ("d".equals(key)) {
-            ctx.requestDeletePatient();
+            requestDelete(ctx);
         }
+    }
+
+    public static void requestDelete(ScreenContext ctx) throws IOException {
+        if (selected(ctx) == null) {
+            ctx.showError("Select a patient first.");
+            return;
+        }
+        ctx.askConfirmation(com.locaris.tui.LocarisTui.PendingAction.DELETE_PATIENT,
+                "Press y to delete the selected patient or n to cancel.");
+    }
+
+    public static void deleteSelected(ScreenContext ctx) throws IOException {
+        Patient patient = selected(ctx);
+        if (patient == null) {
+            return;
+        }
+        ctx.backend().patients().delete(patient.id(), ctx.user().username());
+        ctx.setTableCursor(0);
+        ctx.showSuccess("Patient " + patient.patientNumber() + " deleted.");
     }
 
     private static Patient selected(ScreenContext ctx) throws IOException {
