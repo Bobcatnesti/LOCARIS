@@ -288,6 +288,13 @@ phases.
   Phase 5). B5's README guidance (seed the master dir) is the fix;
   a seeder-over-`RecordStore` rewrite is explicitly not planned.
 
+**Status 2026-12-14: Problem 4 done.** `ScreenshotGenerator` committed
+under `src/test/java/com/locaris/screenshots/` (documented command in
+its javadoc; test sources stay out of the shaded jar); 01–03
+regenerated (role captures reproduced byte-identically, confirming
+determinism). Stamp-null and client-seeding items closed as described
+above (B1 reconnect + seed-the-master guidance).
+
 ## Recommended sequence
 
 1. **C1 + C2** — conflict startability/resolution is the only
