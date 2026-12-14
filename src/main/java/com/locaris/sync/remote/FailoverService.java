@@ -24,8 +24,11 @@ import java.util.List;
  * {@link RemoteRecordStore}), which bounds — but cannot wholly
  * eliminate — split-brain during a partition: a client that has only
  * ever seen the old leader can still write to it until it observes
- * the higher epoch. Audit-log files ({@code events/audit.jsonl}) are
- * not replicated; the promoted standby starts a fresh audit segment.
+ * the higher epoch. Audit lines ({@code events/audit.jsonl}) replicate
+ * by per-leader byte offset (complete lines only, G5c); divergent
+ * leaders during a partition may each append, and a rejoining replica
+ * replays from its own offset for the new leader (possible duplicates
+ * across the partition boundary are inherent to append-only logs).
  */
 public final class FailoverService implements AutoCloseable {
     static final List<String> RECORD_FILES = List.of(
@@ -52,6 +55,9 @@ public final class FailoverService implements AutoCloseable {
     private volatile CentralServer server;
     private volatile RemoteRecordStore source;
     private final java.util.Map<String, String> lastRemoteStamps = new java.util.HashMap<>();
+    /** Per-leader audit byte offsets (G5c); kept across source reconnects. */
+    private final java.util.Map<String, Long> auditOffsets = new java.util.HashMap<>();
+    private final java.util.Set<String> auditUnsupported = new java.util.HashSet<>();
     private Thread thread;
 
     public FailoverService(Storage local, List<InetSocketAddress> peers, InetAddress bind, int port,
@@ -461,10 +467,59 @@ public final class FailoverService implements AutoCloseable {
             } catch (IOException | RuntimeException ignored) {
                 // Absent on an uninitialized leader; record stamps above already proved contact.
             }
+            replicateAudit(current);
             return true;
         } catch (IOException | RuntimeException failure) {
             closeSource();
             return false;
+        }
+    }
+
+    /**
+     * Replicates complete audit lines appended on the leader since this
+     * standby's per-leader offset (G5c). Old masters without the
+     * {@code auditTail} op simply skip audit replication (logged once).
+     */
+    private void replicateAudit(RemoteRecordStore current) {
+        String key = current.endpoint();
+        long offset = auditOffsets.getOrDefault(key, 0L);
+        try {
+            JsonNode tail = current.readAuditTail(offset);
+            if (tail == null) {
+                return;
+            }
+            long total = tail.path("totalBytes").asLong(0);
+            if (total < offset) {
+                // Leader audit file was replaced/truncated: restart from 0.
+                offset = 0;
+                tail = current.readAuditTail(0);
+                if (tail == null) {
+                    return;
+                }
+            }
+            for (JsonNode lineNode : tail.path("lines")) {
+                String line = lineNode.asText("");
+                if (line.isBlank()) {
+                    continue;
+                }
+                try {
+                    JsonNode event = local.mapper().readTree(line);
+                    if (event != null && event.isObject()) {
+                        java.util.Map<String, String> map = new java.util.LinkedHashMap<>();
+                        event.properties().forEach(field -> map.put(field.getKey(),
+                                field.getValue() == null ? "" : field.getValue().asText("")));
+                        local.appendEvent(map);
+                    }
+                } catch (IOException | RuntimeException unparsable) {
+                    // Skip a malformed line; offsets still advance past it.
+                }
+            }
+            auditOffsets.put(key, tail.path("nextOffset").asLong(offset));
+        } catch (IOException | RuntimeException unavailable) {
+            if (auditUnsupported.add(key)) {
+                Logs.log("Centralized audit replication unavailable from " + key
+                        + " (pre-G5c master?): " + unavailable.getMessage());
+            }
         }
     }
 

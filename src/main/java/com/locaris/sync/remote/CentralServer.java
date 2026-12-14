@@ -471,6 +471,43 @@ public final class CentralServer implements AutoCloseable {
                     }
                     yield response;
                 }
+                case "auditTail" -> {
+                    // Offset-based audit replication (G5c): complete lines
+                    // after the caller's byte offset, capped per response.
+                    long offset = Math.max(0, request.path("offset").asLong(0));
+                    Path auditPath = store.resolvePath("events", com.locaris.modules.Storage.AUDIT);
+                    ObjectNode body = mapper.createObjectNode();
+                    ArrayNode lines = mapper.createArrayNode();
+                    long total = 0;
+                    long next = offset;
+                    if (java.nio.file.Files.isRegularFile(auditPath)) {
+                        byte[] all = java.nio.file.Files.readAllBytes(auditPath);
+                        total = all.length;
+                        if (offset > total) {
+                            offset = 0;
+                        }
+                        long end = Math.min(total, offset + 4L * 1024 * 1024);
+                        int lastNewline = -1;
+                        for (long i = end - 1; i >= offset; i--) {
+                            if (all[(int) i] == '\n') {
+                                lastNewline = (int) i;
+                                break;
+                            }
+                        }
+                        if (lastNewline >= offset) {
+                            String chunk = new String(all, (int) offset,
+                                    lastNewline - (int) offset, java.nio.charset.StandardCharsets.UTF_8);
+                            for (String line : chunk.split("\n")) {
+                                lines.add(line.endsWith("\r") ? line.substring(0, line.length() - 1) : line);
+                            }
+                            next = lastNewline + 1L;
+                        }
+                    }
+                    body.set("lines", lines);
+                    body.put("totalBytes", total);
+                    body.put("nextOffset", next);
+                    yield ok(body);
+                }
                 case "pathStamp" -> {
                     ObjectNode response = ok(null);
                     String stamp = store.pathStamp(resolve(request));

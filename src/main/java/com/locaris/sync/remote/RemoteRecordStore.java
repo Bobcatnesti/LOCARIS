@@ -240,6 +240,13 @@ public final class RemoteRecordStore implements RecordStore, SyncStatusProvider,
         return request(baseRequest("election")).get("body");
     }
 
+    /** Audit replication tail (G5c): complete audit lines after {@code offset} plus file size/next offset. */
+    public JsonNode readAuditTail(long offset) throws IOException {
+        ObjectNode request = baseRequest("auditTail");
+        request.put("offset", offset);
+        return request(request).get("body");
+    }
+
     /** Endpoint currently connected to, or the first candidate (status display). */
     public String endpoint() {
         InetSocketAddress current = connectedTo;

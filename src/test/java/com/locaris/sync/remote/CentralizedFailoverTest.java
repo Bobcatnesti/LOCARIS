@@ -482,6 +482,62 @@ class CentralizedFailoverTest {
     }
 
     @Test
+    void auditLinesReplicateAndContinueAfterPromotion() throws Exception {
+        int portA = freePort();
+        int portB = freePort();
+        Storage storageA = new Storage(root.resolve("audit-a"));
+        storageA.initialize();
+        Storage storageB = new Storage(root.resolve("audit-b"));
+        storageB.initialize();
+        FailoverService leader = new FailoverService(storageA, List.of(endpoint(portB)),
+                InetAddress.getLoopbackAddress(), portA, "", "node-a", null, null, true,
+                1_200, 150, false);
+        FailoverService standby = new FailoverService(storageB, List.of(endpoint(portA)),
+                InetAddress.getLoopbackAddress(), portB, "", "node-b", null, null, true,
+                1_200, 150, true);
+        RemoteRecordStore client = null;
+        try {
+            leader.startAsync();
+            standby.startAsync();
+            await("A leader", 15_000, leader::isServingLeader);
+            client = new RemoteRecordStore(List.of(endpoint(portA), endpoint(portB)), "client-1");
+            RemoteRecordStore auditClient = client;
+            auditClient.appendEvent(java.util.Map.of(
+                    "action", "AUDIT_ONE", "actor", "client-1", "timestamp", Instant.now().toString()));
+            auditClient.appendEvents(java.util.List.of(java.util.Map.of(
+                    "action", "AUDIT_TWO", "actor", "client-1", "timestamp", Instant.now().toString())));
+            await("B replicated audit lines", 15_000, () -> {
+                try {
+                    java.util.List<String> actions = storageB.readEvents().stream()
+                            .map(event -> event.path("action").asText()).toList();
+                    return actions.contains("AUDIT_ONE") && actions.contains("AUDIT_TWO")
+                            && actions.indexOf("AUDIT_ONE") < actions.indexOf("AUDIT_TWO");
+                } catch (Exception unreadable) {
+                    return false;
+                }
+            });
+
+            leader.close();
+            await("B promoted", 20_000, standby::isServingLeader);
+            // Appends are non-retryable by design; a ping (retryable)
+            // reconnects the client onto the promoted leader first.
+            auditClient.syncNow();
+            auditClient.appendEvent(java.util.Map.of(
+                    "action", "AUDIT_THREE", "actor", "client-1", "timestamp", Instant.now().toString()));
+            java.util.List<String> actions = storageB.readEvents().stream()
+                    .map(event -> event.path("action").asText()).filter(a -> a.startsWith("AUDIT_"))
+                    .toList();
+            assertEquals(List.of("AUDIT_ONE", "AUDIT_TWO", "AUDIT_THREE"), actions);
+        } finally {
+            if (client != null) {
+                client.close();
+            }
+            leader.close();
+            standby.close();
+        }
+    }
+
+    @Test
     void failoverConfigParsing() {
         assertEquals("standby", Config.parseCentralizedRole("standby"));
         assertThrows(IllegalArgumentException.class, () -> Config.parseCentralizedRole("boss"));
