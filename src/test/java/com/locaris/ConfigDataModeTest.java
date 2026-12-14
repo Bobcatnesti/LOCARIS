@@ -111,6 +111,10 @@ class ConfigDataModeTest {
         assertThrows(IllegalArgumentException.class,
                 () -> Config.parseSyncIntervalMinutes("0", false));
 
+        assertEquals("", Config.parseMasterToken(null));
+        assertEquals("", Config.parseMasterToken("   "));
+        assertEquals("s3cret", Config.parseMasterToken(" s3cret "));
+
         assertEquals("master", Config.parseCentralizedRole(null));
         assertEquals("client", Config.parseCentralizedRole(" CLIENT "));
         assertThrows(IllegalArgumentException.class, () -> Config.parseCentralizedRole("worker"));
@@ -127,6 +131,7 @@ class ConfigDataModeTest {
         assertEquals("master", config.centralizedRole);
         assertEquals("10.0.0.9", config.masterHost, "Master host defaults to this node's IP");
         assertEquals(6403, config.masterPort);
+        assertEquals("", config.masterToken);
         assertFalse(config.isCentralizedClient());
 
         Config decentralized = new Config(Map.of(

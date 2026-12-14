@@ -39,6 +39,8 @@ public final class Config {
     public final String masterHost;
     /** Master port a centralized client connects to (default 6403). */
     public final int masterPort;
+    /** Shared centralized wire token (blank = none; required for non-loopback masters). */
+    public final String masterToken;
     private final boolean dataDirConfigured;
     private final Function<String, String> envLookup;
 
@@ -81,6 +83,7 @@ public final class Config {
         this.masterHost = configuredMasterHost == null || configuredMasterHost.isBlank()
                 ? this.nodeIp : configuredMasterHost;
         this.masterPort = parsePort(envTrimmed("LOCARIS_MASTER_PORT"));
+        this.masterToken = parseMasterToken(envTrimmed("LOCARIS_MASTER_TOKEN"));
     }
 
     /** Reads an environment value once, trimmed; null when unset. */
@@ -149,6 +152,11 @@ public final class Config {
                     "LOCARIS_CENTRALIZED_ROLE must be 'master' or 'client', was: " + value);
         }
         return normalized;
+    }
+
+    /** Parses {@code LOCARIS_MASTER_TOKEN}; unset/blank means no token configured. */
+    public static String parseMasterToken(String value) {
+        return value == null ? "" : value.trim();
     }
 
     /** Parses {@code LOCARIS_MODE}; unset/blank means single mode. */

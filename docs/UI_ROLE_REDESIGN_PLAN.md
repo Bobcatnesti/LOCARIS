@@ -3,7 +3,7 @@
 **Saved:** 2026-12-13
 **Status:** Approved direction; **Phase 1 (Logs rename) and Phase 2
 (role workspaces + D8–D10 service changes) implemented 2026-12-13** —
-`mvn -o clean verify`: 164 tests, 0 failures. Demo dataset scaled down
+`mvn -o clean verify`: 166 tests, 0 failures. Demo dataset scaled down
 the same day (78 employees / 100 folders).
 **§5.0 verified role-capability list locked 2026-12-13** (service-enforced
 today). Three follow-up decisions locked the same day (D8–D10, §10.6–§10.8

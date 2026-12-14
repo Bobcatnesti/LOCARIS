@@ -35,6 +35,7 @@ public final class RemoteRecordStore implements RecordStore, SyncStatusProvider,
     private final String host;
     private final int port;
     private final String nodeId;
+    private final String tokenHashHex;
     private final ObjectMapper mapper;
     private final Object lock = new Object();
     private final int readTimeoutMillis;
@@ -46,13 +47,19 @@ public final class RemoteRecordStore implements RecordStore, SyncStatusProvider,
     private volatile String lastError = "";
 
     public RemoteRecordStore(String host, int port, String nodeId) throws IOException {
-        this(host, port, nodeId, 30_000);
+        this(host, port, nodeId, 30_000, "");
     }
 
     RemoteRecordStore(String host, int port, String nodeId, int readTimeoutMillis) throws IOException {
+        this(host, port, nodeId, readTimeoutMillis, "");
+    }
+
+    RemoteRecordStore(String host, int port, String nodeId, int readTimeoutMillis, String masterToken)
+            throws IOException {
         this.host = host;
         this.port = port;
         this.nodeId = nodeId;
+        this.tokenHashHex = sha256Hex(masterToken == null ? "" : masterToken);
         this.readTimeoutMillis = readTimeoutMillis;
         this.mapper = new ObjectMapper()
                 .registerModule(new JavaTimeModule())
@@ -87,6 +94,7 @@ public final class RemoteRecordStore implements RecordStore, SyncStatusProvider,
                     // Replaced socket; close is best-effort.
                 }
             }
+            helloLocked();
         } catch (IOException | RuntimeException failure) {
             try {
                 connected.close();
@@ -94,6 +102,35 @@ public final class RemoteRecordStore implements RecordStore, SyncStatusProvider,
                 // Construction/reconnect already failed; close is best-effort.
             }
             throw failure;
+        }
+    }
+
+    /** Authentication handshake (B2): first message on every connection. */
+    private void helloLocked() throws IOException {
+        ObjectNode hello = baseRequest("hello");
+        hello.put("nodeId", nodeId);
+        hello.put("tokenHash", tokenHashHex);
+        out.write(mapper.writeValueAsString(hello));
+        out.newLine();
+        out.flush();
+        String line = in.readLine();
+        if (line == null) {
+            throw new IOException("Centralized master closed the connection during handshake.");
+        }
+        JsonNode response = mapper.readTree(line);
+        if (!response.path("ok").asBoolean(false)) {
+            throw new IOException("Centralized master rejected connection: "
+                    + response.path("error").asText("unauthorized"));
+        }
+    }
+
+    static String sha256Hex(String token) {
+        try {
+            byte[] digest = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(token.getBytes(StandardCharsets.UTF_8));
+            return java.util.HexFormat.of().formatHex(digest);
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 unavailable", e);
         }
     }
 

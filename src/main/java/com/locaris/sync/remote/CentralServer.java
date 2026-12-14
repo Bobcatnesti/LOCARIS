@@ -38,6 +38,7 @@ public final class CentralServer implements AutoCloseable {
     private final Storage storage;
     private final InetAddress bind;
     private final int requestedPort;
+    private final String expectedTokenHash;
     private final ObjectMapper mapper = new ObjectMapper();
     private ServerSocket serverSocket;
     private ExecutorService connections;
@@ -47,9 +48,16 @@ public final class CentralServer implements AutoCloseable {
     private LocarisApplication.InstanceLock instanceLock;
 
     public CentralServer(Storage storage, InetAddress bind, int port) {
+        this(storage, bind, port, null);
+    }
+
+    /** @param masterToken shared token (null/blank = loopback-only no-auth mode). */
+    public CentralServer(Storage storage, InetAddress bind, int port, String masterToken) {
         this.storage = storage;
         this.bind = bind;
         this.requestedPort = port;
+        this.expectedTokenHash = masterToken == null || masterToken.isBlank()
+                ? null : RemoteRecordStore.sha256Hex(masterToken.trim());
     }
 
     /** Blocking master entry point used by {@code nodes.Centralized} in master role. */
@@ -57,7 +65,8 @@ public final class CentralServer implements AutoCloseable {
         Storage storage = new Storage(config.dataDirectory());
         storage.initialize();
         InetAddress bind = InetAddress.getByName(config.nodeIp);
-        try (CentralServer server = new CentralServer(storage, bind, config.nodePort)) {
+        try (CentralServer server = new CentralServer(
+                storage, bind, config.nodePort, config.masterToken)) {
             server.start();
             Logs.log("Centralized master listening on " + config.nodeIp + ":" + server.port()
                     + " (data " + config.dataDirectory() + ")");
@@ -78,6 +87,16 @@ public final class CentralServer implements AutoCloseable {
     public synchronized void start() throws IOException {
         if (running) {
             return;
+        }
+        // B2: a non-loopback master must require a token; loopback
+        // without one is a loudly-logged development posture only.
+        if (expectedTokenHash == null && !bind.isLoopbackAddress()) {
+            throw new IOException("LOCARIS_MASTER_TOKEN is required for a non-loopback "
+                    + "centralized master (bind " + bind.getHostAddress() + ").");
+        }
+        if (expectedTokenHash == null) {
+            Logs.log("WARNING: Centralized master running WITHOUT a token on loopback only; "
+                    + "set LOCARIS_MASTER_TOKEN before exposing this port.");
         }
         // One master per data directory (S2): without this, two masters
         // on different ports would race whole-file writes.
@@ -186,6 +205,46 @@ public final class CentralServer implements AutoCloseable {
                      new InputStreamReader(client.getInputStream(), StandardCharsets.UTF_8));
              BufferedWriter out = new BufferedWriter(
                      new OutputStreamWriter(client.getOutputStream(), StandardCharsets.UTF_8))) {
+            // B2 handshake: the first message on every connection must be
+            // a v1 hello carrying the token hash (when a token is set).
+            String first;
+            try {
+                first = readLineCapped(in, MAX_LINE_CHARS);
+            } catch (IOException tooLarge) {
+                out.write(mapper.writeValueAsString(errorResponse(tooLarge.getMessage())));
+                out.newLine();
+                out.flush();
+                return;
+            }
+            if (first == null) {
+                return;
+            }
+            try {
+                JsonNode hello = mapper.readTree(first);
+                boolean versionOk = hello.path("v").asInt(0) == 1;
+                boolean authorized = versionOk
+                        && "hello".equals(hello.path("op").asText(""))
+                        && (expectedTokenHash == null || java.security.MessageDigest.isEqual(
+                                expectedTokenHash.getBytes(StandardCharsets.UTF_8),
+                                hello.path("tokenHash").asText("").getBytes(StandardCharsets.UTF_8)));
+                if (!authorized) {
+                    out.write(mapper.writeValueAsString(errorResponse(versionOk
+                            ? "unauthorized: valid hello with token required"
+                            : "unsupported protocol version (expected v=1)")));
+                    out.newLine();
+                    out.flush();
+                    return;
+                }
+                Logs.log("Centralized client connected: " + hello.path("nodeId").asText("(unknown)"));
+                out.write(mapper.writeValueAsString(ok(null)));
+                out.newLine();
+                out.flush();
+            } catch (IOException parseFailure) {
+                out.write(mapper.writeValueAsString(errorResponse(parseFailure.getMessage())));
+                out.newLine();
+                out.flush();
+                return;
+            }
             String line;
             while (true) {
                 try {
@@ -223,7 +282,7 @@ public final class CentralServer implements AutoCloseable {
         synchronized (storage) {
             String op = request.path("op").asText("");
             return switch (op) {
-                case "ping" -> ok(null);
+                case "hello", "ping" -> ok(null);
                 case "readList" -> {
                     String file = request.path("file").asText();
                     List<JsonNode> nodes = storage.readList(file, JsonNode.class);

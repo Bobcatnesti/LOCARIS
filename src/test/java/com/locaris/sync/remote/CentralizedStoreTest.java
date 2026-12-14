@@ -109,6 +109,9 @@ class CentralizedStoreTest {
                          socket.getOutputStream(), java.nio.charset.StandardCharsets.UTF_8));
                  var in = new java.io.BufferedReader(new java.io.InputStreamReader(
                          socket.getInputStream(), java.nio.charset.StandardCharsets.UTF_8))) {
+                out.write("{\"v\":1,\"op\":\"hello\",\"nodeId\":\"raw-test\",\"tokenHash\":\"\"}\n");
+                out.flush();
+                assertTrue(in.readLine().contains("\"ok\":true"));
                 out.write("{\"v\":1,\"op\":\"writeList\",\"file\":\"employees.json\",\"body\":[{\"id\":\"e1\"}]}\n");
                 out.flush();
                 assertTrue(in.readLine().contains("\"ok\":true"));
@@ -194,6 +197,9 @@ class CentralizedStoreTest {
                      socket.getOutputStream(), java.nio.charset.StandardCharsets.UTF_8));
              var in = new java.io.BufferedReader(new java.io.InputStreamReader(
                      socket.getInputStream(), java.nio.charset.StandardCharsets.UTF_8))) {
+            out.write("{\"v\":1,\"op\":\"hello\",\"nodeId\":\"raw-test\",\"tokenHash\":\"\"}\n");
+            out.flush();
+            assertTrue(in.readLine().contains("\"ok\":true"));
             out.write("{\"v\":2,\"op\":\"ping\"}\n");
             out.flush();
             String response = in.readLine();
@@ -222,18 +228,14 @@ class CentralizedStoreTest {
             });
             acceptor.setDaemon(true);
             acceptor.start();
-            RemoteRecordStore client = new RemoteRecordStore(
-                    "127.0.0.1", stub.getLocalPort(), "silent-test", 500);
             long started = System.nanoTime();
-            assertThrows(java.io.IOException.class,
-                    () -> client.readList(Storage.EMPLOYEES, Employee.class));
+            // The hello handshake is part of connect, so construction
+            // itself times out promptly against a silent master.
+            assertThrows(java.io.IOException.class, () -> new RemoteRecordStore(
+                    "127.0.0.1", stub.getLocalPort(), "silent-test", 500));
             long elapsedMillis = (System.nanoTime() - started) / 1_000_000;
             assertTrue(elapsedMillis < 10_000,
                     "Silent master must time out promptly, took " + elapsedMillis + "ms");
-            long closeStart = System.nanoTime();
-            client.close();
-            assertTrue((System.nanoTime() - closeStart) / 1_000_000 < 10_000,
-                    "close() must not hang behind a stuck read");
         }
     }
 
@@ -275,5 +277,40 @@ class CentralizedStoreTest {
             }
             server1.close();
         }
+    }
+
+    @Test
+    void tokenAuthRejectsWrongTokenAndAcceptsRightToken() throws Exception {
+        Path masterDir = root.resolve("master-auth");
+        Storage masterStorage = new Storage(masterDir);
+        masterStorage.initialize();
+        CentralServer server = new CentralServer(masterStorage,
+                InetAddress.getLoopbackAddress(), 0, "s3cret-token");
+        server.start();
+        try {
+            assertThrows(java.io.IOException.class, () -> new RemoteRecordStore(
+                    "127.0.0.1", server.port(), "bad-client", 5_000, "wrong-token"));
+            assertThrows(java.io.IOException.class, () -> new RemoteRecordStore(
+                    "127.0.0.1", server.port(), "no-token-client", 5_000, ""));
+            try (RemoteRecordStore client = new RemoteRecordStore(
+                    "127.0.0.1", server.port(), "good-client", 5_000, "s3cret-token")) {
+                client.writeList(Storage.EMPLOYEES, List.of(employee("e1", "admin")));
+                assertEquals(List.of("admin"), client.readList(Storage.EMPLOYEES, Employee.class)
+                        .stream().map(Employee::username).toList());
+            }
+        } finally {
+            server.close();
+        }
+    }
+
+    @Test
+    void nonLoopbackMasterWithoutTokenIsRefused() throws Exception {
+        Storage storage = new Storage(root.resolve("master-notoken"));
+        storage.initialize();
+        CentralServer server = new CentralServer(storage,
+                InetAddress.getByName("0.0.0.0"), 0, null);
+        java.io.IOException failure = assertThrows(java.io.IOException.class, server::start);
+        assertTrue(failure.getMessage().contains("LOCARIS_MASTER_TOKEN"), failure.getMessage());
+        server.close();
     }
 }

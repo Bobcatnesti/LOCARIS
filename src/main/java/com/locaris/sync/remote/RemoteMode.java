@@ -12,7 +12,7 @@ public final class RemoteMode {
 
     public static ModeStores.Composed create(Config config) throws IOException {
         RemoteRecordStore store = new RemoteRecordStore(
-                config.masterHost, config.masterPort, config.nodeId);
+                config.masterHost, config.masterPort, config.nodeId, 30_000, config.masterToken);
         return new ModeStores.Composed(store, null, store, store);
     }
 }
