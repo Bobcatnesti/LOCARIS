@@ -110,7 +110,7 @@ final class TableBuilder {
         tableBuiltThisPass = true;
         // Row/column building dominates rendering at large data volumes and
         // the tall-terminal two-pass view builds the table twice per frame.
-        // Cache the built rows keyed by shell.screen/shell.overlay/query plus every
+        // Cache the built rows keyed by screen/overlay/query plus every
         // record file's stamp; any service write changes a stamp and
         // invalidates. Table height/cursor are applied fresh per pass.
         String cacheKey = tableCacheKey();
@@ -229,10 +229,10 @@ final class TableBuilder {
             stamps.append(stamp).append(';');
         }
         // Policy-derived rows (archive candidates, missing-stage labels)
-        // must refresh when config/backend.policies().json changes (e.g. an Alt+P
+        // must refresh when config/policies.json changes (e.g. an Alt+P
         // edit), even though no record file changed. Stamp the config
-        // file itself; adding "backend.policies().json" to the record list above
-        // would wrongly stamp records/backend.policies().json.
+        // file itself; adding "policies.json" to the record list above
+        // would wrongly stamp records/policies.json.
         String policyStamp = policiesStamp();
         if (policyStamp == null) {
             return null;
@@ -248,7 +248,7 @@ final class TableBuilder {
     }
 
     /**
-     * mtime+size stamp of {@code config/backend.policies().json}, mirroring
+     * mtime+size stamp of {@code config/policies.json}, mirroring
      * {@code Storage.recordStamp} (which only stamps record files).
      * Empty string when the file does not exist yet; null when it cannot
      * be stamped (callers must not cache then).
@@ -351,9 +351,9 @@ final class TableBuilder {
     }
 
     /**
-     * Patient id → name map built from one {@code backend.patients().list()} read and
+     * Patient id → name map built from one {@code patients.list()} read and
      * reused for every row in the current update/view cycle. Without this,
-     * rendering a table re-reads backend.patients().json once per row.
+     * rendering a table re-reads patients.json once per row.
      */
     private Map<String, String> patientNames() throws IOException {
         if (patientNamesCache == null) {
@@ -424,7 +424,7 @@ final class TableBuilder {
         Shelf shelf = view.shelf();
         int barWidth = 20;
         int fill = shelf.fullAt() <= 0 ? 0
-                : Math.max(0, Math.min(shell.width, (int) Math.round((double) view.occupied() / shelf.fullAt() * barWidth)));
+                : Math.max(0, Math.min(barWidth, (int) Math.round((double) view.occupied() / shelf.fullAt() * barWidth)));
         String bar = "█".repeat(fill) + "░".repeat(Math.max(0, barWidth - fill));
         return new Row(shelf.code(), view.occupied() + " / " + shelf.fullAt(), bar, capacityLabel(view.status()));
     }

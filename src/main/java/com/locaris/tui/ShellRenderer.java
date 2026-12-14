@@ -105,7 +105,7 @@ final class ShellRenderer {
             return Math.max(1, 2 + shell.extraTableRows);
         }
         // Leave room for the persistent header, metric cards, navigation and footer.
-        // shell.extraTableRows is set briefly by view() for a second measuring pass.
+        // extraTableRows is set briefly by view() for a second measuring pass.
         int chrome = shell.height >= 34 ? 32 : 29;
         return Math.max(1, shell.height - chrome + shell.extraTableRows);
     }
@@ -154,7 +154,7 @@ final class ShellRenderer {
             try {
                 return shell.authScreen.view(ctx);
             } catch (Exception error) {
-                Logs.error("Unable to render sign-in shell.screen", error);
+                Logs.error("Unable to render sign-in screen", error);
                 return "LOCARIS\n\nUnable to render the sign-in screen: " + error.getMessage();
             }
         }
