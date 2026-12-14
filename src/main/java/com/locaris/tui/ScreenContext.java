@@ -5,6 +5,9 @@ import com.locaris.models.FolderRecord;
 import com.locaris.models.Patient;
 import com.locaris.models.Shelf;
 import com.locaris.modules.NodeBackend;
+import com.locaris.tui.forms.EmployeeForm;
+import com.locaris.tui.forms.PatientForm;
+import com.locaris.tui.forms.ShelfForm;
 
 import java.io.IOException;
 
@@ -75,15 +78,15 @@ public final class ScreenContext {
     // the form engine; screens delegate through here.
 
     public void startPatientForm(Patient patient) throws IOException {
-        shell.startPatientForm(patient);
+        PatientForm.start(this, patient);
     }
 
     public void startShelfForm(Shelf shelf) throws IOException {
-        shell.startShelfForm(shelf);
+        ShelfForm.start(this, shelf);
     }
 
     public void startEmployeeForm(Employee employee) {
-        shell.startEmployeeForm(employee);
+        EmployeeForm.start(this, employee);
     }
 
     public void requestDeletePatient() throws IOException {
@@ -210,6 +213,16 @@ public final class ScreenContext {
 
     public String modeLabel() {
         return shell.modeLabel();
+    }
+
+    /** Clears the open form (shell-owned focus/query restoration). */
+    public void clearForm() {
+        shell.clearForm();
+    }
+
+    /** Marks the content zone active (shell-owned focus state). */
+    public void enterContent() {
+        shell.enterContent();
     }
 
     /** Completes a successful login in the shell (A6b auth hand-back). */

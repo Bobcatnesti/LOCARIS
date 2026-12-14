@@ -29,7 +29,11 @@ import com.locaris.tui.screens.EmployeesScreen;
 import com.locaris.tui.screens.AuthScreen;
 import com.locaris.tui.screens.CirculationScreen;
 import com.locaris.tui.screens.FindScreen;
+import com.locaris.tui.forms.EmployeeForm;
 import com.locaris.tui.forms.FormEngine;
+import com.locaris.tui.forms.PatientForm;
+import com.locaris.tui.forms.PolicyForm;
+import com.locaris.tui.forms.ShelfForm;
 import com.locaris.tui.screens.InboxScreen;
 import com.locaris.tui.screens.LogsScreen;
 import com.locaris.tui.screens.MissingScreen;
@@ -556,14 +560,14 @@ public final class LocarisTui implements Model {
         if ("alt+n".equals(key)) {
             overlay = Overlay.NONE;
             jumpToScreen(ScreenId.PATIENTS);
-            try { startPatientForm(null); } catch (IOException e) { showError(e.getMessage()); }
+            try { PatientForm.start(screenContext, null); } catch (IOException e) { showError(e.getMessage()); }
         } else if ("alt+s".equals(key)) {
             overlay = Overlay.NONE;
             jumpToScreen(ScreenId.SHELVES);
-            startShelfForm(null);
+            ShelfForm.start(screenContext, null);
         } else if ("alt+p".equals(key)) {
             overlay = Overlay.NONE;
-            openPolicyForm();
+            PolicyForm.open(screenContext);
         } else if ("alt+m".equals(key)) {
             openMissingDashboard();
         } else if ("alt+i".equals(key)) {
@@ -901,11 +905,11 @@ public final class LocarisTui implements Model {
         try {
             String[] values = values(forms.fields());
             switch (forms.kind()) {
-                case PATIENT -> submitPatient(values);
-                case SHELF -> submitShelf(values);
+                case PATIENT -> PatientForm.submit(screenContext, values);
+                case SHELF -> ShelfForm.submit(screenContext, values);
                 case CHECKOUT, RETURN, TRANSFER -> CirculationScreen.submit(screenContext, values);
-                case EMPLOYEE -> submitEmployee(values);
-                case POLICY -> submitPolicy(values);
+                case EMPLOYEE -> EmployeeForm.submit(screenContext, values);
+                case POLICY -> PolicyForm.submit(screenContext, values);
                 case REQUEST -> submitRequest(values);
                 case RELEASE -> submitRelease(values);
                 default -> {
@@ -917,78 +921,9 @@ public final class LocarisTui implements Model {
         }
     }
 
-    private void submitPatient(String[] values) throws IOException {
-        Patient patient;
-        LocalDate dob = Validation.date(values[1], "Date of birth", false);
-        if (forms.editingId().isBlank()) {
-            patient = patients.create(values[0], values[2], dob, values[3], values[4], user.username());
-            try {
-                archive.create(patient.id(), values[5], values[6], values[7], user.username());
-            } catch (IOException | RuntimeException failure) {
-                try {
-                    patients.delete(patient.id(), user.username());
-                } catch (IOException | RuntimeException rollbackFailure) {
-                    failure.addSuppressed(rollbackFailure);
-                }
-                throw failure;
-            }
-            showSuccess("Patient and folder " + values[5].toUpperCase(Locale.ROOT) + " added.");
-        } else {
-            Patient existing = patients.findById(forms.editingId())
-                    .orElseThrow(() -> new IllegalArgumentException("Patient no longer exists."));
-            Validation.required(values[0], "Patient number");
-            Validation.required(values[2], "Full name");
-            patients.findByNumber(values[0])
-                    .filter(other -> !other.id().equals(existing.id()))
-                    .ifPresent(other -> { throw new IllegalArgumentException(
-                            "Patient number " + values[0].toUpperCase(Locale.ROOT) + " already exists."); });
-            // Mirror PatientService.requireValidDob: Validation.date only
-            // checks format, so reject a future DOB before the folder
-            // change below can apply (and be audited) on its own.
-            if (dob != null && dob.isAfter(LocalDate.now(Clock.systemDefaultZone()))) {
-                throw new IllegalArgumentException("Date of birth cannot be in the future.");
-            }
-            // Apply the folder change first: if it fails (duplicate folder
-            // number, unknown shelf), the patient record stays untouched.
-            Optional<FolderRecord> folder = archive.list().stream().filter(f -> f.patientId().equals(existing.id())).findFirst();
-            if (folder.isPresent()) {
-                FolderRecord previous = folder.get();
-                archive.update(new FolderRecord(previous.id(), existing.id(), values[5], values[6], previous.archived(),
-                        previous.archiveBox(), previous.status(), previous.borrower(), previous.department(),
-                        previous.runner(), previous.dueDate(), LocalDate.now(Clock.systemDefaultZone()), previous.createdAt(),
-                        previous.missingSince(), previous.claimByEmployeeId(), previous.claimRecordedBy(),
-                        previous.claimAt(), previous.claimExpiresAt(), previous.reservedForRequestId(),
-                        previous.reservedUntil(), values[7]), user.username());
-            } else if (!values[5].isBlank() || !values[6].isBlank()) {
-                Validation.required(values[5], "Folder number");
-                Validation.required(values[6], "Shelf code");
-                archive.create(existing.id(), values[5], values[6], values[7], user.username());
-            }
-            patient = patients.update(new Patient(existing.id(), values[0], values[2], dob, values[3], values[4], existing.createdAt()), user.username());
-            showSuccess("Patient record updated.");
-        }
-        clearForm();
-    }
 
-    private void submitShelf(String[] values) throws IOException {
-        int cramped = Validation.positiveInt(values[1], "Cramped from");
-        int full = Validation.positiveInt(values[2], "Full at");
-        if (forms.editingId().isBlank()) {
-            shelves.create(values[0], cramped, full, user.username());
-            showSuccess("Shelf " + values[0].toUpperCase(Locale.ROOT) + " added.");
-        } else {
-            Shelf existing = shelves.list().stream().filter(s -> s.id().equals(forms.editingId())).findFirst()
-                    .orElseThrow(() -> new IllegalArgumentException("Shelf no longer exists."));
-            String code = Validation.required(values[0], "Shelf code").toUpperCase(Locale.ROOT);
-            if (!existing.code().trim().equalsIgnoreCase(code)) {
-                throw new IllegalArgumentException(
-                        "Shelf code cannot be changed here; edit only the thresholds.");
-            }
-            shelves.update(existing.withThresholds(cramped, full), user.username());
-            showSuccess("Shelf thresholds updated.");
-        }
-        clearForm();
-    }
+
+
 
 
 
@@ -1027,138 +962,19 @@ public final class LocarisTui implements Model {
         CirculationScreen.startForm(screenContext, kind, folder);
     }
 
-    void startEmployeeForm(Employee employee) {
-        if (!Roles.canManageEmployees(user)) {
-            if (forms.kind() != FormKind.NONE) {
-                clearForm();
-            }
-            showError("Administrator access is required to manage employee accounts.");
-            return;
-        }
-        forms.setKind(FormKind.EMPLOYEE);
-        forms.setEditingId(employee == null ? "" : employee.id());
-        if (employee == null) {
-            createFields(
-                    List.of("Username", "Full name", "Role", "Hospital ID", "Department", "Schedule", "Password", "Recovery code"),
-                    List.of("login name", "full name", "Doctor / Nurse / Clerk / Receptionist", "physical ID number",
-                            "ward or office", "required for doctors", "8+ characters", "8+ characters"),
-                    List.of("", "", "", "", "", "", "", ""));
-        } else {
-            createFields(
-                    List.of("Full name", "Role", "Hospital ID", "Department", "Schedule", "Active (yes/no)"),
-                    List.of("full name", "Doctor / Nurse / Clerk / Receptionist", "physical ID number",
-                            "ward or office", "required for doctors", "yes"),
-                    List.of(employee.displayName(), employee.role(), employee.hospitalId(),
-                            employee.department(), employee.schedule(), employee.active() ? "yes" : "no"));
-        }
-    }
 
-    private void submitEmployee(String[] values) throws IOException {
-        if (forms.editingId().isBlank()) {
-            Employee created = employees.create(user, values[0], values[1], values[2], values[3],
-                    values[4], values[5], values[6], values[7]);
-            showSuccess("Employee " + created.username() + " created and verified.");
-        } else {
-            Employee updated = employees.update(user, forms.editingId(), values[0], values[1], values[2],
-                    values[3], values[4], activeValue(values[5]));
-            showSuccess("Employee " + updated.username() + " updated.");
-        }
-        clearForm();
-    }
 
-    private void openPolicyForm() {
-        // Reachable only via alt+p, which altAllowed gates to
-        // Administrator/Records Officer before any discard prompt.
-        contentZone = true;
-        startPolicyForm();
-    }
 
-    private void startPolicyForm() {
-        PolicyService.Policies current = policies.loadOrDefaults();
-        forms.setKind(FormKind.POLICY);
-        forms.setEditingId("");
-        createFields(
-                List.of("Awaiting confirmation (days)", "Missing after (days)", "Claim validity (days)",
-                        "Archive inactive (months)", "Reservation hold (hours)", "Reminder cooldown (hours)",
-                        "Default cramped at", "Default full at", "Loan period (days)"),
-                List.of("3", "7", "7", "6", "24", "24", "50", "60", "3"),
-                List.of(String.valueOf(current.awaitingConfirmationDays()),
-                        String.valueOf(current.missingAfterDays()),
-                        String.valueOf(current.claimValidityDays()),
-                        String.valueOf(current.archiveInactiveMonths()),
-                        String.valueOf(current.reservationHoldHours()),
-                        String.valueOf(current.reminderCooldownHours()),
-                        String.valueOf(current.defaultCrampedAt()),
-                        String.valueOf(current.defaultFullAt()), String.valueOf(current.loanDays())));
-    }
 
-    private void submitPolicy(String[] values) throws IOException {
-        PolicyService.Policies requested = new PolicyService.Policies(
-                Validation.positiveInt(values[0], "Awaiting confirmation days"),
-                Validation.positiveInt(values[1], "Missing after days"),
-                Validation.positiveInt(values[2], "Claim validity days"),
-                Validation.positiveInt(values[3], "Archive inactive months"),
-                Validation.positiveInt(values[4], "Reservation hold hours"),
-                Validation.positiveInt(values[5], "Reminder cooldown hours"),
-                Validation.positiveInt(values[6], "Default cramped at"),
-                Validation.positiveInt(values[7], "Default full at"), Validation.positiveInt(values[8], "Loan period days"));
-        policies.update(user, requested);
-        showSuccess("Operational policies updated.");
-        clearForm();
-    }
 
-    void startPatientForm(Patient patient) throws IOException {
-        if (!Roles.canManageFolders(user)) {
-            if (forms.kind() != FormKind.NONE) {
-                clearForm();
-            }
-            showError("Administrator, Records Officer, or Clerk access is required "
-                    + "to manage patients, folders, and shelves.");
-            return;
-        }
-        List<String> labels = List.of("Patient no.", "Date of birth", "Full name", "Phone", "Notes",
-                "Folder no.", "Shelf code", "Slot (optional)");
-        List<String> placeholders = List.of("e.g. P-00001", "YYYY-MM-DD", "patient full name", "optional",
-                "optional", "e.g. F-00001", "e.g. A-01", "e.g. row 2, bay 3");
-        List<String> values = new ArrayList<>(List.of("", "", "", "", "", "", "", ""));
-        if (patient != null) {
-            values.set(0, patient.patientNumber());
-            values.set(1, patient.dateOfBirth() == null ? "" : patient.dateOfBirth().format(DATE));
-            values.set(2, patient.fullName()); values.set(3, patient.phone()); values.set(4, patient.notes());
-            Optional<FolderRecord> folder = archive.list().stream().filter(f -> f.patientId().equals(patient.id())).findFirst();
-            folder.ifPresent(f -> {
-                values.set(5, f.folderNumber());
-                values.set(6, f.shelfCode());
-                values.set(7, f.slotLabel());
-            });
-        }
-        // Publish form state only after the folder lookup above succeeded,
-        // so a failed read cannot strand a half-open form with no fields.
-        forms.setKind(FormKind.PATIENT);
-        forms.setEditingId(patient == null ? "" : patient.id());
-        createFields(labels, placeholders, values);
-    }
 
-    void startShelfForm(Shelf shelf) {
-        if (!Roles.canManageFolders(user)) {
-            if (forms.kind() != FormKind.NONE) {
-                clearForm();
-            }
-            showError("Administrator, Records Officer, or Clerk access is required "
-                    + "to manage patients, folders, and shelves.");
-            return;
-        }
-        forms.setKind(FormKind.SHELF);
-        forms.setEditingId(shelf == null ? "" : shelf.id());
-        PolicyService.Policies current = policies.loadOrDefaults();
-        List<String> labels = List.of("Shelf code", "Cramped from", "Full at");
-        List<String> placeholders = List.of("e.g. A-01", String.valueOf(current.defaultCrampedAt()),
-                String.valueOf(current.defaultFullAt()));
-        List<String> values = shelf == null
-                ? List.of("", String.valueOf(current.defaultCrampedAt()), String.valueOf(current.defaultFullAt()))
-                : List.of(shelf.code(), String.valueOf(shelf.crampedAt()), String.valueOf(shelf.fullAt()));
-        createFields(labels, placeholders, values);
-    }
+
+
+
+
+
+
+
 
     void createFields(List<String> labels, List<String> placeholders, List<String> values) {
         queryFocused = false;
@@ -1167,13 +983,17 @@ public final class LocarisTui implements Model {
         forms.open(forms.kind(), labels, placeholders, values, width);
     }
 
-    private void clearForm() {
+    void clearForm() {
         forms.clear();
         pendingShortcut = null;
         tableCursor = 0;
         queryFocused = currentScreenId() == ScreenId.FIND;
         tableFocused = contentZone && currentScreenId() != ScreenId.FIND;
         if (queryFocused) queryInput.focus(); else queryInput.blur();
+    }
+
+    void enterContent() {
+        contentZone = true;
     }
 
     void exitFolderForm() {
@@ -2278,17 +2098,7 @@ public final class LocarisTui implements Model {
         throw new IllegalArgumentException("Reserve when returned must be yes or no.");
     }
 
-    private static boolean activeValue(String value) {
-        // Strict sets only (mirrors reserveWhenReturned): blank or
-        // prefix garbage must never silently mean "active" — editing an
-        // employee also marks the profile verified in the service.
-        String normalized = value == null ? "" : value.trim().toLowerCase(Locale.ROOT);
-        return switch (normalized) {
-            case "y", "yes", "true", "active", "1" -> true;
-            case "n", "no", "false", "inactive", "0" -> false;
-            default -> throw new IllegalArgumentException("Active must be yes or no.");
-        };
-    }
+
 
     void showSuccess(String message) {
         notice = message == null ? "" : message;
