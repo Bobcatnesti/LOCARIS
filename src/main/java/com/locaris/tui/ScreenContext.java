@@ -148,22 +148,6 @@ public final class ScreenContext {
         shell.requestDeleteFolder();
     }
 
-    public void startRequestForm() throws IOException {
-        shell.startRequestForm();
-    }
-
-    public void fulfillSelectedRequest() throws IOException {
-        shell.fulfillSelectedRequest();
-    }
-
-    public void cancelSelectedRequest() throws IOException {
-        shell.cancelSelectedRequest();
-    }
-
-    public void startReleaseForm() throws IOException {
-        shell.startReleaseForm();
-    }
-
     public int missingTab() {
         return shell.missingTab;
     }
@@ -213,6 +197,11 @@ public final class ScreenContext {
 
     public String modeLabel() {
         return shell.modeLabel();
+    }
+
+    /** Returns keyboard focus to the overlay table after an overlay form closes. */
+    public void focusOverlayTable() {
+        shell.focusOverlayTable();
     }
 
     /** Clears the open form (shell-owned focus/query restoration). */

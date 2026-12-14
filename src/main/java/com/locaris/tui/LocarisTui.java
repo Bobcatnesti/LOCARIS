@@ -33,6 +33,8 @@ import com.locaris.tui.forms.EmployeeForm;
 import com.locaris.tui.forms.FormEngine;
 import com.locaris.tui.forms.PatientForm;
 import com.locaris.tui.forms.PolicyForm;
+import com.locaris.tui.forms.ReleaseForm;
+import com.locaris.tui.forms.RequestForm;
 import com.locaris.tui.forms.ShelfForm;
 import com.locaris.tui.screens.InboxScreen;
 import com.locaris.tui.screens.LogsScreen;
@@ -750,97 +752,22 @@ public final class LocarisTui implements Model {
 
 
 
-    private FolderRequest selectedRequest() throws IOException {
-        List<FolderRequest> rows = requestRows();
-        return rows.isEmpty() ? null : rows.get(Math.min(tableCursor, rows.size() - 1));
-    }
 
-    private List<FolderRequest> requestRows() throws IOException {
-        return requests.queueFor(user);
-    }
 
-    void startRequestForm() throws IOException {
-        FolderRequest selected = selectedRequest();
-        forms.setKind(FormKind.REQUEST);
-        forms.setEditingId("");
-        createFields(
-                List.of("Folder no.", "Requester username", "Priority", "Ward / department",
-                        "Runner (optional)", "Reserve when returned"),
-                List.of("F-00001", "blank = you", "Emergency / Urgent / Routine", "blank = requester ward",
-                        "optional", "y or n"),
-                List.of(selected == null ? "" : selected.folderNumber(), "", "Routine",
-                        "", "", "n"));
-    }
 
-    private void submitRequest(String[] values) throws IOException {
-        boolean reserve = reserveWhenReturned(values[5]);
-        FolderRequest request = requests.create(user, values[0], values[1], values[2], reserve,
-                values[3], values[4]);
-        showSuccess("Request for " + request.folderNumber() + " is "
-                + request.status().name().toLowerCase(Locale.ROOT) + ".");
-        clearForm();
-        focusOverlayTable();
-    }
 
-    void fulfillSelectedRequest() throws IOException {
-        FolderRequest selected = selectedRequest();
-        if (selected == null) {
-            showError("Select a request first.");
-            return;
-        }
-        if (!user.id().equals(selected.requesterEmployeeId()) && !Roles.canWorkQueue(user)) {
-            showError("Only the requester or a queue worker may fulfill this request.");
-            return;
-        }
-        requests.fulfill(user, selected.id(), "");
-        showSuccess("Request for " + selected.folderNumber() + " fulfilled.");
-        tableCursor = 0;
-    }
 
-    void cancelSelectedRequest() throws IOException {
-        FolderRequest selected = selectedRequest();
-        if (selected == null) {
-            showError("Select a request first.");
-            return;
-        }
-        if (!user.id().equals(selected.requesterEmployeeId()) && !Roles.canWorkQueue(user)) {
-            showError("Only the requester or a queue worker may cancel this request.");
-            return;
-        }
-        requests.cancel(user, selected.id(), "Cancelled from the request queue");
-        showSuccess("Request for " + selected.folderNumber() + " cancelled.");
-        tableCursor = 0;
-    }
 
-    void startReleaseForm() throws IOException {
-        FolderRequest selected = selectedRequest();
-        if (selected == null) {
-            showError("Select a request first.");
-            return;
-        }
-        if (selected.status() != com.locaris.models.RequestStatus.RESERVED) {
-            showError("Only a reserved hold can be released.");
-            return;
-        }
-        if (!Roles.canReleaseHold(user)) {
-            showError("Only Records or an administrator may release a reservation hold.");
-            return;
-        }
-        forms.setKind(FormKind.RELEASE);
-        forms.setEditingId(selected.id());
-        createFields(List.of("Release reason"), List.of("required"),
-                List.of(""));
-    }
 
-    private void submitRelease(String[] values) throws IOException {
-        requests.release(user, forms.editingId(), values[0]);
-        showSuccess("Reservation hold released.");
-        clearForm();
-        focusOverlayTable();
-    }
+
+
+
+
+
+
 
     /** Returns keyboard focus to the overlay table after an overlay form closes. */
-    private void focusOverlayTable() {
+    void focusOverlayTable() {
         if (overlay == Overlay.NONE) return;
         contentZone = true;
         queryFocused = false;
@@ -910,8 +837,8 @@ public final class LocarisTui implements Model {
                 case CHECKOUT, RETURN, TRANSFER -> CirculationScreen.submit(screenContext, values);
                 case EMPLOYEE -> EmployeeForm.submit(screenContext, values);
                 case POLICY -> PolicyForm.submit(screenContext, values);
-                case REQUEST -> submitRequest(values);
-                case RELEASE -> submitRelease(values);
+                case REQUEST -> RequestForm.submit(screenContext, values);
+                case RELEASE -> ReleaseForm.submit(screenContext, values);
                 default -> {
                 }
             }
@@ -1113,7 +1040,7 @@ public final class LocarisTui implements Model {
             return notifications.inbox(user);
         }
         if (overlay == Overlay.REQUESTS) {
-            return requestRows();
+            return RequestsScreen.rows(screenContext);
         }
         if (overlay == Overlay.CANDIDATES) {
             return candidateRows();
@@ -1122,7 +1049,7 @@ public final class LocarisTui implements Model {
             case FIND -> findFolders();
             case SHELVES -> shelves.views();
             case ARCHIVE -> archive.list().stream().filter(FolderRecord::archived).toList();
-            case REQUESTS -> requestRows();
+            case REQUESTS -> RequestsScreen.rows(screenContext);
             case LOGS -> logEntries();
             case PATIENTS -> patients.list();
             case EMPLOYEES -> employees.list();
@@ -1163,7 +1090,7 @@ public final class LocarisTui implements Model {
             rows = tableRows;
         } else if (overlay == Overlay.REQUESTS
                 || (currentScreenId() == ScreenId.REQUESTS && overlay == Overlay.NONE)) {
-            List<FolderRequest> requestList = requestRows();
+            List<FolderRequest> requestList = RequestsScreen.rows(screenContext);
             List<Row> tableRows = requestList.stream().map(this::requestRow).toList();
             columns = fitColumns(List.of("PRIORITY", " FOLDER", " REQUESTER", " WARD", " STATUS", " HOLD", " CREATED"),
                     tableRows, new int[]{9, 10, 12, 10, 9, 13, 12});
@@ -2084,19 +2011,7 @@ public final class LocarisTui implements Model {
         return (value % size + size) % size;
     }
 
-    /** Strict y/n parse for "Reserve when returned": anything ambiguous is rejected before the request is created. */
-    private static boolean reserveWhenReturned(String value) {
-        String normalized = value == null ? "" : value.trim().toLowerCase(Locale.ROOT);
-        if (normalized.isEmpty() || normalized.equals("n") || normalized.equals("no")
-                || normalized.equals("false") || normalized.equals("0")) {
-            return false;
-        }
-        if (normalized.equals("y") || normalized.equals("yes") || normalized.equals("true")
-                || normalized.equals("1")) {
-            return true;
-        }
-        throw new IllegalArgumentException("Reserve when returned must be yes or no.");
-    }
+
 
 
 
