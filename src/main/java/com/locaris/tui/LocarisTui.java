@@ -133,6 +133,7 @@ public final class LocarisTui implements Model {
     private final NodeBackend backend;
     final TableBuilder tables;
     private final ShellRenderer renderer;
+    private final KeyRouter router;
     private final ScreenContext screenContext;
     SyncStatusProvider syncProvider;
 
@@ -148,13 +149,13 @@ public final class LocarisTui implements Model {
     TextInput queryInput;
     final FormEngine forms = new FormEngine();
     PendingAction pendingAction = PendingAction.NONE;
-    private String pendingShortcut;
+    String pendingShortcut;
     int tableCursor;
     String notice = "";
     Style noticeStyle = TuiStyles.HELP;
     Overlay overlay = Overlay.NONE;
     int missingTab;
-    private boolean startupKeySeen;
+    boolean startupKeySeen;
     final Set<String> candidateSelection = new LinkedHashSet<>();
     int extraTableRows;
     boolean compactLayout;
@@ -187,6 +188,7 @@ public final class LocarisTui implements Model {
         this.screenContext = new ScreenContext(this);
         this.tables = new TableBuilder(this, this.screenContext);
         this.renderer = new ShellRenderer(this, this.screenContext, this.tables);
+        this.router = new KeyRouter(this, this.screenContext, this.tables);
         this.dashboardCards = new DashboardCards(backend.dashboard(), backend.notifications());
         setupAuth(AuthScreen.AuthView.LOGIN);
         setupQueryInput();
@@ -258,7 +260,7 @@ public final class LocarisTui implements Model {
         return 0;
     }
 
-    private void jumpToScreen(ScreenId id) {
+    void jumpToScreen(ScreenId id) {
         setScreen(screenIndex(id), true);
     }
 
@@ -278,461 +280,7 @@ public final class LocarisTui implements Model {
 
     @Override
     public UpdateResult<? extends Model> update(Message message) {
-        tables.clearRenderCaches();
-        if (message instanceof WindowSizeMessage size) {
-            width = Math.max(1, size.width());
-            height = Math.max(1, size.height());
-            resizeTable();
-            return UpdateResult.from(this);
-        }
-        if (!(message instanceof KeyPressMessage keyMessage)) {
-            return forwardToFocusedInput(message);
-        }
-        String key = keyMessage.key();
-        if (!startupKeySeen) {
-            startupKeySeen = true;
-            if (isSpuriousStartupRune(keyMessage)) {
-                // The terminal's reply to the startup cursor-position query
-                // (ESC[row;colR) can leak its final 'R' as a typed rune.
-                return UpdateResult.from(this);
-            }
-        }
-        if ("ctrl+c".equals(key)) {
-            return UpdateResult.from(this, QuitMessage::new);
-        }
-        TextInput before = focusedInput();
-        UpdateResult<? extends Model> result = user == null
-                ? authScreen.update(screenContext, keyMessage, key)
-                : updateApplication(keyMessage, key);
-        return restartBlinkIfFocusChanged(before, result);
-    }
-
-    /**
-     * If this keypress moved focus to a different input and the handler did
-     * not already return a command (focus commands are discarded at most
-     * call sites), start that input's blink loop so its cursor blinks too.
-     */
-    private UpdateResult<? extends Model> restartBlinkIfFocusChanged(
-            TextInput before, UpdateResult<? extends Model> result) {
-        TextInput after = focusedInput();
-        if (after == null || after == before) {
-            return result;
-        }
-        Command command = result.command();
-        if (command != null && !Command.isNone(command)) {
-            return result;
-        }
-        return new UpdateResult<>(result.model(), after.cursor().blinkCommand());
-    }
-
-    /** True for a lone unmodified 'R' rune, as leaked by a cursor-position reply. */
-    private static boolean isSpuriousStartupRune(KeyPressMessage message) {
-        char[] runes = message.runes();
-        return !message.alt() && runes != null && runes.length == 1 && runes[0] == 'R';
-    }
-
-    /**
-     * Passes non-key messages (cursor blink ticks) to the focused input, the
-     * way a Bubble Tea parent forwards messages to its child components, and
-     * returns the child's resulting command so the blink loop keeps running.
-     * If the tick belonged to a previously focused cursor (focus moved), the
-     * child ignores it and returns no command; restart the loop for the
-     * currently focused cursor instead.
-     */
-    private UpdateResult<? extends Model> forwardToFocusedInput(Message message) {
-        TextInput focused = focusedInput();
-        if (focused == null) {
-            return UpdateResult.from(this);
-        }
-        try {
-            Command command = focused.update(message).command();
-            if (command == null) {
-                command = focused.cursor().blinkCommand();
-            }
-            return UpdateResult.from(this, command);
-        } catch (Exception error) {
-            Logs.error("Focused input update failed", error);
-            try {
-                return UpdateResult.from(this, focused.cursor().blinkCommand());
-            } catch (Exception ignored) {
-                return UpdateResult.from(this);
-            }
-        }
-    }
-
-    private TextInput focusedInput() {
-        if (user == null) {
-            return authScreen.focused();
-        }
-        if (forms.kind() != FormKind.NONE && !forms.fields().isEmpty()) {
-            return forms.focus() >= 0 && forms.focus() < forms.fields().size() ? forms.fields().get(forms.focus()) : null;
-        }
-        return queryFocused ? queryInput : null;
-    }
-
-
-
-    private UpdateResult<? extends Model> updateApplication(KeyPressMessage message, String key) {
-        if (pendingAction != PendingAction.NONE) {
-            // Enter may confirm discarding a form, but never a deletion:
-            // the prompt advertises only y/n for destructive actions.
-            if ("y".equalsIgnoreCase(key)
-                    || ("enter".equals(key) && pendingAction == PendingAction.DISCARD_FORM)) {
-                PendingAction action = pendingAction;
-                pendingAction = PendingAction.NONE;
-                if (action == PendingAction.DISCARD_FORM) {
-                    String shortcut = pendingShortcut;
-                    pendingShortcut = null;
-                    runAltShortcut(shortcut);
-                } else {
-                    try {
-                        if (action == PendingAction.DELETE_PATIENT) PatientsScreen.deleteSelected(screenContext);
-                        else if (action == PendingAction.DELETE_SHELF) ShelvesScreen.deleteSelected(screenContext);
-                        else FindScreen.deleteSelected(screenContext);
-                    } catch (Exception e) {
-                        showError(e.getMessage());
-                        Logs.error("Confirmed deletion failed", e);
-                    }
-                }
-                return UpdateResult.from(this);
-            }
-            if ("n".equalsIgnoreCase(key) || "esc".equals(key)) {
-                boolean discard = pendingAction == PendingAction.DISCARD_FORM;
-                pendingAction = PendingAction.NONE;
-                pendingShortcut = null;
-                showSuccess(discard ? "Form kept." : "Deletion canceled.");
-                return UpdateResult.from(this);
-            }
-            if (!isAltShortcut(key)) {
-                return UpdateResult.from(this);
-            }
-            // An Alt shortcut cancels the prompt and falls through to be handled.
-            boolean discard = pendingAction == PendingAction.DISCARD_FORM;
-            pendingAction = PendingAction.NONE;
-            pendingShortcut = null;
-            showSuccess(discard ? "Form kept." : "Deletion canceled.");
-        }
-        if (isAltShortcut(key)) {
-            if (!altAllowed(key)) {
-                // Not registered for this role: swallow the key entirely
-                // (no discard prompt, no error) — as if it did not exist.
-                return UpdateResult.from(this);
-            }
-            if (forms.kind() != FormKind.NONE && isFormDirty()) {
-                pendingAction = PendingAction.DISCARD_FORM;
-                pendingShortcut = key;
-                notice = "Discard form changes? Press y to discard and continue, n to stay.";
-                noticeStyle = TuiStyles.WARN_STYLE;
-                return UpdateResult.from(this);
-            }
-            runAltShortcut(key);
-            return UpdateResult.from(this);
-        }
-        if (overlay != Overlay.NONE && forms.kind() == FormKind.NONE) {
-            return updateOverlay(message, key);
-        }
-        if ("up".equals(key) && contentZone && forms.kind() != FormKind.NONE) {
-            // focusField wraps, so Up from the first field goes to the last
-            // instead of exiting the content zone and stranding the form.
-            focusField(forms.focus() - 1);
-            return UpdateResult.from(this);
-        }
-        if ("down".equals(key) && contentZone && forms.kind() != FormKind.NONE) {
-            focusField(forms.focus() + 1);
-            return UpdateResult.from(this);
-        }
-        if ("up".equals(key) && contentZone && forms.kind() == FormKind.NONE && tableFocused) {
-            if (tableCursor > 0) {
-                moveTable(-1);
-                return UpdateResult.from(this);
-            }
-            tableFocused = false;
-        }
-        if ("up".equals(key)) {
-            contentZone = false;
-            blurContentInputs();
-            return UpdateResult.from(this);
-        }
-        if ("down".equals(key) && contentZone && forms.kind() == FormKind.NONE) {
-            if (currentScreenId() == ScreenId.FIND && queryFocused) {
-                queryFocused = false;
-                queryInput.blur();
-                tableFocused = true;
-                tableCursor = 0;
-                if (tables.table() != null) tables.table().setCursor(0);
-                return UpdateResult.from(this);
-            }
-            tableFocused = true;
-            moveTable(1);
-            return UpdateResult.from(this);
-        }
-        if ("down".equals(key) && !contentZone) {
-            if (currentScreenId() == ScreenId.REQUESTS) {
-                refreshQueueQuietly();
-            }
-            contentZone = true;
-            focusContentInput();
-            return UpdateResult.from(this);
-        }
-        if (!contentZone && ("left".equals(key) || "h".equals(key))) {
-            setScreen(Math.max(0, screen - 1), false);
-            return UpdateResult.from(this);
-        }
-        if (!contentZone && ("right".equals(key) || "l".equals(key))) {
-            setScreen(Math.min(visibleScreens().size() - 1, screen + 1), false);
-            return UpdateResult.from(this);
-        }
-        if (contentZone && forms.kind() != FormKind.NONE) {
-            return updateForm(message, key);
-        }
-        if (contentZone && currentScreenId() == ScreenId.FIND && queryFocused) {
-            if ("esc".equals(key)) { contentZone = false; blurContentInputs(); return UpdateResult.from(this); }
-            if ("enter".equals(key)) { queryFocused = false; tableFocused = true; queryInput.blur(); return UpdateResult.from(this); }
-            Command command;
-            try {
-                command = queryInput.update(message).command();
-            } catch (Exception error) {
-                showError(error.getMessage());
-                Logs.error("Search input update failed", error);
-                return UpdateResult.from(this);
-            }
-            tableCursor = 0;
-            return UpdateResult.from(this, command);
-        }
-        // Plain q opens the request queue here (menu/content zones only:
-        // form fields above and the search box capture q as typed text).
-        if ("q".equals(key)) { openRequests(); return UpdateResult.from(this); }
-        Integer directScreen = menuIndex(key);
-        if (directScreen != null) { setScreen(directScreen, true); return UpdateResult.from(this); }
-        if ("esc".equals(key)) { contentZone = false; tableFocused = false; blurContentInputs(); return UpdateResult.from(this); }
-        if ("k".equals(key)) {
-            moveTable(-1);
-            return UpdateResult.from(this);
-        }
-        if ("j".equals(key)) {
-            moveTable(1);
-            return UpdateResult.from(this);
-        }
-        if (!contentZone && forms.kind() != FormKind.NONE && "enter".equals(key)) {
-            // Enter on a hovered folder form enters its fields.
-            contentZone = true;
-            focusContentInput();
-            return UpdateResult.from(this);
-        }
-        handleScreenKey(key);
-        return UpdateResult.from(this);
-    }
-
-    private static boolean isAltShortcut(String key) {
-        return List.of("alt+n", "alt+s", "alt+p", "alt+m", "alt+i", "alt+q", "alt+a", "alt+y").contains(key);
-    }
-
-    private boolean isFormDirty() {
-        return forms.isDirty();
-    }
-
-    /** Runs an Alt shortcut, containing failures as an error notice instead of escaping update(). */
-    private void runAltShortcut(String key) {
-        try {
-            handleAltShortcut(key);
-        } catch (Exception error) {
-            showError(error.getMessage());
-            Logs.error("Alt shortcut failed", error);
-        }
-    }
-
-    /** Alt shortcuts registered for the signed-in role (Phase 2); others do not exist. */
-    private boolean altAllowed(String key) {
-        return switch (key) {
-            case "alt+n", "alt+s" -> Capability.MANAGE_FOLDERS.allows(user);
-            case "alt+p" -> Capability.OPERATIONAL_POLICIES.allows(user);
-            case "alt+m" -> Capability.HANDLE_MISSING.allows(user);
-            case "alt+a" -> Capability.ARCHIVE.allows(user);
-            case "alt+y" -> syncProvider != null && Capability.VIEW_SYNC_STATUS.allows(user);
-            default -> true; // alt+i inbox, alt+q logout: every signed-in role
-        };
-    }
-
-    private void handleAltShortcut(String key) {
-        if ("alt+n".equals(key)) {
-            overlay = Overlay.NONE;
-            jumpToScreen(ScreenId.PATIENTS);
-            try { PatientForm.start(screenContext, null); } catch (IOException e) { showError(e.getMessage()); }
-        } else if ("alt+s".equals(key)) {
-            overlay = Overlay.NONE;
-            jumpToScreen(ScreenId.SHELVES);
-            ShelfForm.start(screenContext, null);
-        } else if ("alt+p".equals(key)) {
-            overlay = Overlay.NONE;
-            PolicyForm.open(screenContext);
-        } else if ("alt+m".equals(key)) {
-            openMissingDashboard();
-        } else if ("alt+i".equals(key)) {
-            openInbox();
-        } else if ("alt+q".equals(key)) {
-            logout();
-        } else if ("alt+a".equals(key)) {
-            openCandidates();
-        } else if ("alt+y".equals(key)) {
-            jumpToScreen(ScreenId.SYNC);
-        }
-    }
-
-    private UpdateResult<? extends Model> updateForm(KeyPressMessage message, String key) {
-        if (forms.fields().isEmpty()) {
-            clearForm();
-            return UpdateResult.from(this);
-        }
-        if ("esc".equals(key)) {
-            FormKind previous = forms.kind();
-            if (previous == FormKind.CHECKOUT || previous == FormKind.RETURN || previous == FormKind.TRANSFER) {
-                exitFolderForm();
-            } else {
-                clearForm();
-                if (previous == FormKind.REQUEST || previous == FormKind.RELEASE) {
-                    focusOverlayTable();
-                }
-            }
-            return UpdateResult.from(this);
-        }
-        if ("tab".equals(key) || "shift+tab".equals(key)) {
-            focusField(forms.focus() + ("shift+tab".equals(key) ? -1 : 1));
-            return UpdateResult.from(this);
-        }
-        if ("enter".equals(key)) {
-            if (forms.focus() < forms.fields().size() - 1) {
-                focusField(forms.focus() + 1);
-            } else {
-                submitForm();
-            }
-            return UpdateResult.from(this);
-        }
-        try {
-            return UpdateResult.from(this, forms.fields().get(forms.focus()).update(message).command());
-        } catch (Exception error) {
-            showError(error.getMessage());
-            Logs.error("Form input update failed", error);
-            return UpdateResult.from(this);
-        }
-    }
-
-    private void handleScreenKey(String key) {
-        try {
-            switch (currentScreenId()) {
-                case FIND -> FindScreen.handleKey(screenContext, key);
-                case SHELVES -> ShelvesScreen.handleKey(screenContext, key);
-                case ARCHIVE -> ArchiveScreen.handleKey(screenContext, key);
-                case REQUESTS -> RequestsScreen.handleKey(screenContext, key);
-                case LOGS -> LogsScreen.handleKey(screenContext, key);
-                case PATIENTS -> PatientsScreen.handleKey(screenContext, key);
-                case EMPLOYEES -> EmployeesScreen.handleKey(screenContext, key);
-                case SYNC -> SyncScreen.handleKey(screenContext, key);
-                default -> {
-                }
-            }
-        } catch (Exception e) {
-            showError(e.getMessage());
-            Logs.error("TUI action failed", e);
-        }
-    }
-
-    private UpdateResult<? extends Model> updateOverlay(KeyPressMessage message, String key) {
-        if ("q".equals(key)) { openRequests(); return UpdateResult.from(this); }
-        if ("esc".equals(key)) {
-            closeOverlay();
-            return UpdateResult.from(this);
-        }
-        if (overlay == Overlay.MISSING
-                && ("left".equals(key) || "right".equals(key) || "tab".equals(key))) {
-            missingTab = 1 - missingTab;
-            tableCursor = 0;
-            if (tables.table() != null) tables.table().setCursor(0);
-            return UpdateResult.from(this);
-        }
-        if ("up".equals(key)) {
-            moveTable(-1);
-            return UpdateResult.from(this);
-        }
-        if ("down".equals(key)) {
-            moveTable(1);
-            return UpdateResult.from(this);
-        }
-        try {
-            if (overlay == Overlay.MISSING) MissingScreen.handleKey(screenContext, key);
-            else if (overlay == Overlay.REQUESTS) RequestsScreen.handleKey(screenContext, key);
-            else if (overlay == Overlay.CANDIDATES) CandidatesScreen.handleKey(screenContext, key);
-            else InboxScreen.handleKey(screenContext, key);
-        } catch (Exception error) {
-            showError(error.getMessage());
-            Logs.error("Overlay action failed", error);
-        }
-        return UpdateResult.from(this);
-    }
-
-    private void openMissingDashboard() {
-        if (!Capability.HANDLE_MISSING.allows(user)) return;
-        try {
-            missing.applyLifecycle();
-        } catch (Exception error) {
-            showError(error.getMessage());
-            Logs.error("Missing lifecycle refresh failed", error);
-        }
-        clearForm();
-        overlay = Overlay.MISSING;
-        missingTab = 0;
-        contentZone = true;
-        queryFocused = false;
-        queryInput.blur();
-        tableFocused = true;
-        tableCursor = 0;
-    }
-
-    private void openInbox() {
-        clearForm();
-        overlay = Overlay.INBOX;
-        contentZone = true;
-        queryFocused = false;
-        queryInput.blur();
-        tableFocused = true;
-        tableCursor = 0;
-    }
-
-    private void refreshQueueQuietly() {
-        try {
-            requests.refresh();
-        } catch (Exception error) {
-            showError(error.getMessage());
-            Logs.error("Request queue refresh failed", error);
-        }
-    }
-
-    private void openRequests() {
-        refreshQueueQuietly();
-        clearForm();
-        overlay = Overlay.REQUESTS;
-        contentZone = true;
-        queryFocused = false;
-        queryInput.blur();
-        tableFocused = true;
-        tableCursor = 0;
-    }
-
-    private void openCandidates() {
-        if (!Capability.ARCHIVE.allows(user)) return;
-        try {
-            requests.refresh();
-        } catch (Exception error) {
-            showError(error.getMessage());
-            Logs.error("Archive candidate refresh failed", error);
-        }
-        clearForm();
-        overlay = Overlay.CANDIDATES;
-        candidateSelection.clear();
-        contentZone = true;
-        queryFocused = false;
-        queryInput.blur();
-        tableFocused = true;
-        tableCursor = 0;
+        return router.update(message);
     }
 
 
@@ -741,9 +289,45 @@ public final class LocarisTui implements Model {
 
 
 
-    private List<FolderRecord> candidateRows() throws IOException {
-        return archive.candidates();
-    }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 
@@ -788,7 +372,7 @@ public final class LocarisTui implements Model {
         queryInput.blur();
     }
 
-    private void closeOverlay() {
+    void closeOverlay() {
         overlay = Overlay.NONE;
         contentZone = false;
         tableFocused = false;
@@ -823,25 +407,7 @@ public final class LocarisTui implements Model {
 
 
 
-    private void submitForm() {
-        try {
-            String[] values = values(forms.fields());
-            switch (forms.kind()) {
-                case PATIENT -> PatientForm.submit(screenContext, values);
-                case SHELF -> ShelfForm.submit(screenContext, values);
-                case CHECKOUT, RETURN, TRANSFER -> CirculationScreen.submit(screenContext, values);
-                case EMPLOYEE -> EmployeeForm.submit(screenContext, values);
-                case POLICY -> PolicyForm.submit(screenContext, values);
-                case REQUEST -> RequestForm.submit(screenContext, values);
-                case RELEASE -> ReleaseForm.submit(screenContext, values);
-                default -> {
-                }
-            }
-        } catch (Exception e) {
-            showError(e.getMessage());
-            Logs.error("Form submission failed", e);
-        }
-    }
+
 
 
 
@@ -918,7 +484,7 @@ public final class LocarisTui implements Model {
         queryInput.blur();
     }
 
-    private void blurContentInputs() {
+    void blurContentInputs() {
         queryFocused = false;
         tableFocused = false;
         if (queryInput != null) queryInput.blur();
@@ -931,7 +497,7 @@ public final class LocarisTui implements Model {
         }
     }
 
-    private void focusContentInput() {
+    void focusContentInput() {
         if (forms.kind() != FormKind.NONE && !forms.fields().isEmpty()) {
             focusField(forms.focus());
         } else if (currentScreenId() == ScreenId.FIND) {
@@ -945,11 +511,11 @@ public final class LocarisTui implements Model {
 
 
 
-    private void focusField(int index) {
+    void focusField(int index) {
         forms.focusField(index);
     }
 
-    private void setScreen(int next, boolean enterContent) {
+    void setScreen(int next, boolean enterContent) {
         overlay = Overlay.NONE;
         screen = Math.max(0, Math.min(visibleScreens().size() - 1, next));
         if (currentScreenId() == ScreenId.REQUESTS && enterContent) {
@@ -958,7 +524,7 @@ public final class LocarisTui implements Model {
             // Merely hovering the menu item (enterContent=false) must not
             // refresh: that would expire holds and send notifications from
             // mere menu navigation.
-            refreshQueueQuietly();
+            router.refreshQueueQuietly();
         }
         contentZone = enterContent;
         tableCursor = 0;
@@ -972,7 +538,7 @@ public final class LocarisTui implements Model {
         if (!contentZone) blurContentInputs();
     }
 
-    private void moveTable(int delta) {
+    void moveTable(int delta) {
         try {
             int size = currentRows().size();
             if (size == 0) return;
@@ -984,7 +550,7 @@ public final class LocarisTui implements Model {
         }
     }
 
-    private Integer menuIndex(String key) {
+    Integer menuIndex(String key) {
         if (key.length() == 1 && Character.isDigit(key.charAt(0))) {
             int digit = Integer.parseInt(key);
             int visibleCount = visibleScreens().size();
@@ -1018,7 +584,7 @@ public final class LocarisTui implements Model {
 
 
 
-    private void resizeTable() {
+    void resizeTable() {
         if (tables.table() != null) {
             tables.table().setWidth(Math.max(1, width - TuiStyles.panel(false).getHorizontalFrameSize()));
             tables.table().setHeight(tableHeight());
@@ -1185,7 +751,7 @@ public final class LocarisTui implements Model {
         return result;
     }
 
-    private static String[] values(List<TextInput> inputs) {
+    static String[] values(List<TextInput> inputs) {
         String[] result = new String[inputs.size()];
         for (int i = 0; i < inputs.size(); i++) result[i] = inputs.get(i).value().trim();
         return result;
