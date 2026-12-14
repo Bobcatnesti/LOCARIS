@@ -385,7 +385,12 @@ public final class CentralServer implements AutoCloseable {
                     List<JsonNode> nodes = store.readList(file, JsonNode.class);
                     ArrayNode body = mapper.createArrayNode();
                     nodes.forEach(body::add);
-                    yield ok(body);
+                    ObjectNode response = ok(body);
+                    String stamp = store.recordStamp(file);
+                    if (stamp != null) {
+                        response.put("stamp", stamp);
+                    }
+                    yield response;
                 }
                 case "writeList" -> {
                     // Regression (audit): a non-array body must never
@@ -397,8 +402,34 @@ public final class CentralServer implements AutoCloseable {
                     String file = request.path("file").asText();
                     List<JsonNode> nodes = new ArrayList<>();
                     body.forEach(nodes::add);
-                    store.writeList(file, nodes);
-                    yield ok(null);
+                    JsonNode baseStamp = request.get("baseStamp");
+                    ObjectNode response;
+                    if (baseStamp != null && !baseStamp.isNull()) {
+                        // Optimistic concurrency (G5a): check+write atomically
+                        // so a concurrent client's intervening write turns
+                        // into a loud rejection instead of a silent lost update.
+                        synchronized (store) {
+                            String current = store.recordStamp(file);
+                            if (current != null && !baseStamp.asText().equals(current)) {
+                                yield errorResponse("Concurrent modification of " + file
+                                        + ": another instance changed it since it was read. Re-read and retry.");
+                            }
+                            store.writeList(file, nodes);
+                            response = ok(null);
+                            String stamp = store.recordStamp(file);
+                            if (stamp != null) {
+                                response.put("stamp", stamp);
+                            }
+                        }
+                    } else {
+                        store.writeList(file, nodes);
+                        response = ok(null);
+                        String stamp = store.recordStamp(file);
+                        if (stamp != null) {
+                            response.put("stamp", stamp);
+                        }
+                    }
+                    yield response;
                 }
                 case "appendEvent" -> {
                     JsonNode body = request.get("body");
@@ -433,10 +464,51 @@ public final class CentralServer implements AutoCloseable {
                     }
                     yield response;
                 }
-                case "readJson" -> ok(store.readJson(resolve(request)));
+                case "pathStamp" -> {
+                    ObjectNode response = ok(null);
+                    String stamp = store.pathStamp(resolve(request));
+                    if (stamp != null) {
+                        response.put("stamp", stamp);
+                    }
+                    yield response;
+                }
+                case "readJson" -> {
+                    Path path = resolve(request);
+                    ObjectNode response = ok(store.readJson(path));
+                    String stamp = store.pathStamp(path);
+                    if (stamp != null) {
+                        response.put("stamp", stamp);
+                    }
+                    yield response;
+                }
                 case "writeJson" -> {
-                    store.writeJson(resolve(request), request.get("body"));
-                    yield ok(null);
+                    Path path = resolve(request);
+                    JsonNode baseStamp = request.get("baseStamp");
+                    ObjectNode response;
+                    if (baseStamp != null && !baseStamp.isNull()) {
+                        synchronized (store) {
+                            String current = store.pathStamp(path);
+                            if (current != null && !current.isEmpty()
+                                    && !baseStamp.asText().equals(current)) {
+                                yield errorResponse("Concurrent modification of " + path
+                                        + ": another instance changed it since it was read. Re-read and retry.");
+                            }
+                            store.writeJson(path, request.get("body"));
+                            response = ok(null);
+                            String stamp = store.pathStamp(path);
+                            if (stamp != null) {
+                                response.put("stamp", stamp);
+                            }
+                        }
+                    } else {
+                        store.writeJson(path, request.get("body"));
+                        response = ok(null);
+                        String stamp = store.pathStamp(path);
+                        if (stamp != null) {
+                            response.put("stamp", stamp);
+                        }
+                    }
+                    yield response;
                 }
                 default -> errorResponse("Unknown centralized op: " + op);
             };

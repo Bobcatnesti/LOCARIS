@@ -50,6 +50,9 @@ public final class RemoteRecordStore implements RecordStore, SyncStatusProvider,
     private volatile Socket socket;
     private BufferedReader in;
     private BufferedWriter out;
+    /** Optimistic-concurrency stamps from this client's last content reads (G5a). */
+    private final java.util.Map<String, String> trackedStamps = new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.Map<String, String> trackedPathStamps = new java.util.concurrent.ConcurrentHashMap<>();
     private volatile String lastResult = "not connected";
     private volatile Instant lastSyncAt;
     private volatile String lastError = "";
@@ -333,7 +336,12 @@ public final class RemoteRecordStore implements RecordStore, SyncStatusProvider,
     public <T> List<T> readList(String filename, Class<T> type) throws IOException {
         ObjectNode request = baseRequest("readList");
         request.put("file", filename);
-        JsonNode body = request(request).get("body");
+        JsonNode response = request(request);
+        JsonNode body = response.get("body");
+        JsonNode stamp = response.get("stamp");
+        if (stamp != null && !stamp.isNull()) {
+            trackedStamps.put(filename, stamp.asText());
+        }
         List<T> result = new ArrayList<>();
         if (body == null || body.isNull()) {
             return result;
@@ -366,7 +374,15 @@ public final class RemoteRecordStore implements RecordStore, SyncStatusProvider,
         ObjectNode request = baseRequest("writeList");
         request.put("file", filename);
         request.set("body", mapper.valueToTree(records));
-        request(request);
+        String baseStamp = trackedStamps.get(filename);
+        if (baseStamp != null) {
+            request.put("baseStamp", baseStamp);
+        }
+        JsonNode response = request(request);
+        JsonNode stamp = response.get("stamp");
+        if (stamp != null && !stamp.isNull()) {
+            trackedStamps.put(filename, stamp.asText());
+        }
     }
 
     @Override
@@ -402,9 +418,14 @@ public final class RemoteRecordStore implements RecordStore, SyncStatusProvider,
         ObjectNode request = baseRequest("readJson");
         request.put("dir", directoryOf(path));
         request.put("name", path.getFileName().toString());
-        JsonNode body = request(request).get("body");
+        JsonNode response = request(request);
+        JsonNode body = response.get("body");
         if (body == null || body.isNull()) {
             throw new IOException("Centralized readJson returned no document for " + path);
+        }
+        JsonNode stamp = response.get("stamp");
+        if (stamp != null && !stamp.isNull()) {
+            trackedPathStamps.put(pathKey(path), stamp.asText());
         }
         return body;
     }
@@ -415,7 +436,32 @@ public final class RemoteRecordStore implements RecordStore, SyncStatusProvider,
         request.put("dir", directoryOf(path));
         request.put("name", path.getFileName().toString());
         request.set("body", data);
-        request(request);
+        String baseStamp = trackedPathStamps.get(pathKey(path));
+        if (baseStamp != null) {
+            request.put("baseStamp", baseStamp);
+        }
+        JsonNode response = request(request);
+        JsonNode stamp = response.get("stamp");
+        if (stamp != null && !stamp.isNull()) {
+            trackedPathStamps.put(pathKey(path), stamp.asText());
+        }
+    }
+
+    @Override
+    public String pathStamp(Path path) {
+        try {
+            ObjectNode request = baseRequest("pathStamp");
+            request.put("dir", directoryOf(path));
+            request.put("name", path.getFileName().toString());
+            JsonNode stamp = request(request).get("stamp");
+            return stamp == null || stamp.isNull() ? null : stamp.asText();
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    private static String pathKey(Path path) {
+        return path.toAbsolutePath().normalize().toString();
     }
 
     private static String directoryOf(Path path) {

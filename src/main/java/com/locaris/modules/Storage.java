@@ -54,6 +54,16 @@ public class Storage implements RecordStore {
     }
 
     private final Map<String, CachedList> readCache = new HashMap<>();
+
+    /**
+     * Optimistic concurrency (G5a): stamp recorded at last read per file/path
+     * on this instance; a write whose expected stamp no longer matches the
+     * current file stamp fails loudly instead of silently overwriting
+     * another instance's intervening write. Guarded by this instance's
+     * synchronized methods. Writes with no prior read stay unconditional.
+     */
+    private final Map<String, String> lastReadStamps = new HashMap<>();
+    private final Map<String, String> lastReadPathStamps = new HashMap<>();
     private int bulkDepth;
     private final java.util.Set<Path> bulkDirtyFiles = new java.util.HashSet<>();
     private final java.util.Set<Path> bulkDirtyDirs = new java.util.HashSet<>();
@@ -235,6 +245,9 @@ public class Storage implements RecordStore {
     }
 
     public synchronized ObjectNode readObject(Path path) throws IOException {
+        // Track before parsing: a repair write after a failed parse must
+        // be allowed to overwrite the exact content just observed.
+        lastReadPathStamps.put(pathKey(path), pathStamp(path));
         JsonNode node = read(path);
         if (!node.isObject()) {
             throw new IOException("Expected JSON object: " + path);
@@ -257,6 +270,7 @@ public class Storage implements RecordStore {
         if (stamp != null) {
             CachedList cached = readCache.get(key);
             if (cached != null && cached.stamp.equals(stamp)) {
+                lastReadStamps.put(filename, stamp);
                 @SuppressWarnings("unchecked")
                 List<T> hit = (List<T>) cached.records();
                 return new ArrayList<>(hit);
@@ -299,6 +313,7 @@ public class Storage implements RecordStore {
             // Null elements are filtered above, so the cached list never
             // hands services a null record to dereference.
             readCache.put(key, new CachedList(Collections.unmodifiableList(new ArrayList<>(result)), stamp));
+            lastReadStamps.put(filename, stamp);
         }
         return result;
     }
@@ -320,12 +335,39 @@ public class Storage implements RecordStore {
     }
 
     public synchronized <T> void writeList(String filename, List<T> records) throws IOException {
+        checkUnchangedList(filename);
         ArrayNode array = mapper.createArrayNode();
         for (T record : records) {
             array.addPOJO(record);
         }
         write(recordPath(filename), array);
         readCache.keySet().removeIf(key -> key.startsWith(filename + "|"));
+        trackStampAfterWrite(filename);
+    }
+
+    /** Fails loudly when another instance changed {@code filename} since this instance read it. */
+    private void checkUnchangedList(String filename) throws IOException {
+        String expected = lastReadStamps.get(filename);
+        if (expected == null) {
+            return;
+        }
+        String current = recordStamp(filename);
+        if (current != null && !expected.equals(current)) {
+            throw new IOException("Concurrent modification of " + filename
+                    + ": another instance changed it since it was read (expected stamp "
+                    + expected + ", current " + current + "). Re-read and retry.");
+        }
+    }
+
+    private void trackStampAfterWrite(String filename) {
+        String stamp = recordStamp(filename);
+        if (stamp != null) {
+            lastReadStamps.put(filename, stamp);
+        }
+    }
+
+    private static String pathKey(Path path) {
+        return path.toAbsolutePath().normalize().toString();
     }
 
     /**
@@ -697,13 +739,25 @@ public class Storage implements RecordStore {
     }
 
     @Override
-    public JsonNode readJson(Path path) throws IOException {
+    public synchronized JsonNode readJson(Path path) throws IOException {
+        lastReadPathStamps.put(pathKey(path), pathStamp(path));
         return read(path);
     }
 
     @Override
-    public void writeJson(Path path, JsonNode data) throws IOException {
+    public synchronized void writeJson(Path path, JsonNode data) throws IOException {
+        String expected = lastReadPathStamps.get(pathKey(path));
+        if (expected != null) {
+            String current = pathStamp(path);
+            // Absent file (stamp "") has nothing to lose: recreation wins.
+            if (!current.isEmpty() && !expected.equals(current)) {
+                throw new IOException("Concurrent modification of " + pathKey(path)
+                        + ": another instance changed it since it was read (expected stamp "
+                        + expected + ", current " + current + "). Re-read and retry.");
+            }
+        }
         write(path, data);
+        lastReadPathStamps.put(pathKey(path), pathStamp(path));
     }
 
     @Override

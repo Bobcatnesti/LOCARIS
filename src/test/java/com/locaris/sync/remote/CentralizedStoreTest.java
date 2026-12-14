@@ -8,6 +8,7 @@ import com.locaris.modules.LocarisApplication;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
 import java.net.InetAddress;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -80,6 +81,26 @@ class CentralizedStoreTest {
             int batchOne = actions.indexOf("BATCH_ONE");
             assertTrue(batchOne >= 0 && actions.get(batchOne + 1).equals("BATCH_TWO"),
                     "batch events must land consecutively: " + actions);
+
+            // Optimistic concurrency (G5a): a second client writing over a
+            // list this client read before the intervening write is refused
+            // loudly instead of silently losing the intervening write.
+            RemoteRecordStore other = new RemoteRecordStore("127.0.0.1", server.port(), "client-2");
+            try {
+                List<Employee> staleView = client.readList(Storage.EMPLOYEES, Employee.class);
+                other.writeList(Storage.EMPLOYEES, List.of(
+                        employee("e9", "intervening"), employee("e1", "admin")));
+                RemoteRecordStore staleWriter = client;
+                IOException conflict = assertThrows(IOException.class,
+                        () -> staleWriter.writeList(Storage.EMPLOYEES, staleView));
+                assertTrue(conflict.getMessage().contains("Concurrent modification"),
+                        conflict.getMessage());
+                // Re-read (fresh stamp) then write succeeds.
+                List<Employee> fresh = client.readList(Storage.EMPLOYEES, Employee.class);
+                client.writeList(Storage.EMPLOYEES, fresh);
+            } finally {
+                other.close();
+            }
 
             // Stamp exists and changes after a differently-sized write.
             String stamp1 = client.recordStamp(Storage.EMPLOYEES);

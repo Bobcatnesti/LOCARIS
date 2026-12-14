@@ -115,6 +115,37 @@ class SharedInstanceTest {
     }
 
     @Test
+    void concurrentCompoundEditConflictIsLoud() throws Exception {
+        Path dir = root.resolve("occ-shared");
+        LocarisApplication owner = LocarisApplication.initialize(singleConfig(dir, "owner-node"));
+        LocarisApplication attached = null;
+        try {
+            attached = LocarisApplication.initialize(singleConfig(dir, "attached-node"));
+            // Both instances read the same patients list; the owner then
+            // writes through its services. The attached instance's stale
+            // whole-list write must be rejected, not silently overwrite.
+            var staleView = attached.backend().store().readList(
+                    com.locaris.modules.Storage.PATIENTS, com.locaris.models.Patient.class);
+            owner.backend().patients().create("P-40001", "Owner Patient",
+                    LocalDate.of(1970, 1, 1), "", "", "admin");
+            LocarisApplication staleAttached = attached;
+            java.io.IOException conflict = org.junit.jupiter.api.Assertions.assertThrows(
+                    java.io.IOException.class,
+                    () -> staleAttached.backend().store().writeList(
+                            com.locaris.modules.Storage.PATIENTS, staleView));
+            assertTrue(conflict.getMessage().contains("Concurrent modification"),
+                    conflict.getMessage());
+            assertEquals(1, owner.backend().patients().list().size(),
+                    "the intervening owner write must survive the rejected stale write");
+        } finally {
+            if (attached != null) {
+                attached.close();
+            }
+            owner.close();
+        }
+    }
+
+    @Test
     void attachedInstanceSurvivesOwnerRestart() throws Exception {
         Path dir = root.resolve("shared-restart");
         LocarisApplication owner = LocarisApplication.initialize(singleConfig(dir, "owner-node"));
