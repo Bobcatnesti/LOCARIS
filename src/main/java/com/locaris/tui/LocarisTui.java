@@ -113,9 +113,9 @@ public final class LocarisTui implements Model {
 
     public enum FormKind { NONE, PATIENT, SHELF, CHECKOUT, RETURN, TRANSFER, EMPLOYEE, POLICY, REQUEST, RELEASE }
     enum Overlay { NONE, MISSING, INBOX, REQUESTS, CANDIDATES }
-    private enum PendingAction { NONE, DELETE_PATIENT, DELETE_SHELF, DELETE_FOLDER, DISCARD_FORM }
+    enum PendingAction { NONE, DELETE_PATIENT, DELETE_SHELF, DELETE_FOLDER, DISCARD_FORM }
 
-    private final Config config;
+    final Config config;
     private final RecordStore storage;
     private final AuthenticationService authentication;
     private final PatientService patients;
@@ -129,13 +129,14 @@ public final class LocarisTui implements Model {
     private final MissingService missing;
     private final RequestService requests;
     private final BarcodeService barcodes;
-    private final DashboardCards dashboardCards;
+    final DashboardCards dashboardCards;
     private final NodeBackend backend;
-    private final TableBuilder tables;
+    final TableBuilder tables;
+    private final ShellRenderer renderer;
     private final ScreenContext screenContext;
     SyncStatusProvider syncProvider;
 
-    private final AuthScreen authScreen = new AuthScreen();
+    final AuthScreen authScreen = new AuthScreen();
     Employee user;
 
     int width = 120;
@@ -146,7 +147,7 @@ public final class LocarisTui implements Model {
     boolean tableFocused;
     TextInput queryInput;
     final FormEngine forms = new FormEngine();
-    private PendingAction pendingAction = PendingAction.NONE;
+    PendingAction pendingAction = PendingAction.NONE;
     private String pendingShortcut;
     int tableCursor;
     String notice = "";
@@ -155,9 +156,9 @@ public final class LocarisTui implements Model {
     int missingTab;
     private boolean startupKeySeen;
     final Set<String> candidateSelection = new LinkedHashSet<>();
-    private int extraTableRows;
-    private boolean compactLayout;
-    private boolean ultraLayout;
+    int extraTableRows;
+    boolean compactLayout;
+    boolean ultraLayout;
 
     /**
      * Frontend boundary (front/back split): the TUI is frontend only and
@@ -185,6 +186,7 @@ public final class LocarisTui implements Model {
         this.backend = backend;
         this.screenContext = new ScreenContext(this);
         this.tables = new TableBuilder(this, this.screenContext);
+        this.renderer = new ShellRenderer(this, this.screenContext, this.tables);
         this.dashboardCards = new DashboardCards(backend.dashboard(), backend.notifications());
         setupAuth(AuthScreen.AuthView.LOGIN);
         setupQueryInput();
@@ -212,7 +214,7 @@ public final class LocarisTui implements Model {
      * administrator-only. Hidden screens have no digit jump, no Alt
      * shortcut, and no footer hint for that role.
      */
-    private List<ScreenDef> visibleScreens() {
+    List<ScreenDef> visibleScreens() {
         if (user == null) {
             return ALL_SCREENS;
         }
@@ -1092,48 +1094,7 @@ public final class LocarisTui implements Model {
 
 
 
-    private String screenBody() throws IOException {
-        String body;
-        if (forms.kind() != FormKind.NONE) {
-            body = formBody();
-        } else if (overlay == Overlay.MISSING) {
-            body = MissingScreen.view(screenContext);
-        } else if (overlay == Overlay.INBOX) {
-            body = InboxScreen.view(screenContext);
-        } else if (overlay == Overlay.REQUESTS) {
-            body = RequestsScreen.view(screenContext);
-        } else if (overlay == Overlay.CANDIDATES) {
-            body = CandidatesScreen.view(screenContext);
-        } else {
-            body = switch (currentScreenId()) {
-            case FIND -> FindScreen.view(screenContext);
-            case CHECKOUT, RETURN, TRANSFER -> formBody();
-            case SHELVES -> ShelvesScreen.view(screenContext);
-            case ARCHIVE -> ArchiveScreen.view(screenContext);
-            case REQUESTS -> RequestsScreen.view(screenContext);
-            case LOGS -> LogsScreen.view(screenContext);
-            case PATIENTS -> PatientsScreen.view(screenContext);
-            case EMPLOYEES -> EmployeesScreen.view(screenContext);
-            case SYNC -> SyncScreen.view(screenContext);
-            };
-        }
-        if (pendingAction != PendingAction.NONE) {
-            String prompt;
-            if (pendingAction == PendingAction.DISCARD_FORM) {
-                prompt = "Discard form changes? Press y to discard and continue, n to stay.";
-            } else {
-                String subject = switch (pendingAction) {
-                    case DELETE_PATIENT -> "patient";
-                    case DELETE_SHELF -> "shelf";
-                    case DELETE_FOLDER -> "folder";
-                    default -> "record";
-                };
-                prompt = "Delete this " + subject + "? This cannot be undone.  y confirm  n cancel";
-            }
-            body += "\n\n" + TuiStyles.WARN_STYLE.copy().bold(true).render(prompt);
-        }
-        return body;
-    }
+
 
     String tableView() {
         return tables.tableView();
@@ -1167,9 +1128,7 @@ public final class LocarisTui implements Model {
 
 
 
-    private String formBody() {
-        return forms.render();
-    }
+
 
 
 
@@ -1177,233 +1136,28 @@ public final class LocarisTui implements Model {
         return tables.folderDetails(folder);
     }
 
-    private String panel(String title, String body, boolean focused, int panelWidth) {
-        Style style = TuiStyles.panel(focused);
-        return renderFullWidth(style, TuiStyles.HEADING.render(title.toUpperCase(Locale.ROOT)) + "\n" + body, panelWidth);
-    }
+
 
     int tableHeight() {
-        // Compact passes (see view()) already saved the chrome lines, so a
-        // header plus one data row fits; the ultra stage drops to header only.
-        if (ultraLayout) {
-            return Math.max(1, 1 + extraTableRows);
-        }
-        if (compactLayout) {
-            return Math.max(1, 2 + extraTableRows);
-        }
-        // Leave room for the persistent header, metric cards, navigation and footer.
-        // extraTableRows is set briefly by view() for a second measuring pass.
-        int chrome = height >= 34 ? 32 : 29;
-        return Math.max(1, height - chrome + extraTableRows);
-    }
-
-    private String header() {
-        Style style = TuiStyles.panel(false);
-        int innerWidth = Math.max(1, width - style.getHorizontalFrameSize());
-        String node = "node " + config.nodeId;
-        String subtitle = "LOCATION AND ORGANIZATION OF CLINICAL ARCHIVES AND RECORDS INDEXING SYSTEM";
-        // Keep spare columns for Lipgloss padding/border accounting so a long node name
-        // cannot wrap the final word onto another line.
-        int rightReserve = style.getHorizontalFrameSize();
-        String line1 = TuiStyles.TITLE.render("LOCARIS")
-                + " ".repeat(Math.max(1, innerWidth - visibleWidth("LOCARIS") - visibleWidth(node) - rightReserve))
-                + TuiStyles.LABEL.render("node ") + TuiStyles.NORMAL.render(config.nodeId);
-        String line2 = TuiStyles.SUBTITLE.render(fitRight(subtitle, innerWidth));
-        String content = line1 + "\n" + line2;
-        // Own profile (Phase 4): role · name · department · verification,
-        // only where the terminal has spare rows (tall layouts).
-        if (height >= 34 && user != null) {
-            String profile = Roles.normalize(user.role()) + " · " + user.displayName()
-                    + (user.department().isBlank() ? "" : " · " + user.department())
-                    + (Roles.requiresVerification(user.role())
-                            ? user.verified() ? " · verified" : " · pending verification" : "");
-            content += "\n" + TuiStyles.LABEL.render(profile);
-        }
-        return renderFullWidth(style, content, width);
-    }
-
-    /** Per-role dashboard cards (§5.3); counts come from the scoped {@code statsFor}. */
-    private String statsCards() throws IOException {
-        return dashboardCards.render(user, width, height);
+        return renderer.tableHeight();
     }
 
 
 
 
 
-    private String menuBar() {
-        return MenuBarRenderer.render(visibleScreens(), screen, contentZone, width, compactLayout);
-    }
 
-    private String footer() {
-        boolean showSync = syncProvider != null
-                && Capability.VIEW_SYNC_STATUS.allows(user);
-        return FooterBar.render(user, notice, noticeStyle, compactLayout, width, showSync);
-    }
+
+
+
+
+
+
 
     @Override
     public String view() {
-        if (user == null) {
-            try {
-                return authScreen.view(screenContext);
-            } catch (Exception error) {
-                Logs.error("Unable to render sign-in screen", error);
-                return "LOCARIS\n\nUnable to render the sign-in screen: " + error.getMessage();
-            }
-        }
-        tables.clearRenderCaches();
-        try {
-            String title;
-            if (overlay == Overlay.MISSING) {
-                title = missingTab == 0 ? "Missing · awaiting confirmation" : "Missing · missing";
-            } else if (overlay == Overlay.INBOX) {
-                title = "Notification inbox";
-            } else if (overlay == Overlay.REQUESTS) {
-                title = "Request queue";
-            } else if (overlay == Overlay.CANDIDATES) {
-                title = "Archive candidates";
-            } else {
-                title = forms.kind() == FormKind.NONE
-                        ? visibleScreens().get(Math.max(0, Math.min(visibleScreens().size() - 1, screen))).label()
-                        : forms.title();
-            }
-            String body = renderBodyOnce();
-            String chrome = header() + "\n\n" + statsCards() + "\n\n" + menuBar() + "\n\n";
-            String content = panel(title, body, contentZone, width);
-            String top = chrome + content;
-            String footer = footer();
-            int footerLines = footer.split("\\R", -1).length;
-            int rawFiller = height - top.split("\\R", -1).length - footerLines - 1;
-            int fillerRows = Math.max(0, rawFiller);
-            if (fillerRows > 0 && forms.kind() == FormKind.NONE && tables.tableBuiltThisPass()) {
-                // Grow the table into the leftover rows first, so the space
-                // shows more records instead of sitting blank.
-                String grownBody;
-                extraTableRows = fillerRows;
-                try {
-                    grownBody = renderBodyOnce();
-                } finally {
-                    extraTableRows = 0;
-                }
-                String grownContent = panel(title, grownBody, contentZone, width);
-                int remaining = height - (chrome + grownContent).split("\\R", -1).length
-                        - footerLines - 1;
-                if (remaining >= 0) {
-                    if (remaining > 0) {
-                        grownContent = panel(title, grownBody + "\n".repeat(remaining),
-                                contentZone, width);
-                    }
-                    return chrome + grownContent + "\n\n" + footer;
-                }
-                // Growing overshot the terminal height; fall through to padding.
-            }
-            if (fillerRows > 0) {
-                // No table to grow (or it could not absorb the space):
-                // stretch the content panel to the footer instead of leaving
-                // blank rows between panels.
-                String stretched = panel(title, body + "\n".repeat(fillerRows), contentZone, width);
-                return chrome + stretched + "\n\n" + footer;
-            }
-            if (rawFiller < 0) {
-                // The normal layout exceeds the terminal height (narrow
-                // terminals wrap the menu/footer onto more lines than the
-                // fixed chrome budget assumed, and long forms never used
-                // that budget at all): re-render one compact pass instead
-                // of clipping the footer/notices off the bottom.
-                return renderCompact(title);
-            }
-            return top + "\n\n" + footer;
-        } catch (Exception e) {
-            Logs.error("Unable to render TUI", e);
-            try {
-                return header() + "\n\n" + TuiStyles.CRIT_STYLE.render("Unable to render the current screen: " + e.getMessage())
-                        + "\n\n" + footer();
-            } catch (Exception ignored) {
-                return "LOCARIS\n\nUnable to render the current screen: " + e.getMessage();
-            }
-        }
+        return renderer.view();
     }
-
-    /**
-     * Compact re-render used only when the normal layout overflows the
-     * terminal height: stats cards are omitted, the menu collapses to one
-     * truncated line, the footer to one line, blank spacer lines in the
-     * body are trimmed, and tables shrink to header+one row. If that
-     * still overflows, an ultra stage also drops the blank separator
-     * lines between panels and shrinks tables to the header row. The
-     * content panel is then padded so the result fills the height
-     * exactly. Normal (fitting) sizes never take this path, so their
-     * exact-fill layouts are unchanged.
-     */
-    private String renderCompact(String title) throws IOException {
-        compactLayout = true;
-        try {
-            String body = renderBodyOnce();
-            String chrome = header() + "\n\n" + menuBar() + "\n\n";
-            String content = panel(title, body, contentZone, width);
-            String foot = footer();
-            int pad = height - lineCount(chrome + content + "\n\n" + foot);
-            if (pad >= 0) {
-                if (pad > 0) {
-                    content = panel(title, body + "\n".repeat(pad), contentZone, width);
-                }
-                return chrome + content + "\n\n" + foot;
-            }
-            ultraLayout = true;
-            String ultraBody = renderBodyOnce();
-            String ultraChrome = header() + "\n" + menuBar() + "\n";
-            String ultraContent = panel(title, ultraBody, contentZone, width);
-            String ultraFoot = footer();
-            int ultraPad = height - lineCount(ultraChrome + ultraContent + "\n" + ultraFoot);
-            if (ultraPad >= 0) {
-                if (ultraPad > 0) {
-                    ultraContent = panel(title, ultraBody + "\n".repeat(ultraPad), contentZone, width);
-                }
-                return ultraChrome + ultraContent + "\n" + ultraFoot;
-            }
-            // Absurdly small terminal: drop body lines from the bottom
-            // (hints first, then trailing rows/fields) until it fits.
-            List<String> bodyLines = new ArrayList<>(List.of(ultraBody.split("\n", -1)));
-            while (!bodyLines.isEmpty()) {
-                String candidateBody = String.join("\n", bodyLines);
-                String candidateContent = panel(title, candidateBody, contentZone, width);
-                String candidate = ultraChrome + candidateContent + "\n" + ultraFoot;
-                int candidatePad = height - lineCount(candidate);
-                if (candidatePad >= 0) {
-                    if (candidatePad > 0) {
-                        candidateContent = panel(title, candidateBody + "\n".repeat(candidatePad),
-                                contentZone, width);
-                        candidate = ultraChrome + candidateContent + "\n" + ultraFoot;
-                    }
-                    return candidate;
-                }
-                bodyLines.remove(bodyLines.size() - 1);
-            }
-            String joined = ultraChrome + ultraContent + "\n" + ultraFoot;
-            String[] joinedLines = joined.split("\\R", -1);
-            return String.join("\n", List.of(joinedLines).subList(0, Math.min(height, joinedLines.length)));
-        } finally {
-            compactLayout = false;
-            ultraLayout = false;
-        }
-    }
-
-    private static int lineCount(String text) {
-        return text.split("\\R", -1).length;
-    }
-
-    /** Renders the content body once, recording whether a table was built. */
-    private String renderBodyOnce() throws IOException {
-        tables.beginPass();
-        String body = screenBody();
-        if (compactLayout) {
-            // Trim blank spacer lines between body sections.
-            body = body.replaceAll("\\n\\n+", "\n");
-        }
-        return body;
-    }
-
-
 
     FolderRecord selectedFolderForFind() throws IOException {
         List<FolderRecord> rows = findFolders();
