@@ -168,4 +168,18 @@ public final class ScreenContext {
     public void setMissingTab(int tab) {
         shell.missingTab = tab;
     }
+
+    /** The shell-owned form engine (field state lives there since A5b). */
+    public com.locaris.tui.forms.FormEngine forms() {
+        return shell.forms;
+    }
+
+    public void createFields(java.util.List<String> labels, java.util.List<String> placeholders,
+                             java.util.List<String> values) {
+        shell.createFields(labels, placeholders, values);
+    }
+
+    public void exitFolderForm() {
+        shell.exitFolderForm();
+    }
 }

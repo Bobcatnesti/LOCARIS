@@ -26,6 +26,7 @@ import com.locaris.modules.NodeBackend;
 import com.locaris.tui.screens.ArchiveScreen;
 import com.locaris.tui.screens.CandidatesScreen;
 import com.locaris.tui.screens.EmployeesScreen;
+import com.locaris.tui.screens.CirculationScreen;
 import com.locaris.tui.screens.FindScreen;
 import com.locaris.tui.forms.FormEngine;
 import com.locaris.tui.screens.InboxScreen;
@@ -139,7 +140,7 @@ public final class LocarisTui implements Model {
     private boolean queryFocused;
     private boolean tableFocused;
     private TextInput queryInput;
-    private final FormEngine forms = new FormEngine();
+    final FormEngine forms = new FormEngine();
     private PendingAction pendingAction = PendingAction.NONE;
     private String pendingShortcut;
     int tableCursor;
@@ -987,9 +988,7 @@ public final class LocarisTui implements Model {
             switch (forms.kind()) {
                 case PATIENT -> submitPatient(values);
                 case SHELF -> submitShelf(values);
-                case CHECKOUT -> submitCheckout(values);
-                case RETURN -> submitReturn(values);
-                case TRANSFER -> submitTransfer(values);
+                case CHECKOUT, RETURN, TRANSFER -> CirculationScreen.submit(screenContext, values);
                 case EMPLOYEE -> submitEmployee(values);
                 case POLICY -> submitPolicy(values);
                 case REQUEST -> submitRequest(values);
@@ -1076,28 +1075,11 @@ public final class LocarisTui implements Model {
         clearForm();
     }
 
-    private void submitCheckout(String[] values) throws IOException {
-        employees.requireEligibleToBorrow(user);
-        LocalDate due = Validation.date(values[4], "Due date", true);
-        if (due.isBefore(LocalDate.now(Clock.systemDefaultZone()))) {
-            throw new IllegalArgumentException("Due date cannot be in the past.");
-        }
-        FolderRecord folder = circulation.checkout(barcodes.normalizeScan(values[0]), values[1], values[2], values[3], due, user.username());
-        showSuccess("Checked out " + folder.folderNumber() + " to " + folder.borrower() + ".");
-        exitFolderForm();
-    }
 
-    private void submitReturn(String[] values) throws IOException {
-        FolderRecord folder = circulation.returnFolder(barcodes.normalizeScan(values[0]), values[1], user.username());
-        showSuccess("Returned " + folder.folderNumber() + ".");
-        exitFolderForm();
-    }
 
-    private void submitTransfer(String[] values) throws IOException {
-        FolderRecord folder = circulation.transfer(barcodes.normalizeScan(values[0]), values[1], values[2], values[3], user.username());
-        showSuccess("Transferred " + folder.folderNumber() + " to " + folder.department() + ".");
-        exitFolderForm();
-    }
+
+
+
 
     void printSelectedLabel() throws IOException {
         FolderRecord folder = currentScreenId() == ScreenId.ARCHIVE
@@ -1127,28 +1109,7 @@ public final class LocarisTui implements Model {
     }
 
     private void startFolderForm(FormKind kind, FolderRecord folder) {
-        forms.setKind(kind);
-        forms.setEditingId("");
-        List<String> labels;
-        List<String> placeholders;
-        List<String> values = new ArrayList<>();
-        if (kind == FormKind.CHECKOUT) {
-            labels = List.of("Folder no.", "Borrower", "Ward / dept", "Runner", "Due date");
-            placeholders = List.of("e.g. F-00001", "borrower name", "ward or department", "nurse / orderly", "YYYY-MM-DD");
-            values.add(folder == null ? "" : folder.folderNumber());
-            values.add(""); values.add(""); values.add(""); values.add(LocalDate.now(Clock.systemDefaultZone()).plusDays(policies.loadOrDefaults().loanDays()).format(DATE));
-        } else if (kind == FormKind.RETURN) {
-            labels = List.of("Folder no.", "Returned by");
-            placeholders = List.of("e.g. F-00001", "person returning folder");
-            values.add(folder == null ? "" : folder.folderNumber());
-            values.add(folder == null ? "" : (folder.runner().isBlank() ? folder.borrower() : folder.runner()));
-        } else {
-            labels = List.of("Folder no.", "From ward", "To ward", "Runner");
-            placeholders = List.of("e.g. F-00001", "current ward", "destination ward", "runner name");
-            values.add(folder == null ? "" : folder.folderNumber());
-            values.add(folder == null ? "" : folder.department()); values.add(""); values.add("");
-        }
-        createFields(labels, placeholders, values);
+        CirculationScreen.startForm(screenContext, kind, folder);
     }
 
     void startEmployeeForm(Employee employee) {
@@ -1284,7 +1245,7 @@ public final class LocarisTui implements Model {
         createFields(labels, placeholders, values);
     }
 
-    private void createFields(List<String> labels, List<String> placeholders, List<String> values) {
+    void createFields(List<String> labels, List<String> placeholders, List<String> values) {
         queryFocused = false;
         queryInput.blur();
         tableFocused = false;
@@ -1300,7 +1261,7 @@ public final class LocarisTui implements Model {
         if (queryFocused) queryInput.focus(); else queryInput.blur();
     }
 
-    private void exitFolderForm() {
+    void exitFolderForm() {
         clearForm();
         screen = 0;
         contentZone = true;
