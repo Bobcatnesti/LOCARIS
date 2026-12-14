@@ -274,29 +274,68 @@ public final class CentralServer implements AutoCloseable {
      * single endless line (audit suspected #4).
      */
     static String readLineCapped(BufferedReader in, int maxChars) throws IOException {
-        StringBuilder line = new StringBuilder();
-        boolean overflow = false;
-        int c;
-        while ((c = in.read()) != -1) {
-            if (c == '\n') {
-                break;
-            }
-            if (c == '\r') {
-                continue;
-            }
-            if (line.length() < maxChars) {
-                line.append((char) c);
-            } else {
-                overflow = true;
-            }
+        // One-shot convenience (tests): leftover past the newline is lost.
+        // Connection handling uses a persistent LineReader instead.
+        return new LineReader(in).readLineCapped(maxChars);
+    }
+
+    /**
+     * Chunked line reader (G6d optimization): bulk-decodes through the
+     * BufferedReader in 8K blocks instead of per-char decode calls.
+     * Leftover chars past a newline stay buffered for the next call on
+     * the same connection. Cap/EOF semantics match the original
+     * char-by-char reader exactly.
+     */
+    static final class LineReader {
+        private final BufferedReader in;
+        private final char[] buffer = new char[8192];
+        private int pos;
+        private int length;
+
+        LineReader(BufferedReader in) {
+            this.in = in;
         }
-        if (c == -1 && line.isEmpty() && !overflow) {
-            return null;
+
+        String readLineCapped(int maxChars) throws IOException {
+            StringBuilder line = new StringBuilder(Math.min(maxChars, 8192));
+            boolean overflow = false;
+            boolean atEof = false;
+            while (!atEof) {
+                if (pos >= length) {
+                    length = in.read(buffer, 0, buffer.length);
+                    pos = 0;
+                    if (length < 0) {
+                        atEof = true;
+                        break;
+                    }
+                }
+                while (pos < length) {
+                    char c = buffer[pos++];
+                    if (c == '\n') {
+                        if (overflow) {
+                            throw new IOException("Centralized request line exceeds "
+                                    + maxChars + " characters");
+                        }
+                        return line.toString();
+                    }
+                    if (c == '\r') {
+                        continue;
+                    }
+                    if (line.length() < maxChars) {
+                        line.append(c);
+                    } else {
+                        overflow = true;
+                    }
+                }
+            }
+            if (line.isEmpty() && !overflow) {
+                return null;
+            }
+            if (overflow) {
+                throw new IOException("Centralized request line exceeds " + maxChars + " characters");
+            }
+            return line.toString();
         }
-        if (overflow) {
-            throw new IOException("Centralized request line exceeds " + maxChars + " characters");
-        }
-        return line.toString();
     }
 
     private void handle(Socket client) {
@@ -307,9 +346,10 @@ public final class CentralServer implements AutoCloseable {
                      new OutputStreamWriter(client.getOutputStream(), StandardCharsets.UTF_8))) {
             // B2 handshake: the first message on every connection must be
             // a v1 hello carrying the token hash (when a token is set).
+            LineReader lines = new LineReader(in);
             String first;
             try {
-                first = readLineCapped(in, MAX_LINE_CHARS);
+                first = lines.readLineCapped(MAX_LINE_CHARS);
             } catch (IOException tooLarge) {
                 out.write(mapper.writeValueAsString(errorResponse(tooLarge.getMessage())));
                 out.newLine();
@@ -348,7 +388,7 @@ public final class CentralServer implements AutoCloseable {
             String line;
             while (true) {
                 try {
-                    line = readLineCapped(in, MAX_LINE_CHARS);
+                    line = lines.readLineCapped(MAX_LINE_CHARS);
                 } catch (IOException tooLarge) {
                     out.write(mapper.writeValueAsString(errorResponse(tooLarge.getMessage())));
                     out.newLine();

@@ -647,6 +647,15 @@ public class Storage implements RecordStore {
     public synchronized void backup() throws IOException {
         Path backupDir = dataDirectory.resolve("backups");
         Files.createDirectories(backupDir);
+        // Optimization (G6d): when the newest complete snapshot already
+        // holds byte-identical content, copying+fsyncing it again is pure
+        // startup/shutdown latency. Hash comparison is far cheaper than
+        // copy+sync+move, and the snapshot is only skipped when every
+        // source matches (presence and bytes).
+        if (unchangedSinceLatestCompleteBackup(backupDir)) {
+            pruneBackups(backupDir);
+            return;
+        }
         // Random suffix keeps same-tick snapshots distinct; the ".complete"
         // marker is written last so a partial snapshot is recognizable.
         String stamp = java.time.LocalDateTime.now().toString().replace(':', '-')
@@ -679,6 +688,66 @@ public class Storage implements RecordStore {
         Files.createFile(backupDir.resolve(stamp + ".complete"));
         syncDirectory(backupDir);
         pruneBackups(backupDir);
+    }
+
+    private boolean unchangedSinceLatestCompleteBackup(Path backupDir) throws IOException {
+        String latestStamp = null;
+        try (var stream = Files.list(backupDir)) {
+            for (Path file : stream.toList()) {
+                String name = file.getFileName().toString();
+                if (name.endsWith(".complete")) {
+                    String stamp = name.substring(0, name.length() - ".complete".length());
+                    if (latestStamp == null || stamp.compareTo(latestStamp) > 0) {
+                        latestStamp = stamp;
+                    }
+                }
+            }
+        }
+        if (latestStamp == null) {
+            return false;
+        }
+        List<Path> sources = new ArrayList<>();
+        for (String file : List.of(EMPLOYEES, PATIENTS, FOLDERS, SHELVES, LOGS, NOTIFICATIONS, REQUESTS,
+                LEGACY_TRANSACTIONS)) {
+            sources.add(recordPath(file));
+        }
+        sources.add(eventPath(AUDIT));
+        sources.add(dataDirectory.resolve("config/system.json"));
+        sources.add(dataDirectory.resolve("config/policies.json"));
+        for (Path source : sources) {
+            Path snapshot = backupDir.resolve(latestStamp + "-" + source.getFileName());
+            boolean currentExists = Files.exists(source);
+            if (currentExists != Files.exists(snapshot)) {
+                return false;
+            }
+            if (currentExists && !contentEqual(source, snapshot)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean contentEqual(Path a, Path b) throws IOException {
+        if (Files.size(a) != Files.size(b)) {
+            return false;
+        }
+        return sha256(a).equals(sha256(b));
+    }
+
+    private static String sha256(Path file) throws IOException {
+        try {
+            java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
+            try (var in = Files.newInputStream(file)) {
+                byte[] buffer = new byte[8192];
+                int read;
+                while ((read = in.read(buffer)) != -1) {
+                    digest.update(buffer, 0, read);
+                }
+            }
+            return java.util.HexFormat.of().formatHex(digest.digest());
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IOException("SHA-256 unavailable", e);
+        }
     }
 
     /** Keeps the newest {@link #MAX_BACKUP_SNAPSHOTS} snapshots and deletes older file sets. */

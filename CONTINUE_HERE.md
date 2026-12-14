@@ -53,8 +53,17 @@ chat context may be compacted at any time; md files are the durable memory.**
   (14/14 steps, manual run 2026-12-14; not in Maven CI).
 - **G6c promotion tuning** — DONE: stagger slices widened to `timeout/2`
   each (two rounds + re-probes; worst-case added latency one timeout).
-  Next: G6d optimization pass (benchmark-first, target ≥100ms saved on a
-  named bench; keep semantics — fsync/stamps/locks are load-bearing).
+- **G6d optimization pass** — DONE (benchmark-first, temp BenchProbe):
+  backup skipped when newest complete snapshot is content-identical
+  (repeat initialize ~227ms → ~90ms steady; first launch still backs up),
+  policy stamp TTL on render path only (`loadOrDefaults` ×1000:
+  597ms → ~1ms; `load()` correctness path unchanged), stamp-keyed
+  dashboard stats memo (statsFor ×200: 1700ms → ~400–750ms across runs),
+  precompiled ANSI pattern in `TuiRender`, grow-pass skip when table rows
+  already fit, chunked `CentralServer.LineReader`. `tui.view` 120×34:
+  ~70ms → ~31–41ms/frame across runs (variance noted; same-order wins).
+  Semantics preserved (fsync durability untouched; OCC stamps exact).
+  Next: final audit confirmation over G6 range, then tag (item 4).
 - **Owner order decision (2026-12-14):** optimization goes **LAST**, after
   items 1–4 below, because it rewrites the same hot code they touch and
   benchmarks only mean something on final code shape. Tag is final.

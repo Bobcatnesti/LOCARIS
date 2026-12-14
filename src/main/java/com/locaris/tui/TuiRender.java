@@ -5,6 +5,10 @@ import com.williamcallahan.tui4j.compat.lipgloss.Style;
 /** Shared static rendering helpers extracted from LocarisTui (Phase 3). */
 public final class TuiRender {
 
+    /** Precompiled once (G6d): renderFullWidth runs per panel per frame; String.replaceAll recompiles per call otherwise. */
+    private static final java.util.regex.Pattern ANSI_PATTERN =
+            java.util.regex.Pattern.compile("\\u001B\\[[;?0-9]*[ -/]*[@-~]");
+
     private TuiRender() {
     }
 
@@ -15,8 +19,8 @@ public final class TuiRender {
     public static String renderFullWidth(Style style, String content, int targetWidth) {
         int requestedWidth = Math.max(1, targetWidth - style.getHorizontalFrameSize());
         String rendered = style.width(requestedWidth).render(content);
-        int renderedWidth = rendered.lines().mapToInt(line -> line
-                .replaceAll("\\u001B\\[[;?0-9]*[ -/]*[@-~]", "").length()).max().orElse(0);
+        int renderedWidth = rendered.lines().mapToInt(line ->
+                ANSI_PATTERN.matcher(line).replaceAll("").length()).max().orElse(0);
         if (renderedWidth < targetWidth) {
             requestedWidth += targetWidth - renderedWidth;
             rendered = style.width(requestedWidth).render(content);

@@ -69,6 +69,8 @@ public final class PolicyService {
     private final Clock clock;
     private Policies cachedPolicies;
     private String cachedStamp;
+    /** Last stamp-check time (render paths call load() many times per frame; stat syscalls dominate). */
+    private long lastStampCheckNanos;
 
     public PolicyService(Storage storage) {
         this(storage, Clock.systemDefaultZone());
@@ -104,6 +106,7 @@ public final class PolicyService {
     }
 
     private Policies loadLocked() throws IOException {
+        lastStampCheckNanos = System.nanoTime();
         // Null stamp = store cannot stamp config paths (e.g. remote
         // client, whose resolvePath is a client-local token): never
         // serve the cache then, or another client's edits go unseen.
@@ -160,8 +163,21 @@ public final class PolicyService {
         return repaired;
     }
 
-    /** Convenience for render paths that must never fail because of config IO. */
+    /**
+     * Convenience for render paths that must never fail because of config IO.
+     * Render-only TTL (G6d optimization): within 100ms of the last stamp
+     * check, the cached policies are served without stat syscalls — render
+     * paths call this many times per frame. {@link #load()} always rechecks
+     * the stamp, so correctness paths never see TTL staleness; unstamped
+     * stores (cachedStamp == null) never take the TTL shortcut either.
+     */
     public Policies loadOrDefaults() {
+        synchronized (storage) {
+            if (cachedPolicies != null && cachedStamp != null
+                    && System.nanoTime() - lastStampCheckNanos < 100_000_000L) {
+                return cachedPolicies;
+            }
+        }
         try {
             return load();
         } catch (IOException failure) {

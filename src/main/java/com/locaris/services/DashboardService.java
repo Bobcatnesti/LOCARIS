@@ -22,6 +22,14 @@ public final class DashboardService {
     private final ArchiveService archive;
     private final Clock clock;
 
+    /**
+     * Stamp-keyed stats memo (G6d): render paths call stats per frame (twice
+     * on grow passes). The memo key is the current record stamps, so any
+     * intervening write recomputes — freshness semantics unchanged.
+     */
+    private DashboardStats cachedUnscoped;
+    private String cachedStatsKey;
+
     public DashboardService(RecordStore storage, ShelfService shelves) {
         this(storage, shelves, null, null, Clock.systemDefaultZone());
     }
@@ -95,6 +103,31 @@ public final class DashboardService {
     }
 
     private DashboardStats statsLocked() throws java.io.IOException {
+        String memoKey = statsMemoKey();
+        if (memoKey != null && memoKey.equals(cachedStatsKey) && cachedUnscoped != null) {
+            return cachedUnscoped;
+        }
+        DashboardStats computed = computeStatsLocked();
+        cachedUnscoped = computed;
+        cachedStatsKey = memoKey;
+        return computed;
+    }
+
+    private String statsMemoKey() {
+        try {
+            PolicyService.Policies policy = policies == null
+                    ? PolicyService.defaultValues() : policies.loadOrDefaults();
+            return storage.recordStamp(Storage.FOLDERS) + "|"
+                    + storage.recordStamp(Storage.PATIENTS) + "|"
+                    + storage.recordStamp(Storage.SHELVES) + "|"
+                    + storage.recordStamp(Storage.REQUESTS) + "|"
+                    + policy;
+        } catch (RuntimeException unavailable) {
+            return null;
+        }
+    }
+
+    private DashboardStats computeStatsLocked() throws java.io.IOException {
         List<FolderRecord> folders = storage.readList(Storage.FOLDERS, FolderRecord.class);
         PolicyService.Policies policy = policies == null
                 ? PolicyService.defaultValues() : policies.loadOrDefaults();
