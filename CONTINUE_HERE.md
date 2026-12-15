@@ -17,6 +17,21 @@ SUCCESS** (190 after G6a below — check `git log`).
 files (this file + `docs/FOLLOWUP_FIX_PLAN.md`) at every group boundary —
 chat context may be compacted at any time; md files are the durable memory.**
 
+**Post-v1.0 CI fix (2026-12-15):** GitHub Actions runs #54/#57/#58/#60 all
+failed `CentralizedFailoverTest.auditLinesReplicateAndContinueAfterPromotion`
+(returning ex-master replayed AUDIT_ONE/TWO) and #44/#60 also failed
+`JGitRemoteTransportTest` with "Short read of block". Root causes fixed:
+(1) `FailoverService` — `close()` interrupts the leader thread, so its
+shutdown audit-state sync died with `ClosedByInterruptException` after
+in-memory state had already advanced; the stale `{empty,0}` offsets file
+then made the returning node replay the leader's whole audit file.
+Audit saves/syncs now clear+restore the interrupt flag, failed saves stay
+dirty and retry, and derive-from-local also runs for the stale `"empty"`
+sentinel. (2) SSH test harness — the exit waiter now drains the
+stdout/stderr pumps to EOF before `onExit`, so sshd cannot close the
+channel over the final pack chunk. Verified locally: failover class 8/8,
+JGit transport class 5/5 (pre-fix locally ~1-in-3 class runs failed).
+
 ### What G1–G5 delivered (detail in FOLLOWUP_FIX_PLAN.md status paragraphs)
 
 - **G1** Centralized auto-failover: `FailoverService` (probe/replicate/promote/

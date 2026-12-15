@@ -177,12 +177,29 @@ class JGitRemoteTransportTest {
             stdoutPump.start();
             stderrPump.start();
             new Thread(() -> {
+                boolean interrupted = false;
                 try {
                     int exit = running.waitFor();
+                    // Drain stdout/stderr to EOF before reporting exit:
+                    // reporting first lets sshd close the channel while
+                    // the final pack chunk is still in the process pipe
+                    // or pump buffer, truncating the clone ("Short read
+                    // of block"). The stdin pump is not joined: it blocks
+                    // on the channel input until the exit is reported.
+                    for (Thread pumpThread : List.of(stdoutPump, stderrPump)) {
+                        try {
+                            pumpThread.join();
+                        } catch (InterruptedException e) {
+                            interrupted = true;
+                        }
+                    }
                     if (callback != null) {
                         callback.onExit(exit);
                     }
                 } catch (InterruptedException e) {
+                    interrupted = true;
+                }
+                if (interrupted) {
                     Thread.currentThread().interrupt();
                 }
             }, "git-ssh-waiter").start();

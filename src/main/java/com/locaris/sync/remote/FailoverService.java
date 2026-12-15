@@ -60,6 +60,8 @@ public final class FailoverService implements AutoCloseable {
     private String auditFileId;
     private long auditOffset;
     private boolean auditStateLoaded;
+    /** True when in-memory audit pair is ahead of the persisted file (save failed); next sync/replicate retries. */
+    private boolean auditStateDirty;
     private final java.util.Set<String> auditUnsupported = new java.util.HashSet<>();
     private Thread thread;
 
@@ -583,12 +585,20 @@ public final class FailoverService implements AutoCloseable {
         if (!loadAuditState()) {
             return;
         }
-        if (auditFileId == null) {
+        if (auditFileId == null || "empty".equals(auditFileId)) {
             // No persisted state (e.g. this node served as leader before
-            // leader-sync existed, or the state file was lost): derive the
-            // resume point from the LOCAL audit file instead of replaying
-            // the leader's whole file onto our existing prefix.
+            // leader-sync existed, or the state file was lost), or only the
+            // stale "empty" sentinel from when the local file was empty
+            // while the file itself now has lines: derive the resume point
+            // from the LOCAL audit file instead of replaying the leader's
+            // whole file onto our existing prefix. (Derive is a no-op for
+            // a genuinely empty local file, keeping {empty, 0}.)
             deriveAuditStateFromLocal();
+        }
+        if (auditStateDirty) {
+            // A previous save failed after in-memory state advanced;
+            // persist it now so a restart resumes from the same point.
+            saveAuditState();
         }
         String key = current.endpoint();
         try {
@@ -696,11 +706,21 @@ public final class FailoverService implements AutoCloseable {
      * stale offset and replays its own leader-era tail.
      */
     private void syncAuditStateFromLocal() {
-        loadAuditState();
-        // Hold the Storage monitor so size/head snapshot cannot straddle
-        // an appendEvent (which synchronizes on the same instance).
-        synchronized (local) {
-            syncAuditStateFromLocalLocked();
+        // Same interrupt clearing as saveAuditState: the reads here are
+        // channel-based too, and this sync is the shutdown path that must
+        // persist the final pair after close() interrupts the thread.
+        boolean interrupted = Thread.interrupted();
+        try {
+            loadAuditState();
+            // Hold the Storage monitor so size/head snapshot cannot straddle
+            // an appendEvent (which synchronizes on the same instance).
+            synchronized (local) {
+                syncAuditStateFromLocalLocked();
+            }
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
 
@@ -736,7 +756,7 @@ public final class FailoverService implements AutoCloseable {
                     fid = RemoteRecordStore.sha256Hex(firstLine);
                 }
             }
-            if (!java.util.Objects.equals(fid, auditFileId) || size != auditOffset) {
+            if (auditStateDirty || !java.util.Objects.equals(fid, auditFileId) || size != auditOffset) {
                 auditFileId = fid;
                 auditOffset = size;
                 saveAuditState();
@@ -823,7 +843,12 @@ public final class FailoverService implements AutoCloseable {
         }
     }
 
-    private void saveAuditState() {
+    private boolean saveAuditState() {
+        // A pending interrupt (close() interrupts this thread) makes NIO
+        // channel writes fail with ClosedByInterruptException before a
+        // byte lands; clear it for the write and restore it afterwards so
+        // a shutdown-time sync can still persist the final pair.
+        boolean interrupted = Thread.interrupted();
         try {
             ObjectNode node = local.mapper().createObjectNode();
             if (auditFileId == null) {
@@ -833,8 +858,19 @@ public final class FailoverService implements AutoCloseable {
             }
             node.put("offset", auditOffset);
             local.writeJson(local.resolvePath("config", "audit-offsets.json"), node);
+            auditStateDirty = false;
+            return true;
         } catch (IOException | RuntimeException failure) {
+            // Keep the pair dirty: callers advanced in-memory state before
+            // saving, so without a retry the disk file stays stale forever
+            // (later syncs see matching in-memory values and skip saving).
+            auditStateDirty = true;
             Logs.error("Centralized audit offset persist failed", failure);
+            return false;
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
 
